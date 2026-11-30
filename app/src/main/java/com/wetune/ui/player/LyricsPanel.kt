@@ -331,7 +331,8 @@ fun InlineLyrics(t: Track, versions: List<Lyrics.Version>, lines: Int) {
     val all = (versions.getOrNull(Lyrics.choice[t.id] ?: 0) ?: versions.first()).lines
     val pos = rememberPosition()
     val current by remember(all) { derivedStateOf { all.indexOfLast { it.ms <= pos.value + 300 + Lyrics.offset(t.id) } } }
-    val style = pt(Type.row.copy(fontSize = 17.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), 17, 600)
+    // regular weight, a size under the title: it reads as the words being sung, not as a second title above them
+    val style = pt(Type.row.copy(fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Normal), 16, 400)
     // as the sung line advances every line slides up one row: one line rolls over on the way, three lines scroll calmly
     // with the middle line slightly larger. Only one float animates, read in the layer.
     val roll = remember(all) { androidx.compose.animation.core.Animatable(current.toFloat()) }

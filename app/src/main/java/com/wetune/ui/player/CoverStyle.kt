@@ -63,7 +63,7 @@ import kotlin.math.min
 
 val CoverStyles = listOf(
     "plain" to "Plain", "squircle" to "Squircle", "glow" to "Glow", "tilt" to "Tilt",
-    "polaroid" to "Polaroid", "stack" to "Stack", "disc" to "Disc", "record" to "Sleeve and record", "cue" to "WeTune mark", "edge" to "Full width",
+    "polaroid" to "Polaroid", "stack" to "Stack", "disc" to "Disc", "record" to "Sleeve and record", "cue" to "WeTune mark", "edge" to "Full width", "reflect" to "Reflection",
 )
 
 /** The cover style in use. "edge" (Full width): the cover edge to edge at the very top, fading into the background. */
@@ -89,6 +89,7 @@ fun StyledCover(t: Track, style: String, corners: Corners, art: @Composable () -
         "disc" -> Disc(t, art)
         "record" -> Record(t, corners, art)
         "cue" -> Cue(t)
+        "reflect" -> Reflection(t, corners, art)
         else -> art()
     }
 }
@@ -314,4 +315,28 @@ fun squircle(c: Corners): Shape = GenericShape { size, _ ->
     lineTo(bl, h); cubicTo(bl * k, h, 0f, h - bl * k, 0f, h - bl)
     lineTo(0f, tl); cubicTo(0f, tl * k, tl * k, 0f, tl, 0f)
     close()
+}
+
+/**
+ * Reflection: the cover floating a few dp up and down while music plays, with a faint mirror image under it that
+ * fades out within a third of its height. The mirror is the still artwork (never a second copy of the moving cover).
+ */
+@Composable
+private fun Reflection(t: Track, corners: Corners, art: @Composable () -> Unit) {
+    val drift = sway(9_000)
+    Box(Modifier.fillMaxSize().graphicsLayer { translationY = (drift.value - 0.5f) * 6.dp.toPx() }) {
+        AsyncImage(
+            t.art, null,
+            Modifier.fillMaxSize()
+                .graphicsLayer { scaleY = -1f; translationY = size.height + 6.dp.toPx(); alpha = 0.22f; compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent {
+                    drawContent()
+                    // drawn before the flip: the bottom third here is the part right under the cover
+                    drawRect(androidx.compose.ui.graphics.Brush.verticalGradient(0.68f to Color.Transparent, 1f to Color.Black), blendMode = BlendMode.DstIn)
+                }
+                .clip(corners.shape()),
+            contentScale = ContentScale.Crop,
+        )
+        Box(Modifier.fillMaxSize().clip(corners.shape())) { art() }
+    }
 }

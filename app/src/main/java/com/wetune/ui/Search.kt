@@ -114,8 +114,15 @@ fun SearchScreen() {
     fun commit() { query.trim().takeIf { it.isNotEmpty() }?.let(Settings::addRecentSearch); focus.clearFocus() }
 
     Column(Modifier.fillMaxSize().statusPad()) {
-        if (!focused && query.isEmpty()) PageTitle("Search")
-        Row(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        // the title folds away (and back) as the field takes focus, instead of the field jumping to the top
+        androidx.compose.animation.AnimatedVisibility(
+            !focused && query.isEmpty(),
+            enter = androidx.compose.animation.expandVertically(Motion.fold()) + androidx.compose.animation.fadeIn(Motion.small()),
+            exit = androidx.compose.animation.shrinkVertically(Motion.fold()) + androidx.compose.animation.fadeOut(Motion.small()),
+        ) { PageTitle("Search") }
+        // Back while searching: clear and leave the field (the × clears without leaving)
+        androidx.activity.compose.BackHandler(enabled = focused || query.isNotEmpty()) { query = ""; focus.clearFocus() }
+        Row(Modifier.padding(start = 16.dp, end = 16.dp, top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(
                 Modifier.weight(1f).height(40.dp).glass(RoundedCornerShape(10.dp)).padding(horizontal = 10.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -132,9 +139,6 @@ fun SearchScreen() {
                     Icon(Icons.Close, c.bg, 12.dp)
                 }
             }
-            if (focused || query.isNotEmpty()) Box(Modifier.height(44.dp).padding(horizontal = 8.dp).press("Cancel") { query = ""; focus.clearFocus() }, contentAlignment = Alignment.Center) {
-                Txt("Cancel", Type.body.copy(fontSize = Type.body.fontSize * 1.07f))
-            }
         }
         val r = SearchState.results
         LazyColumn(
@@ -143,17 +147,9 @@ fun SearchScreen() {
         ) {
             if (query.isBlank()) recents { query = it; Settings.addRecentSearch(it) }
             else {
+                // the same segmented tabs as Library's
                 item("kinds", "kinds") {
-                    val chips = rememberLazyListState()
-                    // a filter picked from an All group's header: bring its chip into view if it's off the edge
-                    LaunchedEffect(kind) {
-                        val i = KINDS.indexOfFirst { it.first == kind }
-                        val vis = chips.layoutInfo.visibleItemsInfo.find { it.index == i }
-                        if (vis == null || vis.offset < 0 || vis.offset + vis.size > chips.layoutInfo.viewportEndOffset) chips.animateScrollToItem(i)
-                    }
-                    LazyRow(state = chips, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(KINDS, key = { it.first }) { (k, label) -> Pill(label, k == kind) { kind = k } }
-                    }
+                    Segments(KINDS.map { it.second }, KINDS.indexOfFirst { it.first == kind }.coerceAtLeast(0), { kind = KINDS[it].first }, Modifier.padding(vertical = 12.dp))
                 }
                 val e = error
                 when {

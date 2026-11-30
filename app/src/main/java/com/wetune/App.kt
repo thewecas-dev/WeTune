@@ -28,8 +28,12 @@ class App : Application() {
         NewPipe.init(NewPipeDownloader)
         InnerTube.cookieProvider = { Settings.cookie }
         InnerTube.onAuthError = { Sync.expired = true }
+        // only for the same account: a sign-out (or another sign-in) meanwhile wins
+        InnerTube.onCookies = { c -> appScope.launch { if (InnerTube.sapisid(c) == InnerTube.sapisid(Settings.cookie)) Settings.cookie = c } }
         Library.load()
         Sync.start()
+        // liked songs (here or on YouTube Music) download on Wi-Fi when that setting is on
+        appScope.launch { androidx.compose.runtime.snapshotFlow { Triple(Sync.liked, Library.liked, Settings.autoDownloadLiked) }.collect { Downloads.autoLiked() } }
     }
 
     companion object {

@@ -165,16 +165,24 @@ fun items(node: Any?, keys: Set<String> = setOf(ROW, CARD, PANEL)): Items {
     return Items(parsed.filterIsInstance<Track>().distinctBy { it.id }, parsed.filterIsInstance<Card>().distinctBy { it.browseId })
 }
 
-/** A shelf of a feed. [strap]: the small line YouTube sets above some titles ("SIMILAR TO"); [wide]: 16:9 items (music videos). */
-data class Section(val title: String, val tracks: List<Track>, val cards: List<Card>, val strap: String = "", val wide: Boolean = false)
+/**
+ * A shelf of a feed. [strap]: the small line YouTube sets above some titles ("SIMILAR TO"); [wide]: 16:9 items (music
+ * videos); [ordered]: its songs and cards together in YouTube's own order (Speed dial mixes songs, albums, playlists).
+ */
+data class Section(val title: String, val tracks: List<Track>, val cards: List<Card>, val strap: String = "", val wide: Boolean = false, val ordered: List<Any> = emptyList())
 
-fun sections(root: Any?): List<Section> = findAll(root, setOf(CAROUSEL, SHELF)).mapNotNull { (_, s) ->
+internal const val GRID = "gridRenderer" // Speed dial comes as a grid, not a carousel
+
+fun sections(root: Any?): List<Section> = findAll(root, setOf(CAROUSEL, SHELF, GRID)).mapNotNull { (_, s) ->
     val title = (s.optJSONObject("header")?.let { findFirst(it, "title") } as? JSONObject).text()
         .ifEmpty { s.optJSONObject("title").text() }
-    val it = items(s.optJSONArray("contents"))
+    val contents = s.optJSONArray("contents") ?: s.optJSONArray("items")
+    val it = items(contents)
     val strap = (s.optJSONObject("header")?.let { findFirst(it, "strapline") } as? JSONObject).text()
-    val wide = findFirst(s.optJSONArray("contents"), "aspectRatio") == "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_RECTANGLE_16_9"
-    if (it.tracks.isEmpty() && it.cards.isEmpty()) null else Section(title, it.tracks, it.cards, strap, wide)
+    val wide = findFirst(contents, "aspectRatio") == "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_RECTANGLE_16_9"
+    val ordered = findAll(contents, setOf(ROW, CARD, PANEL)).mapNotNull { (k, o) -> when (k) { ROW -> parseRow(o); CARD -> parseCard(o); PANEL -> parsePanel(o); else -> null } }
+        .distinctBy { x -> if (x is Track) "t:" + x.id else "c:" + (x as Card).browseId }
+    if (it.tracks.isEmpty() && it.cards.isEmpty()) null else Section(title, it.tracks, it.cards, strap, wide, ordered)
 }
 
 fun continuation(node: Any?): String? =

@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -193,18 +194,27 @@ fun CardRow(card: Card, onClick: () -> Unit) {
     }
 }
 
-/** Segmented control (R11-A03): selected segment solid primary. */
+/** Segmented control (R11-A03): one solid primary highlight that glides to the selected segment. */
 @Composable
 fun Segments(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modifier: Modifier = Modifier) {
     val c = WT.c
-    Row(modifier.fillMaxWidth().padding(horizontal = 16.dp).glass(RoundedCornerShape(10.dp)).padding(2.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        options.forEachIndexed { i, o ->
-            val on = i == selected
-            Box(
-                Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(8.dp)).background(if (on) c.primary else androidx.compose.ui.graphics.Color.Transparent)
-                    .semantics { role = Role.Tab; this.selected = on }.press(o, scale = 0.97f) { onSelect(i) },
-                contentAlignment = Alignment.Center,
-            ) { Txt(o, Type.sub.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = if (on) c.onPrimary else c.on) }
+    // where the highlight is, in segments (0 = first); it slides there instead of jumping
+    val at by androidx.compose.animation.core.animateFloatAsState(selected.toFloat(), Motion.small(), label = "segment")
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 16.dp).glass(RoundedCornerShape(10.dp)).padding(2.dp)) {
+        val gap = 2.dp
+        val w = (maxWidth - gap * (options.size - 1)) / options.size
+        Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(((w + gap) * at).roundToPx(), 0) }.size(w, 32.dp).clip(RoundedCornerShape(8.dp)).background(c.primary))
+        Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
+            options.forEachIndexed { i, o ->
+                val on = i == selected
+                // the label turns as the highlight passes under it
+                val cover = (1f - kotlin.math.abs(at - i)).coerceIn(0f, 1f)
+                Box(
+                    Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(8.dp))
+                        .semantics { role = Role.Tab; this.selected = on }.press(o, scale = 0.97f) { onSelect(i) },
+                    contentAlignment = Alignment.Center,
+                ) { Txt(o, Type.sub.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = androidx.compose.ui.graphics.lerp(c.on, c.onPrimary, cover)) }
+            }
         }
     }
 }
@@ -292,3 +302,14 @@ fun Modifier.statusPad(): Modifier = windowInsetsPadding(androidx.compose.founda
 @Composable
 fun statusTop(): androidx.compose.ui.unit.Dp =
     androidx.compose.foundation.layout.WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()
+
+/** Help under a settings group as short points, one per line, instead of one long paragraph. */
+@Composable
+fun Bullets(vararg points: String) = Column(Modifier.padding(start = 32.dp, end = 32.dp, top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    points.forEach { p ->
+        Row {
+            Txt("•", Type.sub, Modifier.width(14.dp), color = WT.c.onSecondary)
+            Txt(p, Type.sub, Modifier.weight(1f), color = WT.c.onSecondary, lines = 3)
+        }
+    }
+}

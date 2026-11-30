@@ -103,6 +103,7 @@ object Playback {
             c = m
             m.addListener(listener)
             sync(m, full = true)
+            settleOpening(m)
             pending.toList().also { pending.clear() }.forEach { it(m) }
         }, ContextCompat.getMainExecutor(ctx))
     }
@@ -127,11 +128,31 @@ object Playback {
             sync(player, full = events.contains(Player.EVENT_TIMELINE_CHANGED))
     }
 
+    /**
+     * The app was just opened (a new screen, not a pause) and found a song paused part-way: Home's "Continue where you
+     * left off" shows until something plays or the song changes. Pausing while using the app never sets it.
+     */
+    var restored by mutableStateOf(false); private set
+    private var lastCounted: String? = null
+    private var opening = false
+
+    /** Called when the app's screen is created; settles once the player link is up. */
+    fun appOpened() { opening = true; c?.takeIf { it.isConnected }?.let(::settleOpening) }
+
+    private fun settleOpening(p: Player) {
+        if (!opening) return
+        opening = false
+        restored = !p.isPlaying && p.currentMediaItem != null
+    }
+
     private fun sync(p: Player, full: Boolean) {
         if (full) queue = (0 until p.mediaItemCount).mapNotNull { p.getMediaItemAt(it).track() }
         index = p.currentMediaItemIndex
         val now = p.currentMediaItem?.track()
         if (now != null && now.id != current?.id) Settings.addRecent(now) // Search's "Recently played"
+        if (now?.id != current?.id || p.isPlaying) restored = false // played, or another song: no longer "where you left off"
+        // a song that starts playing counts once toward Top picks (not a restored song sitting paused)
+        if (p.isPlaying && now != null && now.id != lastCounted) { lastCounted = now.id; PlayStats.played(now) }
         current = now
         playing = p.isPlaying
         shuffle = p.shuffleModeEnabled
@@ -148,7 +169,10 @@ object Playback {
             this.from = from
             Settings.radioSeed = "" // a new queue; startRadio sets its own seed right after
             Settings.lastFrom = from?.let { "${it.first}0000${it.second}" }.orEmpty()
-            c.setMediaItems(list.map { it.toMediaItem() }, start.coerceIn(0, list.size - 1), 0)
+            val items = list.map { it.toMediaItem() }; val at = start.coerceIn(0, list.size - 1)
+            // playing already: the new list fades in over the old song (Settings › Crossfade when you switch)
+            if (PlaybackService.live?.switchWithFade(at, items) == true) return@cmd
+            c.setMediaItems(items, at, 0)
             c.prepare()
             c.play()
         }
@@ -196,11 +220,12 @@ object Playback {
     }
 
     // moving to another song also restarts loading if the player went idle after a failed song
-    fun next() = cmd { c -> c.seekToNext(); revive(c) }
+    fun next() = cmd { c -> if (PlaybackService.live?.fadeNext() != true) { c.seekToNext(); revive(c) } }
     /** The previous song; past the first few seconds of a song, back to its start first (as every player does). */
-    fun prev() = cmd { c -> c.seekToPrevious(); revive(c) }
-    fun seek(ms: Long) = cmd { c -> c.seekTo(ms) }
-    fun skipTo(i: Int) = cmd { c -> c.seekTo(i, 0); revive(c); c.play() }
+    fun prev() = cmd { c -> if (PlaybackService.live?.fadePrev() != true) { c.seekToPrevious(); revive(c) } }
+    // with the index: a restored (not yet prepared) song counts as unseekable, so seekTo(ms) alone was dropped while paused
+    fun seek(ms: Long) = cmd { c -> if (PlaybackService.live?.smoothSeek(ms) != true) c.seekTo(c.currentMediaItemIndex, ms) }
+    fun skipTo(i: Int) = cmd { c -> if (PlaybackService.live?.switchWithFade(i) != true) { c.seekTo(i, 0); revive(c); c.play() } }
     fun remove(i: Int) = cmd { c -> c.removeMediaItem(i) }
     fun move(from: Int, to: Int) = cmd { c -> c.moveMediaItem(from, to) }
     fun insert(i: Int, t: Track) = cmd { c -> c.addMediaItem(i.coerceIn(0, c.mediaItemCount), t.toMediaItem()) }

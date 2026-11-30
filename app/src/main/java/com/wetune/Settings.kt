@@ -100,7 +100,20 @@ object Settings {
     var saavnOn by Bool("saavn_on", true) // JioSaavn 320 kbps as a step on the quality ladder (Settings → Sources)
     var saavnRank by IntPref("saavn_rank", 99) // JioSaavn's place among the add-ons in Settings → Sources (0 = first; past the end = after all of them)
     var normalize by Bool("normalize", true)
-    var skipSilence by Bool("skip_silence", false)
+    var skipSilence by Bool("skip_silence", true)
+    var seenVersion by Str("seen_version", "") // the version whose "What's new" was shown (or skipped)
+    var updateCheckedDay by Str("update_checked_day", "") // the day (epoch days) GitHub was last asked for a new release
+    var npKeepOn by Bool("np_keep_on", false) // the screen stays on while Now Playing is open
+    var aodAfter by Str("aod_after", "30") // seconds without a touch before the always-on screen: 0 (never) | 15 | 30 | 60 | 120
+    var aodStyle by Str("aod_style", "split") // split | strip | lyric | frame (older looks read as split)
+    var aodClock by Bool("aod_clock", true)
+    var aodLyrics by Bool("aod_lyrics", true) // the line being sung, as still text
+    var aodSystemBrightness by Bool("aod_system_brightness", true) // standby keeps the phone's brightness (off: dims to 8 % and greys)
+    var autoDownloadLiked by Bool("auto_download_liked", false) // liked songs download by themselves on Wi-Fi
+    var bestPartMarker by Bool("best_part_marker", true) // the most replayed stretch drawn brighter on the seek bar
+    var startAtBestPart by Bool("start_at_best_part", false) // every song (with one) starts at its best part
+    var crossfadeOnSkip by Bool("crossfade_on_skip", true) // next / previous / picking a song crossfades too, as quickly as a seek fades
+    var crossfade by Str("crossfade", "6") // seconds the end of a song overlaps the next one: 0 (off) | 3 | 6 | 9 | 12
     var autoplay by Bool("autoplay", true)
     var autoplayMix by Str("autoplay_mix", "radio") // what autoplay adds: radio (songs like the seed) | artist (more by this artist)
     var pauseOnUnplug by Bool("pause_on_unplug", true) // pause when headphones or Bluetooth audio disconnect
@@ -131,7 +144,7 @@ object Settings {
     fun defaultOf(key: String): Any? = all[key]?.default
 
     // never written to a settings file: sign-in secrets and what's playing / was searched
-    private val PRIVATE = setOf("cookie", "subsonic_pass", "spotify_dc", "radio_seed", "last_from", "recent_searches", "recent_items", "search_picks", "cache_v2")
+    private val PRIVATE = setOf("seen_version", "update_checked_day", "cookie", "subsonic_pass", "spotify_dc", "radio_seed", "last_from", "recent_searches", "recent_items", "search_picks", "cache_v2")
 
     /** Every setting the user changed (incl. the Now Playing style), minus sign-in secrets and passing state, as JSON. */
     fun exportJson(): String = settingsJson(all.keys.filter { it !in PRIVATE && prefs.contains(it) }.associateWith { prefs.all[it] })

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -294,7 +295,7 @@ private fun TrackRowContent(t: Track, current: Boolean, index: Int?, ring: Boole
             // on album / playlist pages (ring) a video keeps its 16:9 frame (64×36) instead of a square crop; its title sits 16dp further in
             val w = if (ring && com.wetune.youtube.isVideoArt(t.art)) 64.dp else 48.dp
             val h = if (w > 48.dp) 36.dp else 48.dp
-            AsyncImage(t.art, null, Modifier.size(w, h).clip(RoundedCornerShape(6.dp)).background(c.surface), contentScale = ContentScale.Crop)
+            Artwork(t.art, w, h, RoundedCornerShape(6.dp), hi = false)
             if (current) Box(Modifier.size(w, h).background(Color(0x66000000), RoundedCornerShape(6.dp)), contentAlignment = Alignment.Center) {
                 if (ring) ProgressRing(36.dp, Color.White)
                 Icon(Icons.Audio, Color.White, if (ring) 14.dp else 18.dp)
@@ -384,4 +385,21 @@ object Sheet {
 object TrackMenu {
     /** Song actions; the sheet's body lives in Menus.kt. */
     fun show(t: Track) = Sheet.show { TrackMenuBody(t) }
+}
+
+/**
+ * Cover art of [w] × [h], cropped to fill it. A music video's thumbnail is first cut to its 16:9 picture (ytimg's 4:3
+ * sizes letterbox it in black bars), then that picture fills the shape like a song cover, centred: a video among songs
+ * looks like the songs. Shelves of only videos show them in 16:9 frames, where nothing is cut. [hi]: the large size.
+ */
+@Composable
+fun Artwork(url: String?, w: Dp, h: Dp, shape: Shape, modifier: Modifier = Modifier, hi: Boolean = true, description: String? = null) {
+    if (com.wetune.youtube.isVideoArt(url)) Box(modifier.size(w, h).clip(shape).background(WT.c.surface), contentAlignment = Alignment.Center) {
+        // the smallest 16:9 picture that covers the shape; the shape's clip trims what spills over
+        val pw = maxOf(w, h * 16f / 9f)
+        AsyncImage(url, description, Modifier.requiredSize(pw, pw * 9f / 16f), contentScale = ContentScale.Crop)
+    } else AsyncImage(
+        (if (hi) com.wetune.youtube.hiRes(url) else null) ?: url, description,
+        modifier.size(w, h).clip(shape).background(WT.c.surface), contentScale = ContentScale.Crop,
+    )
 }

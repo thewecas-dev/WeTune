@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -161,7 +163,10 @@ private fun PlaybackSettings() {
     Caption("Sound")
     Group {
         ToggleRow("Even out loudness", Settings.normalize) { Settings.normalize = it }
-        ToggleRow("Skip silence", Settings.skipSilence, last = true) { Settings.skipSilence = it }
+        ToggleRow("Skip silence", Settings.skipSilence) { Settings.skipSilence = it }
+        d.drop("Crossfade", "crossfade", listOf("0" to "Off", "3" to "3 s", "6" to "6 s", "9" to "9 s", "12" to "12 s"), Settings.crossfade) { Settings.crossfade = it }
+        ToggleRow("Crossfade when you switch songs", Settings.crossfadeOnSkip) { Settings.crossfadeOnSkip = it }
+        ToggleRow("Start songs at their best part", Settings.startAtBestPart, last = true) { Settings.startAtBestPart = it }
     }
     Caption("When the queue ends")
     Group {
@@ -283,6 +288,7 @@ private fun About() {
     Spacer(Modifier.height(16.dp))
     Group {
         GroupRow("Version", value = version, chevron = false)
+        GroupRow("Check for updates", value = if (com.wetune.Updates.progress != null) "Downloading…" else null) { com.wetune.Updates.check(auto = false) }
         GroupRow("Star on GitHub") {
             ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/thewecas-dev/WeTune")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }
@@ -291,6 +297,43 @@ private fun About() {
         }
     }
     Note("Plays YouTube Music with your account, synced both ways. Not affiliated with Google or YouTube.")
+    RecentVersions(version)
+}
+
+/** About › Recent versions: the latest releases from GitHub, the installed one marked; tap one for its changelog. */
+@Composable
+private fun RecentVersions(installed: String) {
+    val c = WT.c
+    var attempt by remember { mutableStateOf(0) }
+    val list by produceState<List<com.wetune.Updates.Past>?>(null, attempt) {
+        value = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { com.wetune.Updates.recent() }.getOrNull() } ?: emptyList()
+    }
+    var open by remember { mutableStateOf(installed) }
+    Caption("Recent versions")
+    val l = list
+    when {
+        l == null -> Note("Loading…")
+        l.isEmpty() -> Group { GroupRow("Couldn't load the versions", value = "Try again", chevron = false, last = true) { attempt++ } }
+        else -> Group {
+            l.forEachIndexed { i, v ->
+                val here = v.version == installed
+                val date = runCatching { java.time.LocalDate.parse(v.date).format(java.time.format.DateTimeFormatter.ofPattern("d MMM yyyy")) }.getOrDefault(v.date)
+                GroupRow("WeTune ${v.version}", value = if (here) "Installed · $date" else date, chevron = false, last = i == l.lastIndex && open != v.version) {
+                    open = if (open == v.version) "" else v.version
+                }
+                // the changelog under its row (clear of the row's divider), inset to the row's text; it unfolds and folds
+                androidx.compose.animation.AnimatedVisibility(
+                    open == v.version,
+                    enter = androidx.compose.animation.expandVertically(Motion.fold()) + androidx.compose.animation.fadeIn(Motion.small()),
+                    exit = androidx.compose.animation.shrinkVertically(Motion.fold()) + androidx.compose.animation.fadeOut(Motion.small()),
+                ) {
+                    Column(Modifier.padding(start = 16.dp, end = 20.dp, top = 14.dp, bottom = 18.dp)) {
+                        if (v.notes.isBlank()) Txt("No notes for this version.", Type.sub, color = c.onSecondary) else ReleaseNotes(v.notes, scroll = false)
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

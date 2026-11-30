@@ -77,14 +77,14 @@ import kotlin.math.sin
 /** Backdrop styles, in the order the picker lists them: value to label. Four, each clearly its own kind of picture. */
 val Backdrops = listOf(
     "flow" to "Colour flow", "gradient" to "Gradient", "blur" to "Blurred art", "tone" to "Edge colour",
-    "halo" to "Halo", "aurora" to "Aurora", "film" to "Film", "spot" to "Spotlight", "sweep" to "Sweep",
+    "halo" to "Halo", "aurora" to "Aurora", "film" to "Film", "spot" to "Spotlight", "sweep" to "Sweep", "ember" to "Ember",
 )
 
 /** The chosen backdrop; retired styles read as the nearest one left (subtle glow, mesh → colour flow; frost, blur with fade, fluted → blurred art). */
 val backdrop: String get() = when (val s = Settings.npBackground) {
     "glow", "mesh" -> "flow"
     "frost", "blurdark", "stripes", "video" -> "blur"
-    "flow", "gradient", "blur", "tone", "halo", "aurora", "film", "spot", "sweep" -> s
+    "flow", "gradient", "blur", "tone", "halo", "aurora", "film", "spot", "sweep", "ember" -> s
     else -> "flow"
 }
 
@@ -110,6 +110,7 @@ fun Backdrop(t: Track, style: String = backdrop, live: Boolean = true) {
             "film" -> Film(art)
             "spot" -> Spotlight(art)
             "sweep" -> Sweep(art, live)
+            "ember" -> Ember(art, live)
             else -> Flow(art, live)
         }
     }
@@ -522,3 +523,17 @@ private fun onWifi(ctx: android.content.Context): Boolean {
 
 /** Where a moving cover's video comes from: Apple Music's animated album cover (never YouTube videos). Blocking. */
 private fun animatedCoverUrl(t: Track): String? = com.wetune.Motion.coverFor(t)
+
+/** Ember: the plain background with one faint glow of the cover's colour behind the cover, breathing over 7 s while live. */
+@Composable
+private fun Ember(art: String?, live: Boolean) {
+    val bg = WT.c.bg
+    val v = vivid(coverColors(art), bg, 0f)
+    val breath = swing(live, 7_000, rest = 1f, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+    Box(Modifier.fillMaxSize().background(bg).drawBehind {
+        val b = breath.value
+        val r = size.width * 0.8f * (0.96f + 0.08f * b)
+        val a = 0.6f + 0.4f * b
+        drawRect(Brush.radialGradient(0f to v.copy(alpha = 0.42f * a), 0.55f to v.copy(alpha = 0.14f * a), 1f to Color.Transparent, center = Offset(size.width / 2f, size.height * COVER_Y), radius = r))
+    })
+}

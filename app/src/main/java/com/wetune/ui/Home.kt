@@ -13,6 +13,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.luminance
@@ -33,6 +34,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.ui.unit.em
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -85,7 +91,7 @@ import kotlinx.coroutines.withContext
 /**
  * Home feed kept for the whole session: the All feed and each mood chip's feed, each fetched once and kept, so
  * switching tabs or chips never reloads. Pull to refresh reloads the shown one. The All feed also carries the country's
- * charts (songs, artists) and, signed in, the account's YouTube Music history for "Jump back in".
+ * charts (songs, artists) and, signed in, the account's YouTube Music history (for Top picks' fallback ranking).
  */
 object HomeFeed {
     private class Feed(val sections: List<Section>, val token: String?)
@@ -107,6 +113,12 @@ object HomeFeed {
     var generation by mutableIntStateOf(0); private set
     /** When the current feed was shown (ms): rows only animate in shortly after, never when scrolled back into view. */
     var shownAt by mutableLongStateOf(0L); private set
+    /** Picks Home's section order and layouts (see planHome): new on each app open and each pull to refresh. */
+    var seed by mutableLongStateOf(System.nanoTime()); private set
+    fun reroll() { seed = System.nanoTime() }
+    var toppedFor = 0L // the seed Home last scrolled to the top for
+    /** Home's scroll, for the session. */
+    val list = androidx.compose.foundation.lazy.LazyListState()
     // by chip params ("" = All); state, so a mood's scene shows its art once its feed is in
     private val cache = androidx.compose.runtime.mutableStateMapOf<String, Feed>()
     private val preloading = HashSet<String>()
@@ -120,7 +132,9 @@ object HomeFeed {
 
     /** The shown feed: from memory unless [force] (or another account signed in), else fetched; placeholders meanwhile. */
     fun load(force: Boolean = false): Job {
-        if (cacheFor != Settings.cookie) { cache.clear(); cacheFor = Settings.cookie; history = emptyList() }
+        // keyed by the account, not the cookie text: refreshed session cookies keep the feed
+        val who = com.wetune.youtube.InnerTube.sapisid(Settings.cookie).orEmpty()
+        if (cacheFor != who) { cache.clear(); cacheFor = who; history = emptyList() }
         val c = chip
         val kept = cache[key(c)]
         if (kept != null && !force) { if (sections !== kept.sections) show(kept); return fill(c) }
@@ -155,7 +169,7 @@ object HomeFeed {
 
     /**
      * YouTube sends Home a couple of sections at a time: fetch the rest straight away, so the page settles once
-     * (shelves below Jump back in wait for the last page, so nothing above them ever moves).
+     * (shelves below Top picks wait for the last page, so nothing above them ever moves).
      */
     private fun fill(c: YouTube.Chip?) = appScope.launch {
         var pages = 0
@@ -204,6 +218,7 @@ object HomeFeed {
         refreshing = true
         val started = System.currentTimeMillis()
         load(force = true).join()
+        reroll()
         delay((700 - (System.currentTimeMillis() - started)).coerceAtLeast(0))
         refreshing = false
     }
@@ -248,22 +263,14 @@ internal fun rankArtists(artists: List<Card>, played: List<Track>): List<Card> {
     return artists.sortedByDescending { plays[it.title.trim().lowercase()] ?: 0 }
 }
 
-private fun isArtist(c: Card) = c.subtitle.startsWith("Artist") || c.browseId.startsWith("UC")
+internal fun isArtist(c: Card) = c.subtitle.startsWith("Artist") || c.browseId.removePrefix("MPLA").startsWith("UC") // MPLAUC…: a library artist
 private val MIX = Regex("mix|for you|radio|new release", RegexOption.IGNORE_CASE)
 private val RANKED = Regex("trending|top|chart", RegexOption.IGNORE_CASE)
 private val TOP_PICKS = Regex("quick picks", RegexOption.IGNORE_CASE)
-private val LISTEN_AGAIN = Regex("listen again", RegexOption.IGNORE_CASE)
-
-/** How a shelf is laid out; each kind of content gets its own, so the page has rhythm instead of rows of squares. */
-private enum class Look { Songs, Ranked, Videos, Artists, Tiles, Feature, List }
-
-private fun lookOf(s: Section): Look = when {
-    s.cards.isEmpty() && s.wide -> Look.Videos
-    s.cards.isEmpty() -> if (RANKED.containsMatchIn(s.title)) Look.Ranked else Look.Songs
-    s.tracks.isEmpty() && s.cards.all(::isArtist) -> Look.Artists
-    s.tracks.isEmpty() && MIX.containsMatchIn(s.title) -> Look.Feature
-    else -> Look.Tiles
-}
+// YouTube Music's Speed dial: what you play most. The app names it Speed dial; the API still calls it "Listen again"
+private val SPEED_DIAL = Regex("speed dial|listen again", RegexOption.IGNORE_CASE)
+private val SHORTS = Regex("shorts", RegexOption.IGNORE_CASE) // "Heard in Shorts": right after Song mixes
+private val SONG_MIXES = Regex("song mix", RegexOption.IGNORE_CASE) // YouTube Music's "Song mixes": single songs, shown right after Top picks
 
 /** Our own words for the feed's shelves, by what they hold (YouTube's titles are matched, never shown as headings). */
 private val NAMES = listOf(
@@ -281,7 +288,7 @@ private val NAMES = listOf(
     "video" to "Videos to watch",
     "albums for you" to "Albums to try",
     "community playlists" to "Made by listeners",
-    "\\bcovers?\\b|remix" to "Covers & remixes", // not "Discover mix"
+    "\bcovers?\b|remix" to "Covers & remixes", // not "Discover mix"
     "long listening" to "For a long stretch",
 ).map { (p, n) -> Regex(p, RegexOption.IGNORE_CASE) to n }
 
@@ -295,102 +302,156 @@ internal fun shelfName(title: String, strap: String, fallback: String): Pair<Str
     return fallback to title
 }
 
-private fun fallbackName(s: Section, look: Look) = when (look) {
-    Look.Songs, Look.List -> "Songs for you"
-    Look.Ranked -> "Top songs"
-    Look.Videos -> "Videos to watch"
-    Look.Artists -> "Artists to explore"
-    else -> if (s.cards.isNotEmpty() && s.cards.all { it.browseId.startsWith("MPRE") }) "Albums to try" else "Playlists"
+/** How a shelf is laid out (see HomeShelves.kt); each Home section picks one its content fits, at random. */
+internal enum class Look { Fanned, FeatureList, QuickTiles, RecordShelf, NamePosters, Numerals, AlbumCarousel, QuickPicks, ArtistCircles, VideoCarousel, PinnedIntro }
+
+/**
+ * The layouts a shelf's content fits, by the user's rules: a shelf of only music videos in 16:9 frames (Video carousel);
+ * song layouts for songs (videos among them cropped like the covers), card layouts for albums / playlists / artists, a
+ * few for anything. A layout listed twice is picked more often. Two or more different ones (but for videos), so a
+ * neighbour can be avoided.
+ */
+private fun looksFor(s: Section, artists: Boolean = s.tracks.isEmpty() && s.cards.all(::isArtist)): List<Look> {
+    val t = s.tracks; val c = s.cards
+    return when {
+        c.isEmpty() && (s.wide || t.all { com.wetune.youtube.isVideoArt(it.art) }) -> listOf(Look.VideoCarousel)
+        c.isEmpty() -> buildList {
+            if (RANKED.containsMatchIn(s.title)) { add(Look.Numerals); add(Look.Numerals) }
+            add(Look.QuickPicks); add(Look.QuickPicks) // anything, mainly songs
+            add(Look.QuickTiles); add(Look.AlbumCarousel)
+            if (t.size >= 3) add(Look.RecordShelf)
+        }
+        t.isEmpty() -> buildList {
+            if (artists) { add(Look.ArtistCircles); add(Look.ArtistCircles) }
+            add(Look.Fanned); add(Look.NamePosters); add(Look.PinnedIntro); add(Look.AlbumCarousel); add(Look.QuickPicks)
+            if (c.size >= 2) add(Look.FeatureList)
+            if (c.size >= 3) add(Look.RecordShelf)
+        }
+        else -> listOfNotNull(Look.AlbumCarousel, Look.QuickPicks, Look.RecordShelf.takeIf { t.size + c.size >= 3 })
+    }
+}
+
+// a song's video and audio count as one: its title without "(Official Video)", "(From …)" and the like, and its first
+// artist's first name (a video names "Anirudh Ravichander" where the song has "Anirudh")
+private val NOISE = Regex("""[(\[][^)\]]*\b(official|video|audio|lyrics?|visuali[sz]er|full|hd|4k|from)\b[^)\]]*[)\]]""", RegexOption.IGNORE_CASE)
+private fun norm(s: String) = s.lowercase().filter(Char::isLetterOrDigit)
+internal fun songKey(t: Track) = norm(t.title.replace(NOISE, "")) + "|" + norm(t.artist.substringBefore(" • ").substringBefore(",").substringBefore(" & ").trim().substringBefore(" "))
+private fun keysOf(x: Any): List<String> = when (x) {
+    is Track -> listOf("id:" + x.id, "song:" + songKey(x))
+    is Card -> listOfNotNull("card:" + x.browseId, if (isArtist(x)) "artist:" + norm(x.title) else null)
+    else -> emptyList()
 }
 
 /**
- * [items] in feed order, except that one never follows another of the same [kind]: such an item waits until something
- * of another kind has come between (YouTube sends album and playlist shelves in long runs). What's still held back
- * comes at the end once [done].
+ * [s] without what an earlier section already showed ([seen], which then takes what [s] shows), unless that leaves
+ * it under [min] items: then it keeps its duplicates rather than look empty.
  */
-internal fun <T> interleave(items: List<T>, done: Boolean, kind: (T) -> Any): List<T> {
-    val out = ArrayList<T>(items.size)
-    val held = ArrayDeque<T>() // all of the same kind as out.last()
-    for (x in items) {
-        if (out.isNotEmpty() && kind(x) == kind(out.last())) { held += x; continue }
-        out += x
-        if (held.isNotEmpty()) out += held.removeFirst()
-    }
-    if (done) out += held
+internal fun dedupe(s: Section, seen: MutableSet<String>, min: Int = 4): Section {
+    val tracks = s.tracks.filter { keysOf(it).none(seen::contains) }.distinctBy(::songKey)
+    val cards = s.cards.filter { keysOf(it).none(seen::contains) }
+    val out = if (tracks.size + cards.size >= minOf(min, s.tracks.size + s.cards.size)) s.copy(tracks = tracks, cards = cards) else s
+    (out.tracks + out.cards).forEach { seen += keysOf(it) }
     return out
 }
 
-/** For each of [slots], the first item it matches (null if none), and the items no slot took, in order. */
-internal fun <T> fillSlots(items: List<T>, slots: List<(T) -> Boolean>): Pair<List<T?>, List<T>> {
-    val left = items.toMutableList()
-    val taken = slots.map { match -> left.firstOrNull(match)?.also { left.remove(it) } }
-    return taken to left
-}
+/** [blocks] shuffled, each with the layout it takes (null: a block with no layout options, e.g. Moods), and Speed dial's place. */
+internal class HomePlan<T>(val items: List<Pair<T, Look?>>, val speedAt: Int)
 
-/** Home's fixed run below Jump back in, each shelf with its own look so no two neighbours are alike. */
-private val SLOTS = listOf(
-    Regex("trending songs", RegexOption.IGNORE_CASE) to Look.List,
-    Regex("mixed for you|my mix|supermix", RegexOption.IGNORE_CASE) to Look.Tiles,
-    Regex("forgotten", RegexOption.IGNORE_CASE) to Look.List,
-    // (moods)
-    Regex("album|new release", RegexOption.IGNORE_CASE) to Look.Tiles,
-)
-private const val MOODS_AFTER = 3 // the moods strip sits after the first three slots
-
-private data class Shelf(val index: Int, val section: Section, val look: Look, val name: String, val line: String)
-
-private fun shelf(i: Int, s: Section, look: Look) = shelfName(s.title, s.strap, fallbackName(s, look)).let { (n, l) -> Shelf(i, s, look, n, l) }
-
-/** The rest of YouTube's shelves (or a mood's whole feed): in feed order, no two neighbours alike. */
-private fun rest(items: List<IndexedValue<Section>>, after: Look?): List<Shelf> {
-    var prev = after
-    val kind = { s: Section -> lookOf(s).let { if (it == Look.Feature) Look.Tiles else it } }
-    return interleave(items, true) { kind(it.value) }.map { (i, s) ->
-        var look = lookOf(s)
-        if (look == prev && s.tracks.isEmpty() && (look == Look.Tiles || look == Look.Feature)) look = if (look == Look.Tiles) Look.Feature else Look.Tiles
-        prev = look
-        shelf(i, s, look)
+/**
+ * Home's order and layouts for [seed]: the blocks in a random order, each in a random layout from [looks] that differs
+ * from the one above it, and Speed dial (when [speedDial]) at a random place among the first three. Same seed, same page.
+ */
+internal fun <T> planHome(blocks: List<T>, looks: (T) -> List<Look>, speedDial: Boolean, seed: Long): HomePlan<T> {
+    val rnd = kotlin.random.Random(seed)
+    // from the seed alone, not the blocks: it stays put while the feed's pages arrive
+    val speedAt = if (speedDial) Math.floorMod(seed, 3L).toInt().coerceAtMost(blocks.size) else -1
+    var prev: Look? = null
+    val items = blocks.shuffled(rnd).mapIndexed { i, b ->
+        if (i == speedAt) prev = null // the tickets sit between: no clash across them
+        val opts = looks(b)
+        val pick = opts.shuffled(rnd).firstOrNull { it != prev } ?: opts.firstOrNull()
+        prev = pick
+        b to pick
     }
+    return HomePlan(items, speedAt)
 }
+
+private data class Shelf(val index: Int, val section: Section, val name: String, val line: String)
+
+private fun shelf(i: Int, s: Section) = shelfName(s.title, s.strap, fallbackName(s)).let { (n, l) -> Shelf(i, s, n, l) }
+
+private fun fallbackName(s: Section) = when {
+    s.cards.isEmpty() && s.wide -> "Videos to watch"
+    s.cards.isEmpty() -> if (RANKED.containsMatchIn(s.title)) "Top songs" else "Songs for you"
+    s.tracks.isEmpty() && s.cards.all(::isArtist) -> "Artists to explore"
+    s.cards.isNotEmpty() && s.cards.all { it.browseId.startsWith("MPRE") } -> "Albums to try"
+    else -> "Playlists"
+}
+
+/** Home's own blocks between the shelves. */
+private enum class Block { Moods }
 
 @Composable
 fun HomeScreen() {
-    val state = rememberLazyListState()
-    LaunchedEffect(Settings.cookie) { HomeFeed.load() }
+    // kept in HomeFeed, not saved state: a reopened app deals a new page, which must not open at the old page's offset
+    val state = HomeFeed.list
+    LaunchedEffect(com.wetune.youtube.InnerTube.sapisid(Settings.cookie)) { HomeFeed.load() }
+    // a new deal of sections (app open, pull to refresh) starts at the top, never at an old offset on the new order
+    LaunchedEffect(HomeFeed.seed) { if (HomeFeed.toppedFor != HomeFeed.seed) { HomeFeed.toppedFor = HomeFeed.seed; state.scrollToItem(0) } }
     ReselectToTop(state)
     val sections = HomeFeed.sections
     val gen = HomeFeed.generation
     val chip = HomeFeed.chip
     val mood = chip != null
     val done = HomeFeed.done
-    // songs played lately: this device's first, then the account's YouTube Music history
-    val recent = remember(Settings.recentItems, HomeFeed.history) {
-        (Settings.recents().filterIsInstance<Track>() + HomeFeed.history).distinctBy { it.id }.take(12)
+    val usable = remember(sections) {
+        sections.withIndex().filter { it.value.cards.isNotEmpty() || it.value.tracks.isNotEmpty() }
     }
-    val usable = remember(sections, recent) {
-        val ids = recent.mapTo(HashSet()) { it.id }
-        sections.withIndex()
-            // Played before (Listen again) without the songs Jump back in already shows
-            .map { (i, s) -> IndexedValue(i, if (LISTEN_AGAIN.containsMatchIn(s.title)) withoutSongs(s, ids) else s) }
-            .filter { it.value.cards.isNotEmpty() || it.value.tracks.isNotEmpty() }
-    }
-    // Quick picks; failing that (YouTube renames shelves), the feed's first plain song shelf
-    val topPicks = if (mood) null else usable.map { it.value }.let { all ->
+    // YouTube's Quick picks; failing that (YouTube renames shelves), the feed's first plain song shelf
+    val ytPicks = if (mood) null else usable.map { it.value }.let { all ->
         all.firstOrNull { it.tracks.isNotEmpty() && TOP_PICKS.containsMatchIn(it.title) }
             ?: all.firstOrNull { it.cards.isEmpty() && !it.wide && !RANKED.containsMatchIn(it.title) && it.tracks.size >= 4 }
     }
-    // the All feed: fixed slots, then the rest; shown once every page is in, so nothing already on screen moves
-    val (slots, others) = remember(usable, mood) {
-        // a mood's shelves keep YouTube's own titles ("In the gym", "Cardio"): they say what the mood is
-        if (mood) emptyList<Shelf?>() to rest(usable, null).map { x -> x.copy(name = x.section.title.ifEmpty { x.name }, line = "") }
-        else {
-            val (taken, left) = fillSlots(usable.filter { it.value !== topPicks }, SLOTS.map { (re, _) -> { x: IndexedValue<Section> -> re.containsMatchIn(x.value.title) } })
-            taken.mapIndexed { k, x -> x?.let { shelf(it.index, it.value, SLOTS[k].second) } } to rest(left, Look.Artists)
-        }
+    // Top picks: what you actually play (here, and your YouTube Music history), topped up with YouTube's picks
+    val mine = remember(com.wetune.PlayStats.version, HomeFeed.history, ytPicks) {
+        com.wetune.PlayStats.topPicks(HomeFeed.history, ytPicks?.tracks.orEmpty())
     }
+    // first choice: YouTube Music's Speed dial (exactly what you play most, songs, albums and playlists as YouTube orders them)
+    // YouTube's order untouched
+    val speedRaw = if (mood) null else sections.firstOrNull { SPEED_DIAL.containsMatchIn(it.title) && it.ordered.isNotEmpty() }
+    val speed = speedRaw?.copy(title = "Speed dial")
+    val topPicks = if (mood) null else speed ?: if (mine.size >= 5) Section("Top picks for you", mine, emptyList()) else ytPicks
     // the account's library artists, the ones played most first (empty when signed out)
     val yours = remember(Sync.artists, Settings.recentItems, HomeFeed.history) {
         rankArtists(Sync.artists, HomeFeed.history + Settings.recents().filterIsInstance<Track>()).take(20)
+    }
+    val trending = HomeFeed.trending
+    val hasMoods = HomeFeed.chips.isNotEmpty()
+    // every section in a random order and layout (see planHome), re-rolled on each app open and pull to refresh
+    val plan = remember(usable, mood, yours, trending, hasMoods, topPicks, HomeFeed.seed) {
+        val blocks = buildList<Any> {
+            if (mood) {
+                // a mood's shelves keep YouTube's own titles ("In the gym", "Cardio"): they say what the mood is
+                usable.forEach { (i, s) -> add(shelf(i, s).let { it.copy(name = s.title.ifEmpty { it.name }, line = "") }) }
+            } else {
+                usable.filter { it.value !== ytPicks && !SPEED_DIAL.containsMatchIn(it.value.title) }.forEach { (i, s) ->
+                    // YouTube's own names for Song mixes and Heard in Shorts
+                    val own = SONG_MIXES.containsMatchIn(s.title) || SHORTS.containsMatchIn(s.title)
+                    add(shelf(i, s).let { if (own) it.copy(name = s.title, line = "") else it })
+                }
+                if (hasMoods) add(Block.Moods)
+                if (yours.isNotEmpty()) add(Shelf(-1, Section("Your artists", emptyList(), yours), "Your artists", ""))
+                if (trending.isNotEmpty()) {
+                    val name = "Trending in " + java.util.Locale("", InnerTube.country).getDisplayCountry(java.util.Locale.ENGLISH).ifEmpty { "your country" }
+                    add(Shelf(-2, Section(name, trending, emptyList()), name, ""))
+                }
+            }
+        }
+        val p = planHome(blocks, { b -> if (b !is Shelf) emptyList() else looksFor(b.section, artists = b.index == -1 || b.section.tracks.isEmpty() && b.section.cards.all(::isArtist)) }, speedDial = topPicks != null, seed = HomeFeed.seed)
+        // each song, album, playlist or artist once on the page where it can be: Speed dial's first, then section by section
+        val seen = HashSet<String>()
+        topPicks?.let { sd -> dedupe(sd.copy(tracks = sd.ordered.filterIsInstance<Track>().ifEmpty { sd.tracks }, cards = sd.ordered.filterIsInstance<Card>() + sd.cards), seen, min = 0) }
+        HomePlan(p.items.map { (b, look) -> (if (b is Shelf) b.copy(section = dedupe(b.section, seen)) else b) to look }, p.speedAt)
     }
     val scope = rememberCoroutineScope()
     // picking or dropping a mood re-flows the page from the top
@@ -416,43 +477,39 @@ fun HomeScreen() {
             PullRefresh(HomeFeed.refreshing, onRefresh = { HomeFeed.refresh() }) {
                 LazyColumn(
                     state = state, modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = Dock.bottomPadding(Playback.current != null)),
+                    contentPadding = PaddingValues(bottom = Dock.bottomPadding(Playback.current != null && !Dock.continueShown)),
                 ) {
+                    val picksItem = { item("picks", "picks") { TopPicks(topPicks!!) { focus = it } } }
                     if (!mood) {
                         item("top", "top") { TopBar() }
-                        // placeholders only while the feed loads: a feed without songs has no Top picks, never an endless skeleton
-                        if (topPicks != null) item("picks", "picks") { TopPicks(topPicks) { focus = it.art } }
-                        else if (sections.isEmpty() && HomeFeed.error == null) item("picks-wait", "picks") { TopPicksSkeleton() }
-                        if (recent.isNotEmpty()) {
-                            item("recent-h", "header") { SectionHeader("Jump back in") }
-                            item("recent", "recent") { JumpBackIn(recent) }
-                        }
+                        // the last song, paused part-way (as after reopening the app): pick up from there
+                        if (Playback.restored && Playback.current != null && Playback.clock.pos > 5_000) item("resume", "resume") { ResumeCard() }
                     }
-                    if (!done || sections.isEmpty()) item("state", "state") {
-                        Crossfade(HomeFeed.error, label = "home") { e ->
-                            if (e != null) Failed(e) { HomeFeed.retry() } else Column { SectionHeader("…"); repeat(3) { SkeletonRow() }; SectionHeader("…"); SkeletonTiles() }
+                    if (!done || sections.isEmpty()) {
+                        // while the feed loads: Speed dial when it leads the page, placeholders for the rest
+                        // (a feed without songs has no Top picks, never an endless skeleton)
+                        if (!mood && Math.floorMod(HomeFeed.seed, 3L) == 0L) {
+                            if (topPicks != null) picksItem()
+                            else if (sections.isEmpty() && HomeFeed.error == null) item("picks-wait", "picks") { TopPicksSkeleton() }
+                        }
+                        item("state", "state") {
+                            Crossfade(HomeFeed.error, label = "home") { e ->
+                                if (e != null) Failed(e) { HomeFeed.retry() } else Column { SectionHeader("…"); repeat(3) { SkeletonRow() }; SectionHeader("…"); SkeletonTiles() }
+                            }
                         }
                     } else {
                         var n = 0
-                        slots.forEachIndexed { k, x ->
-                            if (x != null) shelfItems(x, gen, n++)
-                            if (k == MOODS_AFTER - 1 && HomeFeed.chips.isNotEmpty()) {
-                                item("moods-h", "header") { SectionHeader("Moods") }
-                                item("moods", "moods") { MoodScenes(pick) }
+                        plan.items.forEachIndexed { k, (b, look) ->
+                            if (k == plan.speedAt) picksItem()
+                            when (b) {
+                                is Shelf -> shelfItems(b, look ?: Look.AlbumCarousel, gen, n++)
+                                Block.Moods -> {
+                                    item("moods-h", "header") { SectionHeader("Moods") }
+                                    item("moods", "moods") { MoodScenes(pick) }
+                                }
                             }
                         }
-                        if (!mood && yours.isNotEmpty()) {
-                            item("yours-h", "header") { SectionHeader("Your artists") }
-                            item("yours", "yours") { Artists(yours, 72.dp) }
-                        }
-                        others.forEach { shelfItems(it, gen, n++) }
-                        // the country's chart: not personal, so last
-                        val trending = HomeFeed.trending
-                        if (!mood && trending.isNotEmpty()) {
-                            val name = "Trending in " + java.util.Locale.getDefault().displayCountry.ifEmpty { "your country" }
-                            item("trend-h", "header") { SectionHeader(name, onMore = { Nav.open(Route.Shelf(name, trending, emptyList())) }) }
-                            item("trend", Look.Ranked) { SongPages(Section(name, trending, emptyList()), name, ranked = true) }
-                        }
+                        if (plan.speedAt == plan.items.size) picksItem()
                     }
                 }
             }
@@ -461,26 +518,32 @@ fun HomeScreen() {
     }
 }
 
-/** One shelf: its heading, then its row in [Shelf.look]. */
-private fun androidx.compose.foundation.lazy.LazyListScope.shelfItems(x: Shelf, gen: Int, n: Int) {
-    val (i, s, look, name, line) = x
+/** One shelf: its heading, then its row in [look]. */
+private fun androidx.compose.foundation.lazy.LazyListScope.shelfItems(x: Shelf, look: Look, gen: Int, n: Int) {
+    val (i, s, name, line) = x
     val cards = s.cards
+    val ranked = RANKED.containsMatchIn(s.title)
     item("$gen:h$i", "header") {
         Box(Modifier.arrive(n * 2)) {
-            SectionHeader(name, strap = line, onMore = if (s.tracks.size > 4 || cards.size > 6 || (look == Look.List && s.tracks.size + cards.size > 5)) ({ Nav.open(Route.Shelf(name, s.tracks, s.cards)) }) else null)
+            SectionHeader(name, strap = line, onMore = if (s.tracks.size > 4 || cards.size > 6) ({ Nav.open(Route.Shelf(name, s.tracks, s.cards)) }) else null)
         }
     }
     item("$gen:s$i", look) {
         Box(Modifier.arrive(n * 2 + 1)) {
-            when (look) {
-                Look.Songs -> SongPages(s, name, ranked = false)
-                Look.Ranked -> SongPages(s, name, ranked = true)
-                Look.List -> ShelfList(s, name)
-                Look.Videos -> Videos(s, name)
-                Look.Artists -> Artists(cards)
-                Look.Feature -> Features(cards)
-                Look.Tiles -> TileRow(cards, s.tracks, if (MIX.containsMatchIn(s.title)) 172.dp else 144.dp, name)
-            }
+            // new content (a re-deal, or dedupe settling) gets a fresh row from its start, not one kept scrolled by its old first item
+            androidx.compose.runtime.key(look, s.tracks.firstOrNull()?.id, s.cards.firstOrNull()?.browseId) { when (look) {
+                Look.QuickPicks -> SongPages(s, name, ranked)
+                Look.QuickTiles -> QuickTiles(s, name)
+                Look.FeatureList -> FeatureList(s, name, ranked)
+                Look.Numerals -> Numerals(s, name)
+                Look.VideoCarousel -> Videos(s, name)
+                Look.ArtistCircles -> Artists(cards, 112.dp, label = true)
+                Look.AlbumCarousel -> AlbumCarousel(s, name)
+                Look.RecordShelf -> RecordShelf(s, name)
+                Look.NamePosters -> NamePosters(cards)
+                Look.Fanned -> Fanned(cards)
+                Look.PinnedIntro -> PinnedIntro(cards)
+            } }
         }
     }
 }
@@ -496,109 +559,158 @@ internal fun greeting(name: String?, hour: Int = java.util.Calendar.getInstance(
 @Composable
 private fun TopBar() = Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = statusTop() + 6.dp), verticalAlignment = Alignment.CenterVertically) {
     AppMark()
-    // the greeting takes all the room between (one line, ellipsized), so the profile always sits at the end
-    Txt(greeting(Sync.account?.name), type(19.sp, 600, family = Outfit), Modifier.padding(start = 6.dp, end = 8.dp).weight(1f))
+    // the greeting in two lines, so a long name never runs into the profile: the time of day small, the name large
+    val name = Sync.account?.name?.trim()?.substringBefore(' ')?.takeIf { it.isNotEmpty() }
+    Column(Modifier.padding(start = 8.dp, end = 8.dp).weight(1f)) {
+        if (name != null) {
+            Txt(greeting(null), type(13.sp, 500), color = WT.c.onSecondary)
+            Txt(name, type(20.sp, 650, family = Outfit))
+        } else Txt(greeting(null), type(20.sp, 650, family = Outfit))
+    }
     ProfileButton()
 }
 
-private val DISC = 208.dp
 private const val AUTO_MS = 4000L
-private val STEP = 116.dp // centre to centre: neighbours tuck in behind the focused disc
+private val PICK_GAP = 12.dp
+private val PICK_PEEK = 80.dp // how much room the next card gets at the right edge
+private val PICK_MAX = 340.dp
+
+/** The front card's width: the screen less the margin, the gap and the peek, never past [PICK_MAX] (wide screens). */
+@Composable
+private fun pickSize(): androidx.compose.ui.unit.Dp = minOf(LocalConfiguration.current.screenWidthDp.dp - 16.dp - PICK_GAP - PICK_PEEK, PICK_MAX)
 
 /**
- * Top picks for you (YouTube Music's Quick picks for this account) as records flicked sideways: the focused one big,
- * ringed with its progress when it's the one playing; its neighbours smaller and dimmer, behind it. Sizes, fades and
- * positions follow the swipe in the draw phase only. Tap a record to play the picks from it. [onFocus]: the record
- * that settled in the middle (Home tints its backdrop with it).
+ * Top picks (YouTube Music's Speed dial, in its own order) as gig tickets in two rows that scroll sideways, the second
+ * set in a little: each the cover, a perforated tear, "ADMIT ONE · NO. n", title, who it's by, how often you've played it
+ * here, and Play (Open for an album or playlist). Tap a ticket: a song plays the picks' songs from it, an album or
+ * playlist opens; long-press a song for its menu. [onFocus]: the first ticket's cover (Home tints its backdrop with it).
  */
 @Composable
-private fun TopPicks(s: Section, onFocus: (Track) -> Unit) {
-    val picks = remember(s) { s.tracks.take(20) }
-    val pager = rememberPagerState { picks.size }
-    LaunchedEffect(pager, picks) { snapshotFlow { pager.settledPage }.collect { picks.getOrNull(it)?.let(onFocus) } }
-    // a carousel: the next record every 4 s with the swipe's own glide, back to the first after the last; it rests while
-    // a finger is on it and for 4 s after, and while the app is in the background (off screen, this effect isn't running)
-    val dragged by pager.interactionSource.collectIsDraggedAsState()
-    var touchedAt by remember { mutableLongStateOf(0L) }
-    LaunchedEffect(dragged) { touchedAt = if (dragged) Long.MAX_VALUE else System.currentTimeMillis() }
-    LaunchedEffect(pager, picks) {
-        while (picks.size > 1) {
-            delay(AUTO_MS)
-            val idle = touchedAt != Long.MAX_VALUE && System.currentTimeMillis() - touchedAt >= AUTO_MS
-            if (idle && com.wetune.App.foreground && !com.wetune.ui.player.NowPlaying.isOpen && !pager.isScrollInProgress)
-                pager.animateScrollToPage((pager.currentPage + 1) % picks.size, animationSpec = tween(700, easing = Motion.Standard))
-        }
-    }
-    val side = (LocalConfiguration.current.screenWidthDp.dp - STEP) / 2
-    val play = { i: Int -> Playback.play(picks, i, from = "Home" to "Top picks for you") }
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.fillMaxWidth().height(230.dp), contentAlignment = Alignment.Center) {
-            val cur = pager.currentPage
-            // drawn farthest first, so the focused record sits on top
-            (cur - 2..cur + 2).filter { it in picks.indices }.sortedByDescending { kotlin.math.abs(it - cur) }.forEach { i ->
-                androidx.compose.runtime.key(picks[i].id) {
-                    Disc(picks[i], Modifier.size(DISC).graphicsLayer {
-                        val rel = i - pager.currentPage - pager.currentPageOffsetFraction
-                        val d = kotlin.math.abs(rel).coerceAtMost(2.5f)
-                        val k = if (d <= 1f) 1f - 0.23f * d else 0.77f - 0.145f * (d - 1f)
-                        translationX = rel * STEP.toPx()
-                        scaleX = k; scaleY = k
-                        alpha = if (d <= 1f) 1f - 0.2f * d else (0.8f - 0.2f * (d - 1f)).coerceAtLeast(0f)
-                    })
+private fun TopPicks(s: Section, onFocus: (String?) -> Unit) {
+    val picks: List<Any> = remember(s) { s.ordered.ifEmpty { s.tracks }.take(20) }
+    val songs = remember(picks) { picks.filterIsInstance<Track>() }
+    LaunchedEffect(picks) { picks.firstOrNull()?.let { x -> onFocus(if (x is Track) x.art else (x as Card).art) } }
+    val open = { x: Any -> if (x is Track) Playback.play(songs, songs.indexOf(x).coerceAtLeast(0), from = "Home" to s.title.ifEmpty { "Top picks" }) else Nav.open(Route.Collection(x as Card)) }
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp)) {
+        SectionHeader(if (SPEED_DIAL.containsMatchIn(s.title)) "Speed dial" else "Top picks for you")
+        Column(Modifier.fillMaxWidth().horizontalScroll(remember(HomeFeed.seed) { androidx.compose.foundation.ScrollState(0) }).padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            // three rows of equal tickets, dealt across them in order. The middle row slides out past the left edge and
+            // opens with the end of one more ticket, cut off there: a play-all button that sets the rows off like bricks
+            listOf(0, 1, 2).forEach { row ->
+                Row(Modifier.offset(x = if (row == 1 && songs.isNotEmpty()) -STUB_HIDDEN else 0.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (row == 1 && songs.isNotEmpty()) PlayAllStub(art = Playback.current?.art ?: songs.first().art) { Playback.play(songs, 0, from = "Home" to s.title.ifEmpty { "Top picks" }) }
+                    picks.withIndex().filter { it.index % 3 == row }.forEach { (i, x) ->
+                        Ticket(x, i + 1, TICKET_W, Modifier.press(if (x is Track) x.title else (x as Card).title, onLongClick = { if (x is Track) TrackMenu.show(x) }, scale = 0.97f) { open(x) })
+                    }
                 }
             }
-            // the swipe and the taps: one invisible page per record, over the drawn ones
-            HorizontalPager(
-                pager, Modifier.matchParentSize(), contentPadding = PaddingValues(horizontal = side),
-                pageSize = PageSize.Fixed(STEP), key = { picks[it].id },
-            ) { i -> Box(Modifier.fillMaxSize().press(picks[i].title, onLongClick = { TrackMenu.show(picks[i]) }, scale = 1f) { play(i) }) }
         }
-        val t = picks.getOrNull(pager.currentPage)
-        Txt(t?.title.orEmpty(), Type.title.copy(textAlign = TextAlign.Center), Modifier.padding(horizontal = 32.dp, vertical = 2.dp).fillMaxWidth())
-        // the reason, when YouTube gives one, would go here; it doesn't for Quick picks, so: who and from what
-        Txt(listOfNotNull(t?.artist, t?.album).filter { it.isNotEmpty() }.joinToString(" · "), Type.sub.copy(textAlign = TextAlign.Center), Modifier.padding(horizontal = 32.dp).fillMaxWidth(), color = WT.c.onSecondary)
-        Dots(picks.size, pager.currentPage)
     }
 }
 
-/** A record: the cover as a round disc with a small hole, and the progress ring round it while it's the song playing. */
+private val TICKET_W = 280.dp
+private val TICKET_H = 92.dp
+private val STUB_HIDDEN = 56.dp // how much of the play-all ticket sits off the left edge
+private val STUB_SHOWN = 148.dp // how much of it shows: room for the button and "Play all"
+
+/**
+ * The end of a ticket cut off at the screen's edge: paper in the colour of the song playing (or the one to continue),
+ * and a play mark, centred in the part that shows, that plays the picks in order.
+ */
 @Composable
-private fun Disc(t: Track, modifier: Modifier) {
-    val c = WT.c
-    val playing = Playback.current?.id == t.id
-    Box(modifier, contentAlignment = Alignment.Center) {
-        if (playing) {
-            val pos = com.wetune.rememberPosition()
-            Spacer(Modifier.matchParentSize().drawBehind {
-                val sw = 3.dp.toPx()
-                val r = size.minDimension / 2f + 11.dp.toPx() // just outside the record
-                drawCircle(c.on.copy(alpha = 0.18f), r, style = Stroke(sw))
-                val d = Playback.duration()
-                if (d > 0) drawArc(c.on, -90f, 360f * (pos.value.toFloat() / d).coerceIn(0f, 1f), false,
-                    Offset(center.x - r, center.y - r), androidx.compose.ui.geometry.Size(r * 2, r * 2), style = Stroke(sw, cap = StrokeCap.Round))
-            })
+private fun PlayAllStub(art: String?, onPlay: () -> Unit) = Box(
+    Modifier.size(STUB_HIDDEN + STUB_SHOWN, TICKET_H).clip(RoundedCornerShape(14.dp)).background(ticketPaper(art))
+        .press("Play Speed dial in order", scale = 0.96f, onClick = onPlay),
+) {
+    TicketBackdrop(art)
+    // what shows runs from the screen's edge (STUB_HIDDEN − the page margin into the card) to its end; the button
+    // and its label sit centred in it
+    val shownFrom = STUB_HIDDEN - 16.dp
+    Row(
+        Modifier.align(Alignment.CenterStart).padding(start = shownFrom).width(STUB_HIDDEN + STUB_SHOWN - shownFrom),
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(40.dp).background(Color.White, CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Play, Color.Black, 16.dp) }
+        Txt("Play all", type(15.sp, 700, family = Outfit), color = Color.White)
+    }
+}
+/**
+ * A ticket's paper: the cover's own dominant colour (see [CoverTone]), darkened to a deep shade that still keeps its
+ * colour, under white type. Dark grey while it loads or for a colourless cover.
+ */
+@Composable
+internal fun ticketPaper(art: String?): Color {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val tone by androidx.compose.runtime.produceState<Int?>(CoverTone.cached(art), art) { value = CoverTone.of(ctx, art) }
+    val target = tone?.let { CoverTone.paper(it) } ?: Color(0xFF26262A)
+    return androidx.compose.animation.animateColorAsState(target, Motion.small(), label = "paper").value
+}
+
+/** One ticket: cover · tear · the stub's text, on paper in its cover's own deep tone with light ink. */
+@Composable
+private fun Ticket(x: Any, no: Int, width: androidx.compose.ui.unit.Dp, modifier: Modifier) {
+    val t = x as? Track
+    val title = t?.title ?: (x as Card).title
+    val art = t?.art ?: (x as Card).art
+    val by = clean(t?.artist ?: (x as Card).subtitle) // no durations or counts on a ticket
+    val playing = t != null && Playback.current?.id == t.id && Playback.playing
+    val paper = ticketPaper(art)
+    Box(modifier.size(width, TICKET_H).clip(RoundedCornerShape(14.dp)).background(paper)) {
+    TicketBackdrop(art)
+    Row(Modifier.fillMaxSize()) {
+        Artwork(art, TICKET_H, TICKET_H, androidx.compose.ui.graphics.RectangleShape, description = title)
+        // the perforation: a dashed line down the tear
+        Box(Modifier.fillMaxHeight().width(2.dp).drawBehind {
+            val dash = 6.dp.toPx(); val gap = 4.dp.toPx()
+            drawLine(Color.White.copy(alpha = 0.22f), Offset(size.width / 2, 0f), Offset(size.width / 2, size.height), strokeWidth = size.width,
+                pathEffect = androidx.compose.ui.graphics.PathEffect.dashPathEffect(floatArrayOf(dash, gap)))
+        })
+        Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.SpaceBetween) {
+            Column {
+                Txt(title, type(16.sp, 800, family = Outfit), color = Color.White)
+                if (by.isNotEmpty()) Txt(by, type(12.sp, 400), color = Color.White.copy(alpha = 0.7f))
+            }
+            // just a mark of what a tap does: play a song, open an album or playlist
+            Icon(if (t != null) (if (playing) Icons.Pause else Icons.Play) else Icons.Chevron, Color.White.copy(alpha = 0.85f), 14.dp, Modifier.align(Alignment.End))
         }
-        Cover(t.art, DISC, DISC / 2)
-        Box(Modifier.size(16.dp).background(c.bg, CircleShape))
+    }
     }
 }
 
-/** Page dots under the records: the focused one a short bar. */
+/**
+ * Behind a ticket: Edge colour, the colour along the cover's right edge (the side that meets the tear) carried across
+ * the ticket, so it reads as the artwork running on. Darkened just enough for white type, a touch deeper at the bottom.
+ */
 @Composable
-private fun Dots(count: Int, on: Int) = Row(Modifier.padding(top = 12.dp).height(6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-    repeat(count) { i ->
-        val w by animateDpAsState(if (i == on) 18.dp else 6.dp, Motion.small(), label = "dot")
-        Box(Modifier.size(w, 6.dp).background(WT.c.on.copy(alpha = if (i == on) 1f else 0.35f), CircleShape))
-    }
+private fun androidx.compose.foundation.layout.BoxScope.TicketBackdrop(art: String?) {
+    val tones = com.wetune.ui.player.coverColors(art) ?: return // corners: top-left, top-right, bottom-left, bottom-right, bottom
+    val edge = androidx.compose.ui.graphics.lerp(tones[1], tones[3], 0.5f)
+    val top = readable(androidx.compose.ui.graphics.lerp(edge, Color.Black, 0.3f))
+    val bottom = androidx.compose.ui.graphics.lerp(top, Color.Black, 0.35f)
+    val t by androidx.compose.animation.animateColorAsState(top, Motion.small(), label = "edgeTop")
+    val bt by androidx.compose.animation.animateColorAsState(bottom, Motion.small(), label = "edgeBottom")
+    Box(Modifier.matchParentSize().drawBehind { drawRect(Brush.verticalGradient(listOf(t, bt))) })
 }
 
-/** Top picks while the feed loads: the same height, so nothing moves when the records arrive. */
+/** [c] darkened until white type reads well on it (luminance at most 0.16); dark colours are left as they are. */
+private fun readable(c: Color): Color {
+    var x = c
+    while (x.luminance() > 0.16f) x = androidx.compose.ui.graphics.lerp(x, Color.Black, 0.15f)
+    return x
+}
+
+/** Top picks while the feed loads: the same two rows of tickets, so nothing moves when they arrive. */
 @Composable
-private fun TopPicksSkeleton() = Column(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-    Box(Modifier.height(230.dp), contentAlignment = Alignment.Center) { Box(Modifier.size(DISC).clip(CircleShape).shimmer(104.dp)) }
-    Box(Modifier.padding(vertical = 6.dp).size(160.dp, 18.dp).shimmer(4.dp))
-    Box(Modifier.size(200.dp, 13.dp).shimmer(4.dp))
-    Spacer(Modifier.height(18.dp))
+private fun TopPicksSkeleton() = Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp)) {
+    SectionHeader("…")
+    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        listOf(0, 1, 2).forEach { row ->
+            Row(Modifier.offset(x = if (row == 1) -STUB_HIDDEN else 0.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (row == 1) Box(Modifier.size(STUB_HIDDEN + STUB_SHOWN, TICKET_H).shimmer(14.dp))
+                repeat(2) { Box(Modifier.size(TICKET_W, TICKET_H).shimmer(14.dp)) }
+            }
+        }
+    }
 }
 
 /**
@@ -612,7 +724,7 @@ private fun MoodScenes(pick: (YouTube.Chip?) -> Unit) {
             LaunchedEffect(m) { HomeFeed.preload(m) }
             Box(Modifier.size(170.dp, 228.dp).clip(RoundedCornerShape(18.dp)).background(WT.c.surface).press(m.title, scale = 0.97f) { pick(m) }) {
                 val art = HomeFeed.moodArt(m)
-                AsyncImage(art, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop)
+                Artwork(art, 170.dp, 228.dp, RoundedCornerShape(18.dp), hi = false)
                 // legibility: a scrim rising from the bottom in the picture's own darkest colour, under white type
                 val dark = com.wetune.ui.player.coverColors(art)?.minByOrNull { it.luminance() }?.let { androidx.compose.ui.graphics.lerp(it, Color.Black, 0.55f) } ?: Color.Black
                 val scrim by androidx.compose.animation.animateColorAsState(dark, Motion.small(), label = "scrim")
@@ -646,7 +758,7 @@ private fun MoodCapsule(m: YouTube.Chip, pick: (YouTube.Chip?) -> Unit) {
             .glass(CircleShape).padding(horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Cover(HomeFeed.moodArt(m), 48.dp, 24.dp)
+        Artwork(HomeFeed.moodArt(m), 48.dp, 48.dp, CircleShape, hi = false)
         Column(Modifier.weight(1f)) {
             Txt("MOOD", Type.caption, color = c.onSecondary)
             Txt(m.title, type(23.sp, 600, family = Outfit))
@@ -657,30 +769,6 @@ private fun MoodCapsule(m: YouTube.Chip, pick: (YouTube.Chip?) -> Unit) {
         Box(Modifier.size(40.dp).clip(CircleShape).background(Color(0xFFF2F2F2)).press("Turn off ${m.title}") { pick(null) }, contentAlignment = Alignment.Center) {
             Icon(Icons.Close, Color.Black, 14.dp)
         }
-    }
-}
-
-/** Songs played lately as small squares in a row: tap starts the song's radio. */
-@Composable
-private fun JumpBackIn(recent: List<Track>) {
-    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(recent, key = { it.id }, contentType = { "recent" }) { t ->
-            Column(Modifier.width(96.dp).press(t.title, onLongClick = { TrackMenu.show(t) }) { Playback.startRadio(t) }) {
-                Cover(t.art, 96.dp, 8.dp)
-                Spacer(Modifier.height(6.dp))
-                Txt(t.title, Type.sub.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium))
-                Txt(t.artist, Type.caption.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal), color = WT.c.onSecondary)
-            }
-        }
-    }
-}
-
-/** A shelf as a short list: songs play in place, albums and playlists open. */
-@Composable
-private fun ShelfList(s: Section, from: String) = Column {
-    listRows(s).forEach { x ->
-        if (x is Track) TrackRow(x) { Playback.play(s.tracks, s.tracks.indexOf(x), from = "Home" to from) }
-        else if (x is Card) CardRow(x) { Nav.open(Route.Collection(x)) }
     }
 }
 
@@ -702,15 +790,19 @@ internal fun withoutSongs(s: Section, ids: Set<String>, min: Int = 4): Section {
  */
 @Composable
 private fun SongPages(s: Section, from: String, ranked: Boolean) {
-    val pages = s.tracks.take(20).chunked(4)
+    // songs first, then albums / playlists / artists as rows (counts and durations left out)
+    val rows: List<Any> = remember(s) { (s.tracks.take(20) + s.cards.take(20 - s.tracks.size.coerceAtMost(20)).map { it.copy(subtitle = clean(it.subtitle)) }) }
+    val pages = rows.chunked(4)
     val row = rememberLazyListState()
     // the screen's width rather than BoxWithConstraints: no subcomposition for a row that scrolls with the page
     val pageW = LocalConfiguration.current.screenWidthDp.dp - 40.dp
     LazyRow(state = row, flingBehavior = rememberSnapFlingBehavior(row)) {
         items(pages.size, key = { it }, contentType = { "page" }) { p ->
             Column(Modifier.width(pageW)) {
-                pages[p].forEachIndexed { j, t ->
-                    val play = { Playback.play(s.tracks, p * 4 + j, from = "Home" to from) }
+                pages[p].forEachIndexed { j, x ->
+                    if (x is Card) { CardRow(x) { Nav.open(Route.Collection(x)) }; return@forEachIndexed }
+                    val t = x as Track
+                    val play = { Playback.play(s.tracks, s.tracks.indexOf(t).coerceAtLeast(0), from = "Home" to from) }
                     // swipe off: a sideways slide here pages the shelf
                     if (!ranked) TrackRow(t, swipe = false, onClick = play)
                     else Row(verticalAlignment = Alignment.CenterVertically) {
@@ -726,67 +818,34 @@ private fun SongPages(s: Section, from: String, ranked: Boolean) {
 /** Music videos: wide 16:9 frames, played in place. */
 @Composable
 private fun Videos(s: Section, from: String) {
-    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         itemsIndexed(s.tracks, key = { _, t -> t.id }, contentType = { _, _ -> "video" }) { i, t ->
-            Column(Modifier.width(240.dp).press(t.title, onLongClick = { TrackMenu.show(t) }) { Playback.play(s.tracks, i, from = "Home" to from) }) {
-                AsyncImage(t.art, null, Modifier.size(240.dp, 135.dp).clip(RoundedCornerShape(10.dp)).background(WT.c.surface), contentScale = ContentScale.Crop)
-                Spacer(Modifier.height(6.dp))
-                Txt(t.title, Type.tile)
-                Txt(t.artist, Type.sub, color = WT.c.onSecondary)
+            Column(Modifier.width(300.dp).press(t.title, onLongClick = { TrackMenu.show(t) }) { Playback.play(s.tracks, i, from = "Home" to from) }) {
+                AsyncImage(t.art, null, Modifier.size(300.dp, 169.dp).clip(RoundedCornerShape(12.dp)).background(WT.c.surface), contentScale = ContentScale.Crop)
+                Spacer(Modifier.height(12.dp))
+                Txt(t.title, ShelfTitle)
+                Spacer(Modifier.height(3.dp))
+                Txt(listOf(clean(t.artist), "Video").filter { it.isNotEmpty() }.joinToString(" · "), ShelfSub, color = WT.c.onSecondary)
             }
         }
     }
 }
 
-/** Artists: round portraits of [size] with the name centred under them. */
+/** Artists: round portraits of [size] with the name centred under them; [label]: "Artist" under the name. */
 @Composable
-private fun Artists(cards: List<Card>, size: Dp = 96.dp) {
-    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+private fun Artists(cards: List<Card>, size: Dp = 96.dp, label: Boolean = false) {
+    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(if (label) 16.dp else 14.dp)) {
         items(cards, key = { it.browseId }, contentType = { "artist" }) { a ->
             Column(Modifier.width(size).press(a.title) { Nav.open(Route.Collection(a)) }, horizontalAlignment = Alignment.CenterHorizontally) {
-                Cover(a.art, size, size / 2)
-                Spacer(Modifier.height(8.dp))
-                Txt(a.title, Type.tile.copy(textAlign = TextAlign.Center), Modifier.fillMaxWidth())
+                Cover(com.wetune.youtube.hiRes(a.art) ?: a.art, size, size / 2)
+                Spacer(Modifier.height(if (label) 12.dp else 8.dp))
+                Txt(a.title, (if (label) type(13.sp, 600) else Type.tile).copy(textAlign = TextAlign.Center), Modifier.fillMaxWidth())
+                if (label) Txt("Artist", ShelfSub.copy(textAlign = TextAlign.Center), Modifier.fillMaxWidth().padding(top = 3.dp), color = WT.c.onSecondary)
             }
         }
     }
 }
 
-/** Mixes and new releases: one wide glass card at a time, cover beside its title, snapping into place. */
-@Composable
-private fun Features(cards: List<Card>) {
-    val row = rememberLazyListState()
-    val w = LocalConfiguration.current.screenWidthDp.dp - 56.dp
-    LazyRow(state = row, flingBehavior = rememberSnapFlingBehavior(row), contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        items(cards, key = { it.browseId }, contentType = { "feature" }) { card ->
-            Row(Modifier.width(w).height(132.dp).glass(RoundedCornerShape(14.dp)).press(card.title, scale = 0.98f) { Nav.open(Route.Collection(card)) }) {
-                Cover(card.art, 132.dp, 0.dp)
-                Column(Modifier.padding(14.dp)) {
-                    Txt(card.title, Type.title.copy(fontSize = Type.title.fontSize * 0.86f), lines = 2)
-                    Spacer(Modifier.height(4.dp))
-                    if (card.subtitle.isNotEmpty()) Txt(card.subtitle, Type.sub, color = WT.c.onSecondary, lines = 3)
-                }
-            }
-        }
-    }
-}
-
-/** A row of tiles: [cards] open their page; [tracks] (songs mixed into the row) play in place. */
-@Composable
-private fun TileRow(cards: List<Card>, tracks: List<Track>, size: Dp, from: String) {
-    LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        items(cards, key = { it.browseId }, contentType = { "tile" }) { c -> Tile(c, size = size) { Nav.open(Route.Collection(c)) } }
-        items(tracks.size, key = { "t" + tracks[it].id }, contentType = { "song" }) { i ->
-            val t = tracks[i]
-            Column(Modifier.width(size).press(t.title, onLongClick = { TrackMenu.show(t) }) { Playback.play(tracks, i, from = "Home" to from) }) {
-                Cover(t.art, size, 10.dp)
-                Spacer(Modifier.height(6.dp))
-                Txt(t.title, Type.tile)
-                Txt(t.artist, Type.sub, color = WT.c.onSecondary)
-            }
-        }
-    }
-}
 
 /** WeTune's mark, small, at the start of the header. */
 @Composable
@@ -811,4 +870,31 @@ private fun Modifier.arrive(order: Int): Modifier {
     val a = remember { Animatable(0f) }
     LaunchedEffect(Unit) { delay(order * 55L); a.animateTo(1f, tween(460, easing = Motion.Decelerate)) }
     return graphicsLayer { alpha = a.value; translationY = (1f - a.value) * 18.dp.toPx() }
+}
+
+/** "Continue where you left off": the paused song, how far in it was, and a play button that resumes it there. */
+@Composable
+private fun ResumeCard() {
+    val c = WT.c
+    // while this card is on screen it takes the mini player's place (Dock.continueShown hides the mini player)
+    DisposableEffect(Unit) { Dock.continueShown = true; onDispose { Dock.continueShown = false } }
+    val t = Playback.current ?: return
+    val shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
+    Row(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp).clip(shape).glass(shape)
+            .press("Continue ${t.title}") { Playback.toggle() }.padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Artwork(t.art, 60.dp, 60.dp, RoundedCornerShape(12.dp), hi = false)
+        // the label leads (it's what the card is for); the song under it, then where it stopped
+        Column(Modifier.weight(1f).padding(start = 14.dp, end = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Txt("Continue where you left off", type(15.sp, 600), color = c.on)
+            Txt(t.title, type(14.sp, 400), color = c.onSecondary)
+            val from = Playback.from?.second?.let { " · $it" }.orEmpty()
+            Txt("From ${com.wetune.ui.player.fmt(Playback.clock.pos)}$from", type(12.sp, 400), color = c.onTertiary)
+        }
+        Box(Modifier.size(48.dp).clip(androidx.compose.foundation.shape.CircleShape).background(c.primary), contentAlignment = Alignment.Center) {
+            Icon(Icons.Play, c.onPrimary, 22.dp)
+        }
+    }
 }

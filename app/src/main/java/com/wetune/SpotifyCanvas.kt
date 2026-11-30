@@ -37,8 +37,44 @@ object SpotifyCanvas {
         return result.getOrNull()?.ifEmpty { null }
     }
 
+    /** Spotify track id per song ("" = not on Spotify), shared by Canvas and lyrics so a song is searched once. */
+    private val ids = ConcurrentHashMap<String, String>()
+
+    /**
+     * Spotify's synced lyrics for [t] (licensed from Musixmatch), or null. Blocking. Same unofficial web player key as
+     * the Canvas; signed out of Spotify, nothing is asked.
+     */
+    fun lyrics(t: Track): Lyrics.Version? {
+        if (!signedIn) return null
+        val id = trackId(t) ?: return null
+        val req = Request.Builder().url("https://spclient.wg.spotify.com/color-lyrics/v2/track/$id?format=json&vocalRemoval=false&market=from_token")
+            .header("Authorization", "Bearer ${token()}").header("App-Platform", "WebPlayer").header("User-Agent", UA).build()
+        val o = http.newCall(req).execute().use { r ->
+            if (r.code == 404) return null // no lyrics for this song
+            if (!r.isSuccessful) error("Spotify lyrics answered ${r.code}")
+            JSONObject(r.body?.string().orEmpty())
+        }
+        return spotifyLyrics(o, t)
+    }
+
+    /** The color-lyrics answer as a version: LINE_SYNCED lines keep their start times; anything else is plain. */
+    internal fun spotifyLyrics(o: JSONObject, t: Track): Lyrics.Version? {
+        val l = o.optJSONObject("lyrics") ?: return null
+        val synced = l.optString("syncType") == "LINE_SYNCED"
+        val lines = l.optJSONArray("lines").objects()
+            .map { Lyrics.Line(if (synced) it.optString("startTimeMs").toLongOrNull() ?: 0 else -1, it.optString("words").trim()) }
+            .filter { it.text.isNotEmpty() && it.text != "♪" }
+        if (lines.isEmpty()) return null
+        return Lyrics.Version(-1, t.title, t.artist, t.album, synced, lines, source = "Spotify", durationMs = t.durationMs)
+    }
+
     /** The Spotify track for [t]: searched by title and artist, kept only if it's the same recording (title, artist, length). */
     private fun trackId(t: Track): String? {
+        ids[t.id]?.let { return it.ifEmpty { null } }
+        return findTrackId(t).also { ids[t.id] = it.orEmpty() }
+    }
+
+    private fun findTrackId(t: Track): String? {
         val q = SourceMatch.queries(t.title, t.artist).first()
         val items = search(q).optJSONObject("data")?.optJSONObject("searchV2")?.optJSONObject("tracksV2")?.optJSONArray("items") ?: return null
         for (i in 0 until items.length()) {
@@ -155,7 +191,7 @@ object SpotifyCanvas {
         return out.toByteArray()
     }
 
-    fun signOut() { Settings.spotifyDc = ""; token = null; found.clear() }
+    fun signOut() { Settings.spotifyDc = ""; token = null; found.clear(); ids.clear() }
 
     private const val SEARCH_TRACKS_HASH = "b02683192a98dde7966b5e6655a79eeb62713eab703eda9902c932818dd52751"
     private const val UA ="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"

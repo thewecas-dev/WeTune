@@ -31,6 +31,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
@@ -49,6 +50,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -83,6 +85,7 @@ import com.wetune.COVER_AUTO
 import com.wetune.sources.Track
 import com.wetune.ui.Cover
 import com.wetune.ui.Icons
+import com.wetune.ui.Icon
 import com.wetune.ui.LocalHaze
 import com.wetune.ui.MaterialIcons
 import com.wetune.ui.Motion
@@ -170,8 +173,11 @@ fun NowPlayingLayer() {
             Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black.copy(alpha = 0.35f * p.value)) })
             Box(Modifier.fillMaxSize().pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }) // nothing reaches the app beneath
         }
-        // at rest nothing full-size is placed, so touches outside the mini player reach the app
-        Player(t, geo, base, appHaze, visible)
+        // at rest nothing full-size is placed, so touches outside the mini player reach the app. Home's Continue card
+        // stands in for the mini player while it shows: one or the other, never both
+        val hideMini = com.wetune.ui.Dock.continueShown && !visible
+        val miniAlpha by androidx.compose.animation.core.animateFloatAsState(if (hideMini) 0f else 1f, com.wetune.ui.Motion.small(), label = "mini")
+        if (miniAlpha > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = miniAlpha }) { Player(t, geo, base, appHaze, visible) }
     }
     }
 }
@@ -347,10 +353,9 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
     if (videoKnown) hadVideo[0] = NowPlaying.videoFor == t.id
     val hasVideo = Settings.npVideoCover && hadVideo[0]
     val canImmersive = hasVideo && NowPlaying.videoOn
-    // Cover / Canvas comes and goes with the song's moving cover (from the held answer above, so it never blinks while a
-    // new song's lookup is out): in = a gentle spring up from 0.85 with a 4dp settle, out = a short fade down to 0.9
+    // Cover / Standby (/ Canvas when the song has one) is always there now: Standby works for every song
     val switchShow = animateFloatAsState(
-        if (hasVideo) 1f else 0f,
+        1f,
         if (hasVideo) androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 320f) else tween(180, easing = Motion.Standard),
         label = "switchShow",
     )
@@ -553,15 +558,27 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
                     }
                 }
                 // 1: the top strip: drag here to close; the grabber and "Playing from" (hidden in immersive view)
-                if (!visible) Box(Modifier) else Box(Modifier.fillMaxWidth().height(56.dp).graphicsLayer { alpha = 1f - f.value }.sheetDrag(dragPx)) { // immersive: its placement fades it
-                    if (Settings.npGrabber) Box(Modifier.align(Alignment.TopCenter).padding(top = 6.dp).size(36.dp, 5.dp).background(c.on.copy(alpha = 0.4f), CircleShape))
+                // it sits on the artwork, so it carries its own contrast: a soft dark fade from the screen's top edge down
+                // past it (no edge to see), and white type and grabber with a faint shadow, whatever the cover or theme
+                if (!visible) Box(Modifier) else Box(
+                    Modifier.fillMaxWidth().height(56.dp).graphicsLayer { alpha = 1f - f.value }.sheetDrag(dragPx)
+                        .drawBehind {
+                            val above = 120.dp.toPx() // up through the status bar to the screen's edge
+                            drawRect(
+                                Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.42f), 0.55f to Color.Black.copy(alpha = 0.18f), 1f to Color.Transparent, startY = -above, endY = size.height + 36.dp.toPx()),
+                                topLeft = androidx.compose.ui.geometry.Offset(0f, -above), size = androidx.compose.ui.geometry.Size(size.width, size.height + above + 36.dp.toPx()),
+                            )
+                        },
+                ) { // immersive: its placement fades it
+                    val lift = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = 0.45f), blurRadius = 8f)
+                    if (Settings.npGrabber) Box(Modifier.align(Alignment.TopCenter).padding(top = 6.dp).size(36.dp, 5.dp).background(Color.White.copy(alpha = 0.7f), CircleShape))
                     val from = Playback.from
                     if (Settings.npPlayingFrom && from != null) Column(
                         Modifier.align(Alignment.TopCenter).padding(top = if (Settings.npGrabber) 17.dp else 8.dp).padding(horizontal = 96.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                     ) {
-                        Txt("Playing from ${from.first}".uppercase(), Type.caption.copy(letterSpacing = 0.06.em), color = c.onSecondary)
-                        Txt(from.second, Type.sub.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = c.on)
+                        Txt("Playing from ${from.first}".uppercase(), Type.caption.copy(letterSpacing = 0.06.em, shadow = lift), color = Color.White.copy(alpha = 0.8f))
+                        Txt(from.second, Type.sub.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, shadow = lift), color = Color.White)
                     }
                 }
                 // 2: the card: frosted over the backdrop and cover, corners concentric with the screen's; in full screen it
@@ -622,7 +639,7 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
                 // immersive: gone early, before the title's flight takes them along
                 if (!visible) Box(Modifier) else Row(Modifier.sheetDrag(dragPx).graphicsLayer { alpha = ctlAlpha(progress.value) * (1f - span(iv.value, 0f, 0.3f)) }, verticalAlignment = Alignment.CenterVertically) {
                     LikeButton(t)
-                    if (material) Spacer(Modifier.width(10.dp)) // Material's 48dp circles fill their touch targets; Apple's 32dp ones leave a gap
+                    if (material) Spacer(Modifier.width(2.dp)) // Expressive's 40dp circles in 48dp targets: a 10dp gap between them
                     RoundBtn(Icons.More, MaterialIcons.More, "More for ${t.title}") { TrackMenu.show(t) }
                 }
                 // 4: the open panel
@@ -666,7 +683,7 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
                 // 12: Cover / Canvas, inside the cover's bottom edge: springs in and fades out as the song gains or loses a
                 // moving cover
                 val switchOn by remember { derivedStateOf { switchShow.value > 0f } }
-                Box { if (switchOn && visible) CoverVideoSwitch() }
+                Box { if (switchOn && visible) CoverVideoSwitch(hasVideo) }
                 // 13: immersive view's lyric lines / shade, and the title style's controls (composed only while they show)
                 val barOn by remember { derivedStateOf { iv.value > 0f } }
                 Box { if (barOn && visible) ImmersiveBar(t, capsule, immLines, immVersions) { iv.value } } // the close morph fades its placement (pv)
@@ -692,7 +709,7 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
             val sheetW = w - side * 2; val rowW = sheetW - inner * 2
             // eased with the card (a switch here jumped the card's top edge and the cover on the first frame of a panel)
             val padTop0 = 24.dp.roundToPx(); val padTop1 = 16.dp.roundToPx()
-            val padTop = lerp(padTop0.toFloat(), padTop1.toFloat(), f.value).roundToInt(); val padBottom = 24.dp.roundToPx() // room under the Lyrics · Audio · Queue row
+            val padTop = lerp(padTop0.toFloat(), padTop1.toFloat(), f.value).roundToInt(); val padBottom = 14.dp.roundToPx() // the Lyrics · Audio · Queue row sits low in the card, under a wider gap
             // the card sits [side] above the navigation bar, as far in as from the sides; everything inside follows it
             val top = status.getTop(this); val bottomGap = side + nav.getBottom(this)
             val ev = e.value; val fv = f.value; val bv = b.value
@@ -715,18 +732,26 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
             val headerH = maxOf(geo.titleH, like.height)
             val row = Constraints(maxWidth = rowW, minWidth = rowW)
             val seek = ms[5].measure(row); val transport = ms[6].measure(row); val action = ms[7].measure(row)
-            // vertical rhythm under the sheet's content: seek · 20 · transport · 22 · action row (that last part folds away)
-            val gapT = 20.dp.roundToPx(); val gapA = 22.dp.roundToPx()
+            // Three groups that read as groups with no box around them: title · controls (lyric, seek, transport) · the
+            // Lyrics · Audio · Queue row. Gaps are set by what's SEEN: 48dp between groups, tighter inside one. Each
+            // number here is that seen gap minus the empty margin the pieces carry (touch targets, the bar's padding):
+            // transport glyphs ~20dp above and below their ink, the action icons ~12dp, the bar 8.5dp, a lyric line ~7dp.
+            // seek · 28 · transport (66, fixed) · 28 · action row (that last part folds away)
+            // Four sections, 28dp apart as seen in Expressive (whose pill and pills fill their boxes): title · seek (lyric,
+            // bar, times, badge) · controls · more (Lyrics · Audio · Queue). The same numbers in both styles, to the dp:
+            // switching Clean ↔ Expressive moves nothing (Clean's icons float in their boxes, so it reads airier there)
+            val gapT = 28.dp.roundToPx(); val gapA = 28.dp.roundToPx()
             // Lyrics / Queue open: the action row stays exactly where it is and prev · play · next come down into it (their
             // centre on its centre), so the cluster shrinks from the top: seek · 20 · [transport in the action row]
             val bottomH1 = seek.height + gapT + (action.height + transport.height) / 2
             val bottomH0 = seek.height + gapT + transport.height + gapA + action.height
             val bottomH = lerp(bottomH0.toFloat(), bottomH1.toFloat(), bv).roundToInt()
-            // header · 24 · [inline lyrics · 20] · seek…; the lyrics' height animates in once the song turns out to have them
-            val gapH = 24.dp.roundToPx()
+            // header · [inline lyrics · 2 (seen 18)] · seek, the header gap seen as 28 either way: 20 above the bar's own
+            // margin, 16.5 above a lyric line's (measured on the phone). The lyrics' height animates in once the song turns out to have them.
             val inlinePx = inlineH.value.dp.roundToPx()
             val shown = if (inlineLines > 0) inlineH.value / (inlineLines * 28f) else 0f // 0..1 as the lyrics slide in
-            val inlinePart = inlinePx + (20.dp.toPx() * shown).roundToInt()
+            val gapH = lerp(20.dp.toPx(), 16.5.dp.toPx(), shown.coerceIn(0f, 1f)).roundToInt()
+            val inlinePart = inlinePx + (2.dp.toPx() * shown).roundToInt()
             val natural = padTop + headerH + gapH + inlinePart + bottomH0 + padBottom
             val inline = ms[10].measure(Constraints.fixed(rowW, inlinePx.coerceAtLeast(0)))
             val hExpanded = h - bottomGap - 353.dp.roundToPx()
@@ -767,11 +792,12 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
 
             // Lyrics / Queue: action-row slot (first / last) → beside prev · play · next (shuffle / repeat's places)
             val (aw, ah) = actionButtonSize; val (sw, sh) = sideButtonSize
-            val slotW = if (material) (rowW - 4.dp.roundToPx()) / 3 else aw.roundToPx()
-            val slotGap = if (material) 0 else (rowW - 3 * slotW) / 3
+            // the same spread in both styles (three buttons spaced around the row), as ActionRow lays out Audio
+            val slotW = aw.roundToPx()
+            val slotGap = (rowW - 3 * slotW) / 3
             val slotH = ah.roundToPx()
-            val slot0X = if (material) 0 else slotGap / 2
-            val slot2X = if (material) rowW - slotW else slotGap / 2 + 2 * (slotW + slotGap)
+            val slot0X = slotGap / 2
+            val slot2X = slotGap / 2 + 2 * (slotW + slotGap)
             val sideW = sw.roundToPx(); val sideH = sh.roundToPx()
             val btnW = lerp(slotW.toFloat(), sideW.toFloat(), bv).roundToInt()
             val btnH = slotH // Lyrics / Queue only ever slide sideways: same height, same row, every frame
@@ -957,8 +983,9 @@ private fun MorphTitle(
     t: Track, from: com.wetune.ui.WeColors, to: com.wetune.ui.WeColors, mix: () -> Float, small: () -> Float,
     onOpenH: (Int) -> Unit, shift: () -> Float, onArtist: (() -> Unit)?, modifier: Modifier = Modifier,
 ) {
-    val ts = pt(Type.title, 24, 600)
-    val ars = pt(Type.body, 15, 400)
+    // a firm title over a slightly smaller artist line, so the two read as heading and byline
+    val ts = pt(Type.title.copy(fontWeight = androidx.compose.ui.text.font.FontWeight(750)), 24, 700)
+    val ars = pt(Type.body.copy(fontSize = 14.sp), 14, 400)
     val tk = Type.row.fontSize.value / ts.fontSize.value
     val ak = Type.sub.fontSize.value / ars.fontSize.value
     Layout(
@@ -1087,60 +1114,66 @@ data class Corners(val tl: Float, val tr: Float, val br: Float, val bl: Float) {
 
 
 /**
- * Cover / Canvas, inside the cover's bottom edge: the app's pill language made compact and frosted over the art. A
- * frosted track (blur + a little dark tint, no rim), 64×30dp, holds two 30dp icon segments (still picture, Canvas); the
- * chosen one sits under a solid white 28×24dp pill that springs between them, and the icons turn black exactly where
- * that pill covers them (a clipped black copy, so the colour change follows the pill instead of snapping). Touch reaches
- * past the drawn track: 44dp tall, the two hit boxes split at the centre line (74dp wide in all).
- * Screen readers get "Cover" / "Canvas" tabs with their selected state.
+ * Cover / Standby / Canvas, inside the cover's bottom edge: the app's pill language made compact and frosted over the
+ * art. A frosted track (blur + a little dark tint, no rim) holds 30dp icon segments: still picture, Standby (the moon:
+ * the still low-power screen), and Canvas when the song has one. The chosen look (Cover or Canvas) sits under a solid
+ * white 28×24dp pill that springs between them, and the icons turn black exactly where that pill covers them (a clipped
+ * black copy, so the colour change follows the pill instead of snapping). Standby is an action, so the pill never
+ * rests on it. Touch reaches past the drawn track: 44dp tall, the hit boxes split evenly.
+ * Screen readers get "Cover" / "Standby" / "Canvas" tabs with their selected state.
  */
 @Composable
-private fun CoverVideoSwitch() {
-    val on = NowPlaying.videoOn
-    val x = animateFloatAsState(if (on) 1f else 0f, androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = 500f), label = "switch")
+private fun CoverVideoSwitch(hasVideo: Boolean) {
+    val on = NowPlaying.videoOn && hasVideo
+    data class Seg(val label: String, val ic: com.wetune.ui.Ic, val selected: Boolean, val pick: () -> Unit)
+    val segs = buildList {
+        add(Seg("Cover", com.wetune.ui.Icons.Picture, !on) { NowPlaying.videoOn = false })
+        add(Seg("Standby", com.wetune.ui.Icons.Standby, false) { AlwaysOn.enter() })
+        if (hasVideo) add(Seg("Canvas", com.wetune.ui.Icons.Video, on) { NowPlaying.videoOn = true })
+    }
+    val n = segs.size
+    val x = animateFloatAsState(if (on) (n - 1).toFloat() else 0f, androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = 500f), label = "switch")
     val haze = LocalHaze.current
     val frost = remember {
         HazeStyle(backgroundColor = Color.Black, tint = HazeTint(Color.Black.copy(alpha = 0.32f)), blurRadius = 18.dp, noiseFactor = 0.06f, fallbackTint = HazeTint(Color.Black.copy(alpha = 0.55f)))
     }
     val track = RoundedCornerShape(10.dp); val pill = RoundedCornerShape(8.dp)
-    val segs = listOf(Triple(false, "Cover", com.wetune.ui.Icons.Picture), Triple(true, "Canvas", com.wetune.ui.Icons.Video))
     @Composable fun icon(ic: com.wetune.ui.Ic, ink: Color) =
         Box(Modifier.clearAndSetSemantics {}, contentAlignment = Alignment.Center) { com.wetune.ui.Icon(ic, ink, 16.dp) }
     Layout(
         content = {
-            // 0 track, 1 pill, 2–3 hit boxes, 4–5 white icons, 6–7 black icons (shown only under the pill)
+            // 0 track, 1 pill, then n hit boxes, n white icons, n black icons (shown only under the pill)
             Box(Modifier.clip(track).then(if (android.os.Build.VERSION.SDK_INT >= 31) Modifier.hazeEffect(haze, frost) { canDrawArea = { true } } else Modifier.background(Color.Black.copy(alpha = 0.55f))))
             Box(Modifier.background(Color.White, pill))
-            segs.forEach { (v, label, _) ->
-                Box(Modifier.selectable(on == v, interactionSource = null, indication = null, role = androidx.compose.ui.semantics.Role.Tab) { NowPlaying.videoOn = v }.semantics { contentDescription = label })
-            }
-            segs.forEach { (_, _, ic) -> icon(ic, Color.White.copy(alpha = 0.92f)) }
-            segs.forEach { (_, _, ic) -> icon(ic, Color.Black) }
+            segs.forEach { s -> Box(Modifier.selectable(s.selected, interactionSource = null, indication = null, role = androidx.compose.ui.semantics.Role.Tab, onClick = s.pick).semantics { contentDescription = s.label }) }
+            segs.forEach { icon(it.ic, Color.White.copy(alpha = 0.92f)) }
+            segs.forEach { icon(it.ic, Color.Black) }
         },
         modifier = Modifier.selectableGroup(),
     ) { ms, _ ->
-        val hh = 44.dp.roundToPx(); val tw = 64.dp.roundToPx(); val th = 30.dp.roundToPx()
-        val seg = 30.dp.roundToPx(); val pad = (tw - seg * 2) / 2
+        val hh = 44.dp.roundToPx(); val seg = 30.dp.roundToPx(); val pad = 2.dp.roundToPx()
+        val tw = seg * n + pad * 2; val th = 30.dp.roundToPx()
         val pw = 28.dp.roundToPx(); val ph = 24.dp.roundToPx()
-        val w = seg + 44.dp.roundToPx() // from 22dp left of the first icon's centre to 22dp right of the second's
+        val w = seg * (n - 1) + 44.dp.roundToPx() // from 22dp left of the first icon's centre to 22dp right of the last's
         val tx = (w - tw) / 2; val ty = (hh - th) / 2
         val sx = tx + pad // first segment's left edge
-        val mid = w / 2
         val bg = ms[0].measure(Constraints.fixed(tw, th))
         val ind = ms[1].measure(Constraints.fixed(pw, ph))
-        val hit0 = ms[2].measure(Constraints.fixed(mid, hh)); val hit1 = ms[3].measure(Constraints.fixed(w - mid, hh))
-        val icons = (4..7).map { ms[it].measure(Constraints.fixed(seg, th)) }
+        val edges = (0..n).map { it * w / n }
+        val hits = (0 until n).map { ms[2 + it].measure(Constraints.fixed(edges[it + 1] - edges[it], hh)) }
+        val icons = (0 until 2 * n).map { ms[2 + n + it].measure(Constraints.fixed(seg, th)) }
         val ix = (seg - pw) / 2; val iy = (th - ph) / 2 // the pill inside a segment
         layout(w, hh) {
             bg.place(tx, ty)
             ind.placeWithLayer(sx + ix, ty + iy) { translationX = x.value * seg }
-            icons[0].place(sx, ty); icons[1].place(sx + seg, ty)
-            for (i in 0..1) icons[2 + i].placeWithLayer(sx + i * seg, ty) {
+            for (i in 0 until n) icons[i].place(sx + i * seg, ty)
+            for (i in 0 until n) icons[n + i].placeWithLayer(sx + i * seg, ty) {
                 val l = ix + (x.value - i) * seg
                 clip = true
                 shape = androidx.compose.foundation.shape.GenericShape { _, _ -> addRect(Rect(l, iy.toFloat(), l + pw, (iy + ph).toFloat())) }
             }
-            hit0.place(0, 0); hit1.place(mid, 0)
+            for (i in 0 until n) hits[i].place(edges[i], 0)
         }
     }
 }
+

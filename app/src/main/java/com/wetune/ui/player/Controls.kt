@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.CompositionLocalProvider
@@ -38,6 +39,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -111,8 +114,11 @@ fun LikeButton(t: Track) {
     val c = WT.c
     val liked = Library.isLiked(t)
     val label = if (liked) "Liked. Remove from liked songs" else "Like"
-    if (material) Box(Modifier.size(48.dp).clip(CircleShape).background(c.chip).press(label, scale = 0.9f) { Library.toggleLike(t) }, contentAlignment = Alignment.Center) {
-        Icon(if (liked) MaterialIcons.Heart else MaterialIcons.HeartOutline, if (liked) c.liked else c.on, 22.dp)
+    // Expressive: the same 40dp circle as the more button beside it, in a 48dp touch target
+    if (material) Box(Modifier.size(48.dp).press(label, scale = 0.9f) { Library.toggleLike(t) }, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(40.dp).background(c.chip, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(if (liked) MaterialIcons.Heart else MaterialIcons.HeartOutline, if (liked) c.liked else c.on, 19.dp)
+        }
     } else Box(Modifier.size(44.dp).press(label, scale = 0.88f) { Library.toggleLike(t) }, contentAlignment = Alignment.Center) {
         Box(Modifier.size(32.dp).background(c.chip, CircleShape), contentAlignment = Alignment.Center) {
             Icon(if (liked) Icons.Heart else Icons.HeartOutline, if (liked) c.liked else c.on, 17.dp)
@@ -125,8 +131,9 @@ fun LikeButton(t: Track) {
 fun RoundBtn(apple: Ic, mat: Ic, label: String, onClick: () -> Unit) {
     val c = WT.c
     Box(Modifier.size(if (material) 48.dp else 44.dp).press(label, scale = 0.88f, onClick = onClick), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(if (material) 48.dp else 32.dp).background(c.chip, CircleShape), contentAlignment = Alignment.Center) {
-            Icon(if (material) mat else apple, c.on, if (material) 20.dp else 14.dp)
+        // Expressive's circles a size down from the 48dp touch target, so like / more don't outweigh the title
+        Box(Modifier.size(if (material) 40.dp else 32.dp).background(c.chip, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(if (material) mat else apple, c.on, if (material) 18.dp else 14.dp)
         }
     }
 }
@@ -140,6 +147,19 @@ fun SeekBar(badge: Boolean, modifier: Modifier = Modifier, previewFrac: Float? =
     val c = WT.c
     val pos = rememberPosition()
     var scrub by remember { mutableStateOf<Float?>(null) }
+    // after a seek the thumb holds where it was let go until the player gets there (a seek fades out first, ~¼ s)
+    var target by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(target, Playback.clock) {
+        val to = target ?: return@LaunchedEffect
+        if (kotlin.math.abs(Playback.clock.pos - to) < 1_500) { scrub = null; target = null }
+    }
+    LaunchedEffect(target) { if (target != null) { kotlinx.coroutines.delay(3_000); scrub = null; target = null } } // never stuck
+    fun seekTo(frac: Float) { val ms = (frac * Playback.duration()).toLong(); scrub = frac; target = ms; Playback.seek(ms) }
+    // the song's best part (YouTube's "most replayed" stretch), for the bar and double tap; null when it has none
+    val bestAt = androidx.compose.runtime.produceState<com.wetune.youtube.BestPart.Range?>(null, Playback.current?.id) {
+        val t = Playback.current
+        value = if (t?.source != "yt") null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { com.wetune.youtube.BestPart.of(t.ref) }.getOrNull() }
+    }
     // the position moves every frame: only the draw phase reads fracState; composition reads whole seconds
     val fracState = remember(previewFrac) { derivedStateOf { previewFrac ?: scrub ?: Playback.knownDuration.let { d -> if (d > 0) (pos.value.toFloat() / d).coerceIn(0f, 1f) else 0f } } }
     val shownMs by remember(fracState) { derivedStateOf { (fracState.value * Playback.knownDuration).toLong() / 1000 * 1000 } } // recompose once a second
@@ -154,12 +174,15 @@ fun SeekBar(badge: Boolean, modifier: Modifier = Modifier, previewFrac: Float? =
                     setProgress { v -> Playback.seek((v * Playback.duration()).toLong()); true }
                 }
                 .pointerInput(Unit) {
-                    detectTapGestures { o -> Playback.seek((o.x / size.width * Playback.duration()).toLong()) }
+                    detectTapGestures(
+                        // double tap anywhere on the bar: the best part (when the song has one)
+                        onDoubleTap = { bestAt.value?.let { b -> if (Playback.duration() > 0) seekTo(b.jump.toFloat() / Playback.duration()) } },
+                    ) { o -> seekTo((o.x / size.width).coerceIn(0f, 1f)) }
                 }
                 .pointerInput(Unit) {
                     detectHorizontalDragGestures(
-                        onDragStart = { o -> scrub = (o.x / size.width).coerceIn(0f, 1f) },
-                        onDragEnd = { scrub?.let { Playback.seek((it * Playback.duration()).toLong()) }; scrub = null },
+                        onDragStart = { o -> target = null; scrub = (o.x / size.width).coerceIn(0f, 1f) },
+                        onDragEnd = { scrub?.let { seekTo(it) } ?: run { scrub = null } },
                         onDragCancel = { scrub = null },
                         onHorizontalDrag = { ch, _ -> ch.consume(); scrub = (ch.position.x / size.width).coerceIn(0f, 1f) },
                     )
@@ -167,6 +190,16 @@ fun SeekBar(badge: Boolean, modifier: Modifier = Modifier, previewFrac: Float? =
             contentAlignment = Alignment.Center,
         ) {
             val dragging = scrub != null
+            // Best Part: the replayed stretch a little brighter, behind the bar (it shows ahead of the playhead; the
+            // played fill covers it). Settings › Now Playing › Best part on the seek bar
+            val best = bestAt.value
+            if (best != null && d > 0 && Settings.bestPartMarker) {
+                val c = seekColors(c)
+                Box(Modifier.fillMaxWidth().height(if (dragging) 11.dp else 7.dp).drawBehind {
+                    val x0 = size.width * (best.from.toFloat() / d).coerceIn(0f, 1f); val x1 = size.width * (best.to.toFloat() / d).coerceIn(0f, 1f)
+                    drawRoundRect(c.on.copy(alpha = 0.32f), Offset(x0, 0f), Size(x1 - x0, size.height), CornerRadius(size.height / 2))
+                })
+            }
             // the bar in the cover's colour when chosen (Settings › Now Playing › Seek bar colour); its times stay neutral
             CompositionLocalProvider(com.wetune.ui.LocalColors provides seekColors(c)) {
                 val c = WT.c
@@ -188,7 +221,7 @@ fun SeekBar(badge: Boolean, modifier: Modifier = Modifier, previewFrac: Float? =
         Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
             val cap = pt(Type.caption, 12, 500).copy(fontFeatureSettings = "tnum")
             Txt(fmt(shownMs), cap, color = c.onSecondary)
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
                 val label = AudioInfo.label
                 if (badge && label != null) Txt(
                     qualityBadge(label), cap.copy(fontSize = 10.sp),
@@ -299,8 +332,10 @@ fun Transport(modifier: Modifier = Modifier, sides: () -> Float = { 0f }, play: 
     val mat = material
     val playing = Playback.playing
     val fadeSides = Modifier.graphicsLayer { alpha = 1f - sides() }
+    // one fixed height in both styles (Expressive's 66dp pill; Clean's 64dp glyph centres in it), so switching style
+    // never moves the controls, the seek bar above or the row below
     Row(
-        modifier.fillMaxWidth(),
+        modifier.fillMaxWidth().height(66.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -335,7 +370,9 @@ fun Transport(modifier: Modifier = Modifier, sides: () -> Float = { 0f }, play: 
 /** Width × height of shuffle / repeat: where Lyrics and Queue land in full screen. */
 val sideButtonSize: Pair<Dp, Dp> get() = if (material) 48.dp to 48.dp else 40.dp to 44.dp
 /** Width (Apple; Material segments share the row) × height of a Lyrics · Audio · Queue button. */
-val actionButtonSize: Pair<Dp, Dp> get() = if (material) 0.dp to 48.dp else 56.dp to 44.dp
+// Lyrics · Audio · Queue: compact in both styles (Expressive's pills no longer stretch a third of the row each), the
+// same 44dp tall, so the row sits in the same place whichever style
+val actionButtonSize: Pair<Dp, Dp> get() = 56.dp to 44.dp
 
 @Composable
 private fun Glyph(ic: Ic, label: String, box: Dp, size: Dp, lift: Boolean = false, onClick: () -> Unit) =
@@ -367,21 +404,14 @@ fun ActionRow(modifier: Modifier = Modifier) {
     val c = WT.c
     val on = NowPlaying.panel == NowPlaying.Panel.Audio
     val label = "Audio: volume, output and quality" + if (on) ", open" else ""
-    if (material) Row(modifier.fillMaxWidth().height(48.dp), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-        Spacer(Modifier.weight(1f))
-        Box(
-            Modifier.weight(1f).height(48.dp).clip(RoundedCornerShape(if (on) 24.dp else 6.dp)).background(if (on) c.primary else c.chip)
-                .press(label, scale = 0.95f) { NowPlaying.tapAudio() },
-            contentAlignment = Alignment.Center,
-        ) { Icon(MaterialIcons.Audio, if (on) c.onPrimary else c.on, 22.dp) }
-        Spacer(Modifier.weight(1f))
-    } else Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+    // icon buttons in both styles (Expressive with its own icons): no pills
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
         Spacer(Modifier.size(56.dp, 44.dp))
         Box(
             Modifier.size(56.dp, 44.dp).clip(RoundedCornerShape(14.dp)).background(if (on) c.on.copy(alpha = 0.14f) else Color.Transparent)
                 .press(label, scale = 0.9f) { NowPlaying.tapAudio() },
             contentAlignment = Alignment.Center,
-        ) { Icon(Icons.Audio, if (on) c.on else c.onSecondary, 23.dp) }
+        ) { Icon(if (material) MaterialIcons.Audio else Icons.Audio, if (on) c.on else c.onSecondary, if (material) 22.dp else 23.dp) }
         Spacer(Modifier.size(56.dp, 44.dp))
     }
 }
@@ -403,21 +433,18 @@ fun PanelButton(lyrics: Boolean, full: () -> Float) {
         else -> "Queue"
     }
     val ic = if (lyrics) (if (mat) MaterialIcons.Lyrics else Icons.Lyrics) else (if (mat) MaterialIcons.Queue else Icons.Queue)
-    val bg = if (mat) (if (on) c.primary else c.chip) else (if (on) c.on.copy(alpha = 0.14f) else Color.Transparent)
+    val bg = if (on) c.on.copy(alpha = 0.14f) else Color.Transparent // icon buttons in both styles, a soft fill while open
     Box(
         Modifier.fillMaxSize()
             .graphicsLayer {
                 val f = full()
-                // Material: the group's outer end stays round, the inner end rounds off as it leaves the group
-                val inner = if (mat && !on) lerp(6.dp.toPx(), 24.dp.toPx(), f) else if (mat) 24.dp.toPx() else 14.dp.toPx()
-                val outer = if (mat) 24.dp.toPx() else 14.dp.toPx()
-                shape = if (lyrics) RoundedCornerShape(outer, inner, inner, outer) else RoundedCornerShape(inner, outer, outer, inner)
+                shape = RoundedCornerShape(14.dp)
                 clip = true
             }
             .drawBehind { drawRect(bg) }
             .press(label, scale = 0.92f) { if (lyrics) NowPlaying.tapLyrics() else NowPlaying.tapQueue() },
         contentAlignment = Alignment.Center,
-    ) { Icon(ic, if (mat && on) c.onPrimary else if (on || mat) c.on else c.onSecondary, if (mat) 22.dp else 23.dp) }
+    ) { Icon(ic, if (on) c.on else c.onSecondary, if (mat) 22.dp else 23.dp) }
 }
 
 /** Shuffle / Repeat / Automix as in R8-A5 (equal segments) and R8-M5 (outlined chips); selected = solid white, black text. */
@@ -492,3 +519,4 @@ fun seekColors(c: com.wetune.ui.WeColors): com.wetune.ui.WeColors {
     hsv[2] = if (onDark) hsv[2].coerceAtLeast(0.9f) else hsv[2].coerceAtMost(0.55f)
     return c.copy(on = Color(android.graphics.Color.HSVToColor(hsv)))
 }
+

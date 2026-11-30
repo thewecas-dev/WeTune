@@ -76,7 +76,7 @@ object Resolver {
             val id = "yt:$ref"
             AudioInfo.upgrading(id, "searching")
             val (lossless, saavn) = searches(ref, title!!, artist.orEmpty(), durationMs)
-            val yt = worker.submit<String> { source(source).streamUrl(audioRef(ref, title, artist.orEmpty(), durationMs), high) }
+            val yt = worker.submit<String> { ytOrBackup(ref, title, artist.orEmpty(), durationMs, high) }
             val deadline = System.currentTimeMillis() + START_WAIT
             fun left() = (deadline - System.currentTimeMillis()).coerceAtLeast(1)
             runCatching { saavn?.get(left(), java.util.concurrent.TimeUnit.MILLISECONDS) }
@@ -85,7 +85,20 @@ object Resolver {
             AudioInfo.upgrading(id, "none")
             return yt.get().also { cache[key] = it to System.currentTimeMillis() + TTL }
         }
-        return source(source).streamUrl(if (source == "yt" && title != null) audioRef(ref, title, artist.orEmpty(), durationMs) else ref, high).also { cache[key] = it to System.currentTimeMillis() + TTL }
+        return ytOrBackup(ref, title!!, artist.orEmpty(), durationMs, high).also { cache[key] = it to System.currentTimeMillis() + TTL }
+    }
+
+    /**
+     * YouTube's stream (NewPipe, then its own VR client); when YouTube can't give one at all, the same recording on
+     * JioSaavn (matched strictly by title, artist and length), whatever the quality setting.
+     */
+    private fun ytOrBackup(ref: String, title: String, artist: String, durationMs: Long, high: Boolean): String = try {
+        YouTube.streamUrl(audioRef(ref, title, artist, durationMs), high)
+    } catch (e: Exception) {
+        if (!Settings.saavnOn || e is java.io.InterruptedIOException || e is InterruptedException || Thread.currentThread().isInterrupted) throw e
+        UpgradeLog.add("YouTube failed for $ref (${e.message}); trying JioSaavn")
+        if (runCatching { saavnFind(ref, title, artist, durationMs) }.getOrDefault(false)) playSaavn(ref, saavnMatch.getValue(ref), high)?.first ?: throw e
+        else throw e
     }
 
     /** Music videos already looked at: the id of the same recording's song version, or "" (already a song, or none found). */

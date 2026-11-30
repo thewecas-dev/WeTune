@@ -120,6 +120,18 @@ private fun AllTab(t: Track) {
     Gap(12.dp)
     Outputs()
 
+    // the same switch as Settings › Playback (one setting, for every song)
+    PanelLabel("Playback")
+    PanelGroup(listOf {
+        Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Txt("Start songs at their best part", pt(Type.body, 15, 500))
+                Txt("Where people replay them most", pt(Type.sub, 12, 400), color = c.onSecondary)
+            }
+            com.wetune.ui.Toggle(Settings.startAtBestPart, "Start songs at their best part") { Settings.startAtBestPart = it }
+        }
+    })
+
     PanelLabel("Playing now")
     val playing = if (t.source == "yt") Resolver.playingChoice(t.ref, AudioInfo.url) else null
     val label = AudioInfo.label

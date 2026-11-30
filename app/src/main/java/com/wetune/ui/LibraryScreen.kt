@@ -88,7 +88,13 @@ fun LibraryScreen() {
                 }
                 else -> {
                     val d = Library.downloads
-                    if (d.isEmpty()) item("empty", "empty") {
+                    item("dl-head", "dl-head") { DownloadsHeader(d.size) }
+                    val waiting = com.wetune.Downloads.queued
+                    itemsIndexed(waiting, key = { _, t -> "q:" + t.id }, contentType = { _, _ -> "track" }) { _, t ->
+                        val p = com.wetune.Downloads.progress[t.id]
+                        TrackRow(t, swipe = false, trailing = { Txt(if (p == null) "Waiting" else "${(p * 100).toInt()}%", Type.sub, color = WT.c.onSecondary) }) {}
+                    }
+                    if (d.isEmpty() && waiting.isEmpty()) item("empty", "empty") {
                         EmptyState(Icons.Download, "Nothing downloaded yet", "Download songs, albums or playlists to listen when you're offline.", "Browse music") { Nav.select(Tab.Home) }
                     } else itemsIndexed(d, key = { _, t -> "d:" + t.id }, contentType = { _, _ -> "track" }) { i, t ->
                         TrackRow(t) { Playback.play(d, i, from = "Playlist" to "Downloads") }
@@ -154,5 +160,23 @@ fun SignInCard() {
         Txt("Sign in and your likes, playlists and albums stay the same here and on YouTube Music.", Type.sub, color = c.onSecondary, lines = 3)
         Spacer(Modifier.height(12.dp))
         BigButton("Sign in", Icons.You, primary = true, modifier = Modifier.fillMaxWidth().height(44.dp)) { Nav.open(Route.Login) }
+    }
+}
+
+/** Above the downloads: how many and how much space they take, and the switch for liked songs downloading on Wi-Fi. */
+@Composable
+private fun DownloadsHeader(count: Int) {
+    val c = WT.c
+    // recounted when a download finishes or is removed
+    val used = androidx.compose.runtime.remember(count) { com.wetune.Downloads.usedBytes() }
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Txt("$count ${if (count == 1) "song" else "songs"} · ${android.text.format.Formatter.formatShortFileSize(androidx.compose.ui.platform.LocalContext.current, used)}", Type.sub, color = c.onSecondary)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Txt("Download liked songs", Type.body)
+                Txt("On Wi-Fi, every song you like is saved", Type.sub, color = c.onSecondary)
+            }
+            Toggle(com.wetune.Settings.autoDownloadLiked, "Download liked songs") { com.wetune.Settings.autoDownloadLiked = it }
+        }
     }
 }

@@ -9,6 +9,9 @@ import org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerMana
 import org.schabi.newpipe.extractor.stream.DeliveryMethod
 import org.schabi.newpipe.extractor.stream.StreamInfo
 import java.io.IOException
+import com.wetune.objects
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /** YouTube Music: metadata via our InnerTube client, playable URLs via NewPipe Extractor (handles deciphering). */
 object YouTube : Source {
@@ -208,12 +211,95 @@ object YouTube : Source {
         return PlayerInfo(db, url)
     }
 
-    override fun streamUrl(ref: String, high: Boolean): String {
+    /** NewPipe first (it deciphers web streams); when YouTube breaks it, YouTube's own VR-client player answer. */
+    override fun streamUrl(ref: String, high: Boolean): String = try {
+        newPipeStream(ref, high)
+    } catch (e: Exception) {
+        // cancelled (a better copy was found meanwhile): no fallback
+        if (e is java.io.InterruptedIOException || e is InterruptedException || Thread.currentThread().isInterrupted) throw e
+        android.util.Log.w("WeTune", "NewPipe failed for $ref, trying the VR client", e)
+        runCatching { vrStream(ref, high) }.getOrElse { throw e }
+    }
+
+    private fun newPipeStream(ref: String, high: Boolean): String {
         val info = StreamInfo.getInfo(ServiceList.YouTube, "https://www.youtube.com/watch?v=$ref")
         val streams = info.audioStreams
             .filter { it.isUrl && it.deliveryMethod == DeliveryMethod.PROGRESSIVE_HTTP }
             .sortedBy { it.averageBitrate }
         val pick = (if (high) streams.lastOrNull() else streams.firstOrNull()) ?: throw IOException("No audio stream found for this song")
         return pick.content
+    }
+
+    private const val VR_VERSION = "1.61.48"
+    private const val VR_UA = "com.google.android.apps.youtube.vr.oculus/$VR_VERSION (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+
+    /**
+     * The ANDROID_VR client gets plain stream URLs (no cipher, no player JS), so it keeps working when NewPipe's
+     * deciphering is broken by a YouTube change.
+     * shortcut: client version is hard-coded; bump VR_VERSION when YouTube starts refusing it.
+     */
+    private fun vrStream(ref: String, high: Boolean): String {
+        val client = JSONObject().put("clientName", "ANDROID_VR").put("clientVersion", VR_VERSION)
+            .put("deviceMake", "Oculus").put("deviceModel", "Quest 3").put("androidSdkVersion", 32)
+            .put("osName", "Android").put("osVersion", "12L").put("hl", "en")
+        val body = JSONObject().put("context", JSONObject().put("client", client)).put("videoId", ref)
+            .put("contentCheckOk", true).put("racyCheckOk", true)
+        val req = okhttp3.Request.Builder().url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+            .header("User-Agent", VR_UA).header("X-YouTube-Client-Name", "28").header("X-YouTube-Client-Version", VR_VERSION)
+            .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        val r = com.wetune.http.newCall(req).execute().use { if (!it.isSuccessful) throw IOException("VR player ${it.code}"); JSONObject(it.body!!.string()) }
+        val status = r.optJSONObject("playabilityStatus")?.optString("status")
+        if (status != "OK") throw IOException("VR player: $status")
+        val audio = r.optJSONObject("streamingData")?.optJSONArray("adaptiveFormats").objects()
+            .filter { it.optString("mimeType").startsWith("audio/") && it.has("url") }
+            .sortedBy { it.optLong("bitrate") }
+        return (if (high) audio.lastOrNull() else audio.firstOrNull())?.getString("url") ?: throw IOException("VR player: no audio")
+    }
+}
+
+
+/** Best Part: the most replayed stretch of a song, from YouTube's "most replayed" graph, kept per run. */
+object BestPart {
+    /** [jump]: where to start for it (a short lead-in before the peak); [from]..[to]: the stretch itself, for the seek bar. */
+    data class Range(val jump: Long, val from: Long, val to: Long)
+
+    private val NONE = Range(-1, -1, -1)
+    private val found = java.util.concurrent.ConcurrentHashMap<String, Range>()
+
+    /** Already known for [videoId] (null: not looked up yet, or none). Never blocks. */
+    fun cached(videoId: String): Range? = found[videoId]?.takeIf { it !== NONE }
+
+    /** [videoId]'s best part, or null when YouTube has no graph for it. Blocking. */
+    fun of(videoId: String): Range? {
+        found[videoId]?.let { return it.takeIf { r -> r !== NONE } }
+        val body = JSONObject().put("context", JSONObject().put("client", JSONObject().put("clientName", "WEB").put("clientVersion", "2.20241126.01.00").put("hl", "en")))
+            .put("videoId", videoId)
+        val req = okhttp3.Request.Builder().url("https://www.youtube.com/youtubei/v1/next?prettyPrint=false").header("User-Agent", com.wetune.UA)
+            .post(body.toString().toRequestBody("application/json".toMediaType())).build()
+        val root = com.wetune.http.newCall(req).execute().use { if (!it.isSuccessful) throw IOException("next ${it.code}"); JSONObject(it.body!!.string()) }
+        val list = (findFirst(root, "macroMarkersListEntity") as? JSONObject)?.optJSONObject("markersList")?.optJSONArray("markers").objects()
+            .map { (it.optString("startMillis").toLongOrNull() ?: 0L) to it.optDouble("intensityScoreNormalized", 0.0).toFloat() }
+        return peak(list).also { found[videoId] = it ?: NONE }
+    }
+
+    /**
+     * The most replayed stretch: each slice scored with its neighbours (one hot slice isn't a part), the opening (first
+     * 8 %, at least 10 s: everyone starts there) and the last few slices left out. The stretch is the winning three
+     * slices; the jump starts 2 s before them.
+     */
+    fun peak(slices: List<Pair<Long, Float>>): Range? {
+        val n = slices.size
+        if (n < 10) return null
+        val step = slices.last().first - slices[n - 2].first
+        val total = slices.last().first + step
+        val start = (1 until n).first { slices[it].first >= maxOf(total * 8 / 100, 10_000L) }
+        var best = -1; var score = -1f
+        for (i in start until n - 3) {
+            val s = slices[i - 1].second + slices[i].second + slices[i + 1].second
+            if (s > score) { score = s; best = i }
+        }
+        if (best < 0) return null
+        val from = slices[best - 1].first; val to = slices[best + 1].first + step
+        return Range((from - 2_000).coerceAtLeast(0), from, to)
     }
 }

@@ -26,11 +26,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
 import com.wetune.ui.player.NowPlaying
 import com.wetune.ui.player.NowPlayingLayer
@@ -55,7 +58,8 @@ fun Root() = WeTheme {
         }
     }
     CompositionLocalProvider(LocalHaze provides haze) {
-        Box(Modifier.fillMaxSize().background(c.bg)) {
+        // every touch (seen, never taken) restarts the always-on idle timer
+        Box(Modifier.fillMaxSize().background(c.bg).pointerInput(Unit) { awaitPointerEventScope { while (true) { awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); com.wetune.ui.player.AlwaysOn.lastTouch = android.os.SystemClock.uptimeMillis() } } }) {
             Box(Modifier.fillMaxSize().hazeSource(haze).nestedScroll(Dock.scroll)) {
                 Aura() // the light, grainy colour wash at the top of every page
                 AnimatedContent(
@@ -77,8 +81,23 @@ fun Root() = WeTheme {
             DockHost()
             NowPlayingLayer()
             SheetHost()
+            com.wetune.ui.player.AlwaysOnHost()
         }
     }
+    // the saved YouTube sign-in stopped working: offer to sign in again, once per launch
+    val expired = com.wetune.youtube.Sync.expired
+    var asked by androidx.compose.runtime.saveable.rememberSaveable { androidx.compose.runtime.mutableStateOf(false) }
+    androidx.compose.runtime.LaunchedEffect(expired) {
+        if (expired && !asked && Nav.route !is Route.Login) { asked = true; Sheet.show { ExpiredSignInBody() } }
+    }
+    // a newer WeTune on GitHub: asked once a day; the sheet offers it
+    androidx.compose.runtime.LaunchedEffect(Unit) { com.wetune.Updates.check(auto = true) }
+    val update = com.wetune.Updates.available
+    androidx.compose.runtime.LaunchedEffect(update) { if (update != null) Sheet.show { UpdateBody() } }
+    // just updated: that version's notes, once (an available update's sheet goes first)
+    androidx.compose.runtime.LaunchedEffect(Unit) { com.wetune.Updates.checkWhatsNew() }
+    val news = com.wetune.Updates.whatsNew
+    androidx.compose.runtime.LaunchedEffect(news) { if (news != null && com.wetune.Updates.available == null) Sheet.show { WhatsNewBody() } }
     BackHandler(enabled = Sheet.content == null && !NowPlaying.isOpen && Nav.canGoBack) { Nav.back() }
     BackHandler(enabled = Sheet.content == null && NowPlaying.isOpen) { NowPlaying.back() }
     BackHandler(enabled = Sheet.content != null) { Sheet.hide() }

@@ -7,6 +7,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
+import com.wetune.ui.Bullets
 import com.wetune.ui.press
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.draw.clip
@@ -88,6 +89,17 @@ fun NowPlayingSettingsBody() {
         SwitchRow("Playing from", Settings.npPlayingFrom) { Settings.npPlayingFrom = it }
         SwitchRow("Hide status bar", Settings.npHideStatus, last = true) { Settings.npHideStatus = it }
     }
+
+    Caption("Best part")
+    Group {
+        SwitchRow("Show it on the seek bar", Settings.bestPartMarker) { Settings.bestPartMarker = it }
+        SwitchRow("Start songs at their best part", Settings.startAtBestPart, last = true) { Settings.startAtBestPart = it }
+    }
+    Bullets(
+        "The brighter stretch on the seek bar is the part people replay most.",
+        "Double-tap the seek bar to play from there.",
+        "Only YouTube songs with enough plays have one.",
+    )
 
     Caption("Cover")
     Group {
@@ -176,6 +188,24 @@ fun NowPlayingSettingsBody() {
             if (!follow) SliderRow("Corner radius", Settings.sheetRadius, 0..48, { "$it dp" }, last = true, mark = 30) { Settings.sheetRadius = it }
         }
     }
+    Caption("Standby mode")
+    Group {
+        val keep = Settings.npKeepOn
+        SwitchRow("Keep the screen on", keep) { Settings.npKeepOn = it }
+        if (keep) drop("Standby after", "aod_after", AlwaysOn.Delays, Settings.aodAfter) { Settings.aodAfter = it }
+        drop("Look", "aod_style", AlwaysOn.Styles, AlwaysOn.style) { Settings.aodStyle = it }
+        SwitchRow("Clock", Settings.aodClock) { Settings.aodClock = it }
+        SwitchRow("Lyrics", Settings.aodLyrics) { Settings.aodLyrics = it }
+        SwitchRow("Match system brightness", Settings.aodSystemBrightness, last = true) { Settings.aodSystemBrightness = it }
+    }
+    Bullets(
+        "With Keep the screen on, Now Playing stays lit, then switches to standby.",
+        "Standby is small and still on black, upright or sideways.",
+        "Double-tap left: previous · middle: play / pause · right: next.",
+        "Triple-tap to leave.",
+        "Or tap Standby beside Cover on the artwork.",
+    )
+
     Note("Defaults are marked: “Default” in lists, a notch on sliders.")
 }
 
@@ -377,14 +407,23 @@ fun GlassSettingsBody() {
         SliderRow("Blur", Settings.glassBlur, 0..60, { if (it == 0) "None" else "$it dp" }, key = "glass_blur") { Settings.glassBlur = it }
         SliderRow("Noise", Settings.glassNoise, 0..100, { if (it == 0) "None" else "$it %" }, last = true, key = "glass_noise") { Settings.glassNoise = it }
     }
-    Note("Every card, sheet, button, menu, the navbar and the mini player (not Now Playing, which has its own). Tint is how much colour sits over them; less shows more of what's behind. Blur softens what moves behind the navbar, the mini player, menus and the round buttons. Noise is their fine grain.")
+    Bullets(
+        "For cards, sheets, buttons, menus, the navbar and the mini player. Now Playing has its own.",
+        "Tint: how much colour covers them. Less shows more of what's behind.",
+        "Blur: softens what moves behind the navbar, mini player, menus and round buttons.",
+        "Noise: their fine grain.",
+    )
     Caption("Background")
     Group {
         SliderRow("Colour", Settings.bgColor, 0..100, { if (it == 0) "None" else "$it %" }, key = "bg_color") { Settings.bgColor = it }
         SliderRow("Noise", Settings.bgNoise, 0..100, { if (it == 0) "None" else "$it %" }, key = "bg_noise") { Settings.bgNoise = it }
         SliderRow("Blur", Settings.bgBlur, 0..100, { "$it %" }, last = true, key = "bg_blur") { Settings.bgBlur = it }
     }
-    Note("The soft colour wash at the top of every page and its grain. Colour is how strong the wash is, Blur spreads it wider and softer.")
+    Bullets(
+        "The soft colour wash at the top of every page, and its grain.",
+        "Colour: how strong the wash is.",
+        "Blur: how wide and soft it spreads.",
+    )
 }
 
 /**

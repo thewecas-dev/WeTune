@@ -61,6 +61,8 @@ import kotlin.math.roundToInt
  */
 object Dock {
     var folded by mutableStateOf(false)
+    /** Home's "Continue where you left off" card is on screen: it stands in for the mini player, which steps aside. */
+    var continueShown by mutableStateOf(false)
     private var down = 0f
 
     /** Watches every page's scrolling: down folds, up (or reaching the top) unfolds. */

@@ -60,7 +60,10 @@ val Light = WeColors(
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
 private fun variable(res: Int) = FontFamily(
     listOf(400, 500, 600, 700, 800).map { w ->
-        Font(res, FontWeight(w), variationSettings = FontVariation.Settings(FontVariation.weight(w)))
+        // "WTUN" (an axis no font has, so it is ignored) makes each family's settings text its own: Compose applies them
+        // through one shared Paint, whose setFontVariationSettings() skips a text equal to the one it last applied, so
+        // Outfit 800 loaded right after Inter 800 kept its default (thinnest) instance
+        Font(res, FontWeight(w), variationSettings = FontVariation.Settings(FontVariation.weight(w), FontVariation.Setting("WTUN", res.toFloat())))
     }
 )
 

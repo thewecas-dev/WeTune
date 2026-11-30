@@ -5,39 +5,77 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.wetune.sources.Track
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.Request
 import java.io.File
 import java.io.IOException
 
-/** Saves songs into app storage so they play offline. */
+/** Saves songs into app storage so they play offline. Two at a time; the rest wait their turn. */
 object Downloads {
-    var active by mutableStateOf(setOf<String>()); private set
+    /** Songs waiting or downloading, in the order asked for. */
+    var queued by mutableStateOf(listOf<Track>()); private set
+    /** Track id → 0..1 for the ones downloading now. */
+    var progress by mutableStateOf(mapOf<String, Float>()); private set
+    val active: Set<String> get() = queued.mapTo(HashSet()) { it.id }
+
+    private val slots = Semaphore(2)
 
     fun file(t: Track) = File(App.ctx.filesDir, "downloads/${t.id.hash("SHA-1")}")
 
-    fun download(t: Track) = io {
-        if (t.source == "local" || file(t).exists() || t.id in active) return@io
-        withContext(Dispatchers.Main) { active = active + t.id }
+    /** Bytes the downloaded songs take. */
+    fun usedBytes(): Long = File(App.ctx.filesDir, "downloads").listFiles()?.sumOf { it.length() } ?: 0L
+
+    fun download(t: Track, quiet: Boolean = false) = io {
+        if (t.source == "local" || file(t).exists() || queued.any { it.id == t.id }) return@io
+        withContext(Dispatchers.Main) { queued = queued + t }
         try {
-            val url = Resolver.streamUrl(t.source, t.ref, high = true)
-            val f = file(t)
-            f.parentFile!!.mkdirs()
-            val tmp = File(f.path + ".part")
-            http.newCall(Request.Builder().url(url).header("User-Agent", UA).build()).execute().use { r ->
-                if (!r.isSuccessful) throw IOException("Download failed (${r.code})")
-                tmp.outputStream().use { r.body!!.byteStream().copyTo(it) }
-            }
-            if (!tmp.renameTo(f)) throw IOException("Couldn't save the download")
+            slots.withPermit { fetch(t) }
             withContext(Dispatchers.Main) { Library.addDownload(t) }
-            toast("Downloaded ${t.title}")
+            if (!quiet) toast("Downloaded ${t.title}")
         } finally {
-            withContext(Dispatchers.Main) { active = active - t.id }
+            withContext(Dispatchers.Main) { queued = queued.filter { it.id != t.id }; progress = progress - t.id }
         }
+    }
+
+    private suspend fun fetch(t: Track) {
+        val url = Resolver.streamUrl(t.source, t.ref, high = true)
+        val f = file(t)
+        f.parentFile!!.mkdirs()
+        val tmp = File(f.path + ".part")
+        http.newCall(Request.Builder().url(url).header("User-Agent", UA).build()).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("Download failed (${r.code})")
+            val body = r.body!!
+            val total = body.contentLength().takeIf { it > 0 }
+            var done = 0L; var shown = -1
+            tmp.outputStream().use { out ->
+                body.byteStream().use { inp ->
+                    val buf = ByteArray(64 * 1024)
+                    while (true) {
+                        val n = inp.read(buf); if (n < 0) break
+                        out.write(buf, 0, n); done += n
+                        val pct = if (total != null) (done * 100 / total).toInt() else -1
+                        if (pct >= 0 && pct != shown) { shown = pct; withContext(Dispatchers.Main) { progress = progress + (t.id to pct / 100f) } }
+                    }
+                }
+            }
+        }
+        if (!tmp.renameTo(f)) throw IOException("Couldn't save the download")
     }
 
     fun delete(t: Track) {
         file(t).delete()
         Library.removeDownload(t)
+    }
+
+    /** With "Download liked songs" on and an unmetered connection (Wi-Fi), fetches liked songs not saved yet. */
+    fun autoLiked() {
+        if (!Settings.autoDownloadLiked) return
+        val cm = App.ctx.getSystemService(android.net.ConnectivityManager::class.java)
+        if (cm?.isActiveNetworkMetered != false) return
+        (com.wetune.youtube.Sync.liked + Library.liked).distinctBy { it.id }
+            .filter { it.source != "local" && !file(it).exists() }
+            .forEach { download(it, quiet = true) }
     }
 }

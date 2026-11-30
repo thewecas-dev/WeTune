@@ -84,7 +84,7 @@ class SongAction(
 val SongActionNames = listOf(
     "next" to "Play next", "queue" to "Add to queue", "radio" to "Start radio", "like" to "Like",
     "playlist" to "Add to playlist", "download" to "Download", "artist" to "Go to artist", "album" to "Go to album",
-    "share" to "Share", "info" to "Song info", "remove" to "Remove from this playlist",
+    "share" to "Share", "info" to "Song info", "aod" to "Standby mode", "remove" to "Remove from this playlist",
 )
 
 /** The rows' order: the user's (Settings.songMenuOrder), with any action it doesn't list yet in its default place. */
@@ -116,6 +116,8 @@ private fun songActions(t: Track, playlistId: String?, ctx: android.content.Cont
         }
         add(SongAction("share", "Share", "Share", Icons.Share) { share(ctx, t) })
         add(SongAction("info", "Info", "Song info", Icons.Info, keepOpen = true) { Sheet.show { SongInfoBody(t) } })
+        // in Now Playing, for the song playing: its still, low-power screen right away
+        if (com.wetune.ui.player.NowPlaying.isOpen && t.id == Playback.current?.id) add(SongAction("aod", "Standby", "Standby mode", Icons.Standby) { com.wetune.ui.player.AlwaysOn.enter() })
         if (playlistId != null) add(SongAction("remove", "Remove", "Remove from this playlist", Icons.Trash) { Sync.removeFromPlaylist(playlistId, t) })
     }
 }
@@ -273,7 +275,10 @@ fun SongMenuSettingsBody() {
             }
         }
     }
-    Note("Drag the handles. Actions that don't apply to a song (for example Go to album for a song on your phone) are skipped.")
+    Bullets(
+        "Drag the handles to reorder.",
+        "Actions that don't apply to a song are skipped, like Go to album for a song on your phone.",
+    )
     Spacer(Modifier.height(16.dp))
     Group { GroupRow("Reset to default", chevron = false, last = true) { Settings.songMenuOrder = ""; Settings.songMenuPills = "next,like,playlist" } }
 }

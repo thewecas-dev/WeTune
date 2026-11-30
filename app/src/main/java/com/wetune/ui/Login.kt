@@ -5,7 +5,16 @@ import android.webkit.CookieManager
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -98,5 +107,80 @@ fun SpotifyLoginScreen() {
                 }
             },
         )
+    }
+}
+
+/** Shown once per launch when YouTube stops accepting the saved sign-in: sign in again right here, or later. */
+@Composable
+fun ExpiredSignInBody() {
+    val c = WT.c
+    Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Txt("YouTube sign-in expired", Type.title)
+        Txt("Sign in again to keep your likes, playlists and history in sync. Changes you make meanwhile wait and sync after.", Type.sub, color = c.onSecondary, lines = 3)
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BigButton("Later", null, primary = false, modifier = Modifier.weight(1f)) { Sheet.hide() }
+            BigButton("Sign in", Icons.You, primary = true, modifier = Modifier.weight(1f)) { Sheet.hide(); Nav.open(Route.Login) }
+        }
+    }
+}
+
+/** A newer WeTune on GitHub: its version and release notes, Later or Update (download, then Android's installer). */
+@Composable
+fun UpdateBody() {
+    val c = WT.c
+    val rel = com.wetune.Updates.available ?: return
+    val p = com.wetune.Updates.progress
+    Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Txt("WeTune ${rel.version} is out", Type.title)
+        Txt("You have ${com.wetune.Updates.installed()}", Type.sub, color = c.onSecondary)
+        if (rel.notes.isNotBlank()) ReleaseNotes(rel.notes)
+        Row(Modifier.padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            BigButton("Later", null, primary = false, modifier = Modifier.weight(1f)) { com.wetune.Updates.dismiss(); Sheet.hide() }
+            BigButton(if (p == null) "Update" else "Downloading ${(p * 100).toInt()}%", Icons.Download, primary = true, modifier = Modifier.weight(1f)) { com.wetune.Updates.install(rel) }
+        }
+    }
+}
+
+/** Once after an update: that version's release notes from GitHub. */
+@Composable
+fun WhatsNewBody() {
+    val c = WT.c
+    val rel = com.wetune.Updates.whatsNew ?: return
+    Column(Modifier.padding(horizontal = 20.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Txt("What's new in WeTune ${rel.version}", Type.title)
+        ReleaseNotes(rel.notes)
+        BigButton("Got it", null, primary = true, modifier = Modifier.fillMaxWidth().padding(top = 10.dp)) { com.wetune.Updates.dismissWhatsNew(); Sheet.hide() }
+    }
+}
+
+/** Release notes as written on GitHub: headings, bullets and text, scrolling when they're long ([scroll] off: all of it, for a list that scrolls itself). */
+@Composable
+fun ReleaseNotes(md: String, scroll: Boolean = true) {
+    val c = WT.c
+    // reading text, not labels: a little larger, with real line height (the app's styles trim it for one-line labels)
+    val textStyle = type(14.sp, 400, tracking = 0.sp).copy(lineHeight = 21.sp)
+    val headStyle = type(15.sp, 600, tracking = 0.sp).copy(lineHeight = 20.sp)
+    Column(if (scroll) Modifier.heightIn(max = 380.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()) else Modifier) {
+        var prev: com.wetune.Updates.Kind? = null
+        com.wetune.Updates.noteLines(md).forEach { (kind, text) ->
+            // room before a heading, a little between paragraphs, points in a list close together
+            val gap = when {
+                prev == null -> 0.dp
+                kind == com.wetune.Updates.Kind.Heading -> 18.dp
+                prev == com.wetune.Updates.Kind.Heading -> 8.dp
+                kind == com.wetune.Updates.Kind.Bullet && prev == com.wetune.Updates.Kind.Bullet -> 6.dp
+                else -> 10.dp
+            }
+            val m = Modifier.padding(top = gap)
+            when (kind) {
+                com.wetune.Updates.Kind.Heading -> Txt(text, headStyle, m, color = c.on, lines = 3)
+                com.wetune.Updates.Kind.Bullet -> Row(m) {
+                    Txt("•", textStyle, Modifier.width(18.dp), color = c.onSecondary)
+                    Txt(text, textStyle, Modifier.weight(1f), color = c.on, lines = 20)
+                }
+                com.wetune.Updates.Kind.Text -> Txt(text, textStyle, m, color = c.onSecondary, lines = 20)
+            }
+            prev = kind
+        }
     }
 }

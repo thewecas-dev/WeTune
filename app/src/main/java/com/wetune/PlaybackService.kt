@@ -40,6 +40,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -57,9 +58,184 @@ class PlaybackService : MediaSessionService() {
     private var radioFor: String? = null
     private var retried: String? = null // song already retried once after a playback error
     private val queueFile get() = File(filesDir, "queue.json")
+    private lateinit var dataSource: DefaultDataSource.Factory
+
+    // ---- crossfade: a song that's playing is never moved (Bluetooth headphones hold up to a second of sound that can't
+    // be taken back, so a move repeats or skips). At the fade's start a fresh player takes over the session with the
+    // same queue and starts the next song, fading in; the old player plays out its song, fading away, then is released. ----
+
+    private var tail: ExoPlayer? = null // the previous player, finishing the old song
+    private var fadeJob: Job? = null
+    private var xfTo: String? = null // the song the new player started with for this crossfade
+    private var outputDevice: android.media.AudioDeviceInfo? = null // the output picked in Audio (every player plays there)
+    private val musicAttrs = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
+
+    /** A player set up as WeTune plays: its buffering, sources, outputs and the service's listeners. */
+    private fun newPlayer(focus: Boolean): ExoPlayer = ExoPlayer.Builder(this)
+        // start after ~0.7 s of audio instead of 2.5 s; keep a deep buffer once playing
+        .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15_000, 50_000, 700, 2_000).build())
+        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
+        .setAudioAttributes(musicAttrs, focus)
+        .setHandleAudioBecomingNoisy(Settings.pauseOnUnplug)
+        .setWakeMode(C.WAKE_MODE_NETWORK)
+        .build().apply {
+            skipSilenceEnabled = Settings.skipSilence
+            setPreferredAudioDevice(outputDevice)
+            addListener(listener)
+            addAnalyticsListener(audioWatcher)
+        }
+
+    private fun crossfadeTick() {
+        val cf = (Settings.crossfade.toIntOrNull() ?: 0) * 1000L
+        if (cf <= 0 || tail != null || !player.isPlaying || player.repeatMode == Player.REPEAT_MODE_ONE || !player.hasNextMediaItem()) return
+        val d = player.duration
+        if (d == C.TIME_UNSET || d < cf * 3) return // short songs play whole
+        if (d - player.currentPosition > cf) return
+        startCrossfade((d - player.currentPosition).coerceAtLeast(500))
+    }
+
+    /** Length of the crossfade on a song the user switches to by hand (next, previous, a queue row, a new list). */
+    private val SKIP_FADE = 550L // as long as a seek's fade out + in (250 + 300 ms)
+
+    /**
+     * A switch the user asked for, done as a short crossfade when "Crossfade when you switch" is on and music is playing.
+     * [list] null: a song of the current queue at [index]; else a new queue starting at [index]. False: not faded,
+     * the caller switches as usual.
+     */
+    fun switchWithFade(index: Int, list: List<MediaItem>? = null): Boolean {
+        if (!Settings.crossfadeOnSkip || !player.isPlaying) return false
+        val count = list?.size ?: player.mediaItemCount
+        if (index !in 0 until count) return false
+        endCrossfade(cancel = true) // a switch during a fade: the older song stops, the newer one fades out
+        startCrossfade(SKIP_FADE, index, list)
+        return true
+    }
+
+    /** The order songs play in (the shuffled order when shuffle is on), so the new player keeps the same shuffle. */
+    private fun playOrder(p: Player): IntArray {
+        val t = p.currentTimeline; val out = ArrayList<Int>()
+        var i = t.getFirstWindowIndex(true)
+        while (i != C.INDEX_UNSET) { out += i; i = t.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, true) }
+        return out.toIntArray()
+    }
+
+    /** [to]: the song to fade into (default: the next one); [list]: a new queue to play instead of the current one. */
+    private fun startCrossfade(fadeMs: Long, to: Int = player.nextMediaItemIndex, list: List<MediaItem>? = null) {
+        val a = player
+        val next = to
+        val items = list ?: (0 until a.mediaItemCount).map(a::getMediaItemAt)
+        // the same queue keeps its shuffled order; a new one gets a fresh shuffle (as setMediaItems would)
+        val order = if (a.shuffleModeEnabled && list == null) playOrder(a) else null
+        val shuffleNew = a.shuffleModeEnabled && list != null
+        val from = a.volume
+        // the old player leaves the service: its events no longer count, it keeps playing out its song
+        a.removeListener(listener); a.removeAnalyticsListener(audioWatcher)
+        a.pauseAtEndOfMediaItems = true // it only finishes this song, never moves on through its copy of the queue
+        tail = a
+        xfTo = items[next].mediaId
+        val b = newPlayer(focus = false)
+        player = b
+        b.volume = 0f
+        b.repeatMode = a.repeatMode
+        // "Start songs at their best part": the next song comes in at it when it's already known
+        val startAt = if (Settings.startAtBestPart) items[next].track()?.takeIf { it.source == "yt" }?.let { com.wetune.youtube.BestPart.cached(it.ref)?.jump } ?: 0L else 0L
+        b.setMediaItems(items, next, startAt)
+        if (order != null) { b.setShuffleOrder(androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(order, System.nanoTime())); b.shuffleModeEnabled = true }
+        if (shuffleNew) b.shuffleModeEnabled = true
+        b.prepare(); b.play()
+        // audio focus moves to the new player (the old one plays on without it for the few seconds left)
+        a.setAudioAttributes(musicAttrs, false); b.setAudioAttributes(musicAttrs, true)
+        session.player = b
+        fadeJob = scope.launch {
+            val start = android.os.SystemClock.elapsedRealtime()
+            while (true) {
+                val f = ((android.os.SystemClock.elapsedRealtime() - start) / fadeMs.toFloat()).coerceIn(0f, 1f)
+                // equal-power curves: the pair stays as loud as one song through the overlap; [gain] follows the new song's loudness
+                a.volume = from * kotlin.math.cos(f * Math.PI / 2).toFloat()
+                b.volume = gain * kotlin.math.sin(f * Math.PI / 2).toFloat()
+                if (f >= 1f) break
+                delay(30)
+            }
+            fadeJob = null
+            endCrossfade(cancel = false)
+        }
+    }
+
+    /** Releases the old player (the old song's end) and puts the playing one at its song's loudness. */
+    private fun endCrossfade(cancel: Boolean) {
+        if (cancel) { fadeJob?.cancel(); fadeJob = null }
+        tail?.release(); tail = null
+        player.volume = gain
+    }
+
+    companion object {
+        /** The running service (same process as the app), so the app can ask for a faded switch directly. */
+        var live: PlaybackService? = null; private set
+    }
+
+
+    /**
+     * "Start songs at their best part": a song that just started jumps to the part people replay most. Known already
+     * (looked up ahead with the queue): at once; else when the lookup answers, faded like a seek. Not on a repeat-one
+     * replay, nor for the paused song put back at launch, nor once the song is already past its start.
+     */
+    private var restoring = false
+
+    private fun startAtBestPart(t: Track, reason: Int) {
+        if (!Settings.startAtBestPart || t.source != "yt" || reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) return
+        if (restoring) return // the paused song put back at launch stays where it was
+        fun still(r: com.wetune.youtube.BestPart.Range) =
+            player.currentMediaItem?.mediaId == t.id && player.currentPosition <= 20_000 && player.currentPosition < r.jump - 3_000
+        // known: the song hasn't made a sound yet, so it simply starts there
+        com.wetune.youtube.BestPart.cached(t.ref)?.let { r -> if (still(r)) player.seekTo(player.currentMediaItemIndex, r.jump); return }
+        // found later: once the song is really playing (and any crossfade is over), fade across like a seek
+        scope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { com.wetune.youtube.BestPart.of(t.ref) }.getOrNull() } ?: return@launch
+            withTimeoutOrNull(10_000) { while (player.currentMediaItem?.mediaId == t.id && !(player.isPlaying && tail == null)) delay(50) }
+            if (still(r) && !smoothSeek(r.jump)) player.seekTo(player.currentMediaItemIndex, r.jump)
+        }
+    }
+    /** Next / previous as a short crossfade (see [switchWithFade]); previous past its first seconds restarts the song instead. */
+    fun fadeNext(): Boolean = player.hasNextMediaItem() && switchWithFade(player.nextMediaItemIndex)
+
+    private var seekJob: Job? = null
+
+    /**
+     * A seek while playing, softened: a quarter-second fade out (long enough that what's already queued for the
+     * speaker or Bluetooth is the quiet part), the jump, then a fade back in once the new spot plays. False when it
+     * isn't playing (or mid-crossfade): the caller seeks as usual.
+     */
+    fun smoothSeek(ms: Long): Boolean {
+        if (!player.isPlaying || tail != null) return false
+        seekJob?.cancel()
+        seekJob = scope.launch {
+            try {
+                ramp(player.volume, 0f, 250)
+                player.seekTo(player.currentMediaItemIndex, ms)
+                withTimeoutOrNull(5_000) { while (!player.isPlaying) delay(15) }
+                ramp(0f, gain, 300)
+            } finally {
+                if (tail == null) player.volume = gain // cancelled (another seek, a pause…): never left quiet
+                seekJob = null
+            }
+        }
+        return true
+    }
+
+    private suspend fun ramp(from: Float, to: Float, ms: Long) {
+        val start = android.os.SystemClock.elapsedRealtime()
+        while (true) {
+            val f = ((android.os.SystemClock.elapsedRealtime() - start) / ms.toFloat()).coerceIn(0f, 1f)
+            player.volume = from + (to - from) * f
+            if (f >= 1f) return
+            delay(15)
+        }
+    }
+    fun fadePrev(): Boolean = player.currentPosition <= player.maxSeekToPreviousPosition && player.hasPreviousMediaItem() && switchWithFade(player.previousMediaItemIndex)
 
     override fun onCreate() {
         super.onCreate()
+        live = this
         // wetune://<source>?r=<ref> is resolved to a real URL on the loader thread, so network calls are fine here.
         // Cache sits under the resolver and is keyed by the real stream (YouTube video+format, JioSaavn file), so two
         // different streams for the same song can never be mixed into one cached file.
@@ -69,33 +245,27 @@ class PlaybackService : MediaSessionService() {
             if (spec.uri.scheme != "wetune") spec
             else spec.uri.authority!!.let { source -> val ref = spec.uri.getQueryParameter("r")!!; Resolver.streamUrl(source, ref, title = spec.uri.getQueryParameter("t"), artist = spec.uri.getQueryParameter("a"), durationMs = spec.uri.getQueryParameter("d")?.toLongOrNull() ?: 0).let { AudioInfo.resolved("$source:$ref", it); spec.withUri(Uri.parse(it)) } }
         }
-        val dataSource = DefaultDataSource.Factory(this, upstream)
+        dataSource = DefaultDataSource.Factory(this, upstream)
         if (!Settings.cacheV2) { // entries cached under the old song-id keys may mix streams; drop them once
             runCatching { App.cache.keys.toList().forEach(App.cache::removeResource) }
             Settings.cacheV2 = true
         }
 
-        player = ExoPlayer.Builder(this)
-            // start after ~0.7 s of audio instead of 2.5 s; keep a deep buffer once playing
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15_000, 50_000, 700, 2_000).build())
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
-            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
-            .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(C.WAKE_MODE_NETWORK)
-            .build()
-        player.addListener(listener)
-        player.addAnalyticsListener(audioWatcher)
+        player = newPlayer(focus = true)
         Resolver.onUpgrade = { ref -> scope.launch { upgradeToMatch("yt:$ref") } }
         com.wetune.sources.Addons.warmUp() // free add-on servers sleep; wake them before the first song needs one
         session = MediaSession.Builder(this, player)
             .setCallback(callback)
             .setSessionActivity(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
             .build()
-        restoreQueue()
+        restoring = true; restoreQueue(); restoring = false
         watchNetwork()
+        scope.launch { while (true) { delay(200); crossfadeTick() } }
         // settings the player takes while it runs
         scope.launch { androidx.compose.runtime.snapshotFlow { Settings.skipSilence }.collect { player.skipSilenceEnabled = it } }
         scope.launch { androidx.compose.runtime.snapshotFlow { Settings.pauseOnUnplug }.collect { player.setHandleAudioBecomingNoisy(it) } }
+        // Automix switched on mid-song (say on the last one): top up the queue now, not only at the next song change
+        scope.launch { androidx.compose.runtime.snapshotFlow { Settings.autoplay to Settings.autoplayMix }.collect { (on, _) -> if (on) { radioFor = null; player.currentMediaItem?.track()?.let(::maybeAutoplay) } } }
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
@@ -106,7 +276,9 @@ class PlaybackService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        live = null
         saveQueue()
+        tail?.release()
         scope.cancel()
         session.release()
         player.release()
@@ -153,6 +325,8 @@ class PlaybackService : MediaSessionService() {
         override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
             val t = item?.track() ?: return
             retried = null
+            if (tail != null && item?.mediaId != xfTo) endCrossfade(cancel = true) // skipped elsewhere mid-fade
+            startAtBestPart(t, reason)
             // local files and downloads never go through the resolver, so their address is known right away
             item.localConfiguration?.uri?.takeIf { it.scheme != "wetune" }?.let { AudioInfo.resolved(t.id, it.toString()) }
             normalize(null)
@@ -171,7 +345,8 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            if (isPlaying) maybeRegister() else saveQueue()
+            // paused mid-fade (not just buffering the new song): back to one song
+            if (isPlaying) maybeRegister() else { saveQueue(); if (!player.playWhenReady && tail != null) endCrossfade(cancel = true) }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -196,9 +371,11 @@ class PlaybackService : MediaSessionService() {
     }
 
     /** Like YouTube: songs louder than the target are turned down by their loudnessDb; quiet songs are left alone. */
+    private var gain = 1f // the current song's loudness-matched volume
     private fun normalize(loudnessDb: Double?) {
         val over = if (Settings.normalize && loudnessDb != null) loudnessDb.coerceAtLeast(0.0) else 0.0
-        player.volume = 10.0.pow(-over / 20).toFloat()
+        gain = 10.0.pow(-over / 20).toFloat()
+        if (tail == null && seekJob == null) player.volume = gain // mid-crossfade or mid-seek the fade owns the volume; it ends on [gain]
         AudioInfo.gainDb = (-over).toFloat()
     }
 
@@ -252,20 +429,36 @@ class PlaybackService : MediaSessionService() {
      * vibe), then from the song playing now once the seed's radio is used up.
      */
     private fun maybeAutoplay(t: Track) {
-        if (!Settings.autoplay || t.source != "yt" || radioFor == t.ref) return
+        if (!Settings.autoplay || radioFor == t.id) return
         if (player.currentMediaItemIndex < player.mediaItemCount - 2) return
-        radioFor = t.ref
+        radioFor = t.id
         val seed = Settings.radioSeed.ifBlank { null }
         scope.launch {
             val have = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
             suspend fun radio(id: String) = withContext(Dispatchers.IO) { runCatching { YouTube.radio(id) }.getOrDefault(emptyList()) }.filter { it.id !in have }
-            val more = if (Settings.autoplayMix == "artist") withContext(Dispatchers.IO) { runCatching { YouTube.byArtist(t.artist) }.getOrDefault(emptyList()) }.filter { it.id !in have }
+            // a song from another source has no YouTube radio: more by its artist instead
+            val more = if (Settings.autoplayMix == "artist" || t.source != "yt") withContext(Dispatchers.IO) { runCatching { YouTube.byArtist(t.artist) }.getOrDefault(emptyList()) }.filter { it.id !in have }
                 else seed?.let { radio(it) }.orEmpty().ifEmpty { radio(t.ref) }
+            if (more.isEmpty()) { radioFor = null; return@launch } // nothing found (offline?): try again on the next chance
+            val ended = player.playbackState == Player.STATE_ENDED
             player.addMediaItems(more.map { it.toMediaItem() })
+            // Automix turned on after the last song finished: carry on into the songs just added
+            if (ended) { player.seekToNextMediaItem(); player.prepare(); player.play() }
         }
     }
 
     private val callback = object : MediaSession.Callback {
+        // next / previous from the notification, lock screen or headphone buttons: the same short crossfade as in the app
+        @Suppress("DEPRECATION")
+        override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
+            val faded = when (playerCommand) {
+                Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> fadeNext()
+                Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> fadePrev()
+                else -> false
+            }
+            return if (faded) SessionResult.RESULT_INFO_SKIPPED else SessionResult.RESULT_SUCCESS // done here: the plain switch is skipped
+        }
+
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
             MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(
@@ -288,7 +481,8 @@ class PlaybackService : MediaSessionService() {
             if (customCommand.customAction == CMD_OUTPUT) {
                 // play through the picked device (null: Android's routing); if it disconnects, Android falls back by itself
                 val id = args.getInt("id", -1)
-                player.setPreferredAudioDevice(if (id < 0) null else getSystemService(android.media.AudioManager::class.java).getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.id == id })
+                outputDevice = if (id < 0) null else getSystemService(android.media.AudioManager::class.java).getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS).firstOrNull { it.id == id }
+                player.setPreferredAudioDevice(outputDevice)
             }
             if (customCommand.customAction == CMD_SLEEP) {
                 sleepJob?.cancel()
@@ -348,6 +542,7 @@ class PlaybackService : MediaSessionService() {
                 runCatching {
                     if (ahead == 1) Resolver.streamUrl(source, ref, title = title, artist = artist, durationMs = dur)
                     else if (source == "yt" && title != null) Resolver.prepare(ref, title, artist.orEmpty(), dur)
+                    if (source == "yt" && Settings.startAtBestPart) com.wetune.youtube.BestPart.of(ref) // ready for its start
                 }
             }
         }

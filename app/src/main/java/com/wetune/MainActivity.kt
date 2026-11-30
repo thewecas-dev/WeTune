@@ -22,6 +22,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         // the system launch screen (Theme.WeTune.Starting) is only the plain page colour. On a cold start the first
         // frame is ui/Splash.kt on that same colour, so it goes at once; otherwise it fades into the app.
+        if (savedInstanceState == null) Playback.appOpened() // a fresh open (not a rotation): may offer "Continue where you left off"
+        if (savedInstanceState == null) com.wetune.ui.HomeFeed.reroll() // a fresh open: Home deals new section layouts
         val splash = savedInstanceState == null && !com.wetune.ui.splashPlayed
         com.wetune.ui.splashPlayed = true
         installSplashScreen().setOnExitAnimationListener { s ->

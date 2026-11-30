@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.runtime.mutableStateMapOf
 import com.wetune.lyrics.Query
 import com.wetune.lyrics.diff
+import com.wetune.lyrics.jioSaavn
 import com.wetune.lyrics.kugou
 import com.wetune.lyrics.lrcRed
 import com.wetune.lyrics.netease
@@ -17,7 +18,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 /**
- * Lyrics from several providers (BetterLyrics, LRCLIB, lrc.red, KuGou, NetEase, YouTube Music), asked at once: every
+ * Lyrics from several providers (BetterLyrics, LRCLIB, lrc.red, KuGou, NetEase, YouTube Music, Spotify, JioSaavn), asked at once: every
  * version found (word-timed first, then line-synced, then plain), cached per song, with a per-song timing offset.
  */
 object Lyrics {
@@ -97,6 +98,8 @@ object Lyrics {
             { listOfNotNull(kugou(q)) },
             { listOfNotNull(netease(q)) },
             { listOfNotNull(youtubeMusic(t)) },
+            { listOfNotNull(SpotifyCanvas.lyrics(t)) },
+            { listOfNotNull(jioSaavn(q)) },
         )
         val futures = jobs.map { job -> pool.submit(Callable { runCatching(job).getOrDefault(emptyList()) }) }
         val start = System.currentTimeMillis()
@@ -110,7 +113,7 @@ object Lyrics {
     }
 
     /** Lyric sources, in the order Settings › Lyrics lists them for reordering. */
-    val Sources = listOf("BetterLyrics", "LRCLIB", "lrc.red", "KuGou", "NetEase", "YouTube Music")
+    val Sources = listOf("BetterLyrics", "LRCLIB", "lrc.red", "KuGou", "NetEase", "YouTube Music", "Spotify", "JioSaavn")
 
     /**
      * Best first. Versions that match the song (its title, and its artist where both say one) always come before ones

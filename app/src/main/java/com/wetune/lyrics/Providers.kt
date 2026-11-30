@@ -177,3 +177,24 @@ fun parseYtLyrics(page: JSONObject): Pair<List<Line>, String?>? {
         ?: findAll(page, setOf("musicDescriptionShelfRenderer")).firstOrNull()?.second?.optJSONObject("footer").text()
     return lines to source?.removePrefix("Source:")?.trim()?.ifEmpty { null }
 }
+
+// ---- JioSaavn: plain lyrics, strong on Indian film songs (only songs it marks has_lyrics) ----
+
+private const val SAAVN_API = "https://www.jiosaavn.com/api.php?_format=json&_marker=0&api_version=4&ctx=web6dot0"
+
+fun jioSaavn(q: Query): Version? {
+    val results = JSONObject(httpGet("$SAAVN_API&__call=search.getResults&n=10&p=1&q=${"${q.bare} ${q.artist}".urlEncode()}")).optJSONArray("results").objects()
+    fun info(r: JSONObject) = r.optJSONObject("more_info")
+    fun artists(r: JSONObject) = info(r)?.optJSONObject("artistMap")?.optJSONArray("primary_artists").objects().joinToString(", ") { it.optString("name") }
+    fun length(r: JSONObject) = (info(r)?.optString("duration")?.toLongOrNull() ?: 0L) * 1000
+    val hit = q.pick(results.filter { info(it)?.optString("has_lyrics") == "true" }, { saavnText(it.optString("title")) }, { saavnText(artists(it)) }, ::length).firstOrNull() ?: return null
+    val text = JSONObject(httpGet("$SAAVN_API&__call=lyrics.getLyrics&lyrics_id=${hit.optString("id")}")).optString("lyrics")
+    val lines = saavnLines(text).takeIf { it.isNotEmpty() } ?: return null
+    return Version(-1, saavnText(hit.optString("title")), saavnText(artists(hit)), saavnText(info(hit)?.optString("album").orEmpty()), false, lines, source = "JioSaavn", durationMs = length(hit))
+}
+
+/** JioSaavn's lyrics text: lines split on <br>, HTML entities undone, blank lines dropped; plain (ms = −1). */
+fun saavnLines(text: String): List<Line> =
+    text.split(Regex("""<br\s*/?>|\n""")).map { saavnText(it).trim() }.filter { it.isNotEmpty() }.map { Line(-1, it) }
+
+private fun saavnText(s: String) = s.replace("&quot;", "\"").replace("&#039;", "'").replace("&apos;", "'").replace("&amp;", "&")

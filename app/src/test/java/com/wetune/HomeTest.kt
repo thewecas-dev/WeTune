@@ -2,9 +2,9 @@ package com.wetune
 
 import com.wetune.sources.Card
 import com.wetune.sources.Track
-import com.wetune.ui.interleave
 import com.wetune.ui.distinctCovers
-import com.wetune.ui.fillSlots
+import com.wetune.ui.Look
+import com.wetune.ui.planHome
 import com.wetune.ui.greeting
 import com.wetune.ui.listRows
 import com.wetune.ui.withoutSongs
@@ -16,22 +16,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class HomeTest {
-    private fun kind(s: String) = s.first() // "s1" = songs, "c2" = cards…
-
-    @Test fun neverTwoOfAKindInARow() {
-        val feed = listOf("s1", "c1", "c2", "c3", "a1", "c4", "s2")
-        assertEquals(listOf("s1", "c1", "a1", "c2", "s2", "c3", "c4"), interleave(feed, done = true, ::kind))
-    }
-
-    @Test fun holdsBackUntilDoneAndOnlyAppends() {
-        val page1 = listOf("s1", "c1", "c2")
-        val first = interleave(page1, done = false, ::kind)
-        assertEquals(listOf("s1", "c1"), first)
-        val later = interleave(page1 + listOf("c3", "a1"), done = false, ::kind)
-        assertEquals(first, later.take(first.size)) // what was shown stays where it was
-        assertEquals(listOf("s1", "c1", "a1", "c2"), later)
-    }
-
     @Test fun namesShelvesOurWay() {
         assertEquals("Top picks for you" to "", shelfName("Quick picks", "", "Songs for you"))
         assertEquals("More like Arijit Singh" to "", shelfName("Arijit Singh", "SIMILAR TO", "Playlists"))
@@ -40,11 +24,33 @@ class HomeTest {
         assertEquals("Playlists" to "Discover mix", shelfName("Discover mix", "", "Playlists"))
     }
 
-    @Test fun slotsTakeTheirShelvesTheRestKeepOrder() {
-        val feed = listOf("Quick picks", "Hindi Hits", "Forgotten favorites", "Trending songs for you", "Mixed for you", "Old school")
-        val (taken, left) = fillSlots(feed, listOf<(String) -> Boolean>({ "Trending" in it }, { "Mixed" in it }, { "Forgotten" in it }, { "album" in it }))
-        assertEquals(listOf("Trending songs for you", "Mixed for you", "Forgotten favorites", null), taken)
-        assertEquals(listOf("Quick picks", "Hindi Hits", "Old school"), left)
+    @Test fun homePlanKeepsSpeedDialUpTopAndNoTwoLooksInARow() {
+        val blocks = (1..9).map { "s$it" } + "moods"
+        val looks = { b: String -> if (b == "moods") emptyList() else if (b.last().code % 2 == 0) listOf(Look.QuickPicks, Look.QuickTiles) else listOf(Look.Fanned, Look.AlbumCarousel, Look.NamePosters) }
+        repeat(200) { seed ->
+            val p = planHome(blocks, looks, speedDial = true, seed = seed.toLong())
+            assertTrue(p.speedAt in 0..2)
+            assertEquals(blocks.toSet(), p.items.map { it.first }.toSet())
+            p.items.zipWithNext().forEachIndexed { i, (a, b) -> if (i + 1 != p.speedAt && a.second != null) assertTrue(a.second != b.second) }
+            val again = planHome(blocks, looks, speedDial = true, seed = seed.toLong())
+            assertEquals(p.items, again.items) // same seed, same page
+        }
+        assertEquals(-1, planHome(blocks, looks, speedDial = false, seed = 1).speedAt)
+        // a new seed deals another page
+        assertTrue((0L..20L).map { planHome(blocks, looks, true, it).items }.toSet().size > 1)
+    }
+
+    @Test fun homeShowsEachSongOnceWhereItCan() {
+        fun t(ref: String, title: String, by: String) = Track("yt", ref, title, by)
+        val seen = HashSet<String>()
+        val first = com.wetune.ui.dedupe(com.wetune.youtube.Section("a", listOf(t("1", "Hukum", "Anirudh"), t("2", "Kissik", "Sublahshini"), t("3", "Badass", "Anirudh"), t("4", "Leo", "Anirudh")), emptyList()), seen)
+        assertEquals(4, first.tracks.size)
+        // the video of Hukum (another id, another title) and Kissik again are dropped; four new ones are left
+        val later = com.wetune.youtube.Section("b", listOf(t("9", "Hukum (Official Video)", "Anirudh Ravichander, Rajinikanth"), t("2", "Kissik", "Sublahshini"), t("5", "A", "x"), t("6", "B", "x"), t("7", "C", "x"), t("8", "D", "x")), emptyList())
+        assertEquals(listOf("A", "B", "C", "D"), com.wetune.ui.dedupe(later, seen).tracks.map { it.title })
+        // a shelf that would be left too thin keeps its duplicates
+        val thin = com.wetune.youtube.Section("c", listOf(t("1", "Hukum", "Anirudh"), t("2", "Kissik", "Sublahshini"), t("10", "E", "y")), emptyList())
+        assertEquals(3, com.wetune.ui.dedupe(thin, seen).tracks.size)
     }
 
     @Test fun ranksArtistsByPlays() {

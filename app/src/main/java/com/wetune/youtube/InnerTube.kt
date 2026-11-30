@@ -18,6 +18,25 @@ object InnerTube {
 
     var cookieProvider: () -> String = { "" }
     var onAuthError: () -> Unit = {}
+    /** YouTube refreshed some session cookies: the merged cookie to keep, so the sign-in doesn't quietly run out. */
+    var onCookies: (String) -> Unit = {}
+
+    /**
+     * [cookie] with the name=value pairs of [setCookies] (Set-Cookie headers) applied, or null when nothing changed.
+     * shortcut: deletions (empty / EXPIRED / Max-Age=0) are ignored so a stray one can't sign the user out; honour them if stale cookies ever cause trouble.
+     */
+    fun mergeCookies(cookie: String, setCookies: List<String>): String? {
+        val jar = LinkedHashMap<String, String>()
+        cookie.split(';').map { it.trim() }.filter { '=' in it }.forEach { jar[it.substringBefore('=')] = it.substringAfter('=') }
+        var changed = false
+        for (h in setCookies) {
+            val kv = h.substringBefore(';').trim()
+            val name = kv.substringBefore('=', "").trim(); val value = kv.substringAfter('=', "")
+            if (name.isEmpty() || value.isEmpty() || value == "EXPIRED" || Regex("(?i);\\s*max-age=0\\b").containsMatchIn(h)) continue
+            if (jar[name] != value) { jar[name] = value; changed = true }
+        }
+        return if (changed) jar.entries.joinToString("; ") { "${it.key}=${it.value}" } else null
+    }
 
     val cookie: String get() = cookieProvider()
     val signedIn: Boolean get() = sapisid(cookie) != null
@@ -52,8 +71,16 @@ object InnerTube {
      */
     @Volatile private var visitor: String? = null
 
-    /** The listener's country (the phone's region), so Home, charts and new releases are local rather than the US's. */
-    private val country: String by lazy { java.util.Locale.getDefault().country.takeIf { it.length == 2 } ?: "US" }
+    /**
+     * The listener's country, so Home, charts and new releases are local: the SIM's (else the mobile network's) country,
+     * not the phone's language region (an en-GB phone in India got the UK's charts); India when neither is known.
+     */
+    val country: String by lazy {
+        runCatching {
+            val tm = com.wetune.App.ctx.getSystemService(android.telephony.TelephonyManager::class.java)
+            listOf(tm.simCountryIso, tm.networkCountryIso).firstOrNull { it != null && it.length == 2 }?.uppercase()
+        }.getOrNull() ?: "IN"
+    }
 
     fun post(endpoint: String, body: JSONObject = JSONObject(), client: String = "WEB_REMIX", version: String = clientVersion): JSONObject {
         val v = visitor
@@ -72,7 +99,9 @@ object InnerTube {
         headers().forEach { (k, v) -> b.header(k, v) }
         if (v != null) b.header("X-Goog-Visitor-Id", v)
         http.newCall(b.build()).execute().use { r ->
-            if ((r.code == 401 || r.code == 403) && signedIn) onAuthError()
+            // 401 only: a 403 is usually YouTube's bot check, not a lapsed sign-in
+            if (r.code == 401 && signedIn) onAuthError()
+            if (signedIn) mergeCookies(cookie, r.headers("Set-Cookie"))?.let(onCookies)
             if (r.code == 401) throw HttpError(401, "YouTube sign-in expired. Sign in again from the You tab.")
             if (!r.isSuccessful) throw HttpError(r.code, "YouTube Music request failed (${r.code})")
             return JSONObject(r.body!!.string()).also { o ->

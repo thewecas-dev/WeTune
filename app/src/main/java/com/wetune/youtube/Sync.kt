@@ -221,7 +221,10 @@ object Sync {
         pulling = true
         try {
             push().join()
-            val a = runCatching { fetchAccount() }.getOrNull()
+            val r = runCatching { fetchAccount() }
+            // offline or a server hiccup isn't an expired sign-in: only a signed-out answer or a 401 is
+            if (r.exceptionOrNull().let { it != null && (it as? InnerTube.HttpError)?.code != 401 }) return@launch
+            val a = r.getOrNull()
             if (a == null) { expired = true; return@launch }
             account = a; expired = false
             val l = async { YouTube.page(Card("VLLM", "Liked music", "", null)).tracks }
