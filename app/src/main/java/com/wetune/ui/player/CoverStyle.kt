@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -61,13 +62,27 @@ import com.wetune.ui.Txt
 import com.wetune.ui.Type
 import kotlin.math.min
 
+/** The cover styles offered (Settings › Now Playing › Cover); Record and Plain have their own options (see [coverStyle]). */
 val CoverStyles = listOf(
-    "plain" to "Plain", "squircle" to "Squircle", "glow" to "Glow", "tilt" to "Tilt",
-    "polaroid" to "Polaroid", "stack" to "Stack", "disc" to "Disc", "record" to "Sleeve and record", "cue" to "WeTune mark", "edge" to "Full width", "reflect" to "Reflection",
+    "plain" to "Plain", "glow" to "Glow", "tilt" to "Tilt", "polaroid" to "Polaroid", "stack" to "Stack",
+    "record" to "Record", "reflect" to "Reflection", "edge" to "Full width", "cue" to "WeTune mark",
 )
 
-/** The cover style in use. "edge" (Full width): the cover edge to edge at the very top, fading into the background. */
-val coverStyle: String get() = Settings.coverStyle.takeIf { s -> CoverStyles.any { it.first == s } } ?: "plain"
+/** The Record cover's three ways (Settings › Now Playing › Cover › Record). */
+val RecordVariants = listOf("centre" to "Centre", "edge" to "Off the edge", "sleeve" to "In a sleeve")
+
+/**
+ * The cover style drawn: the chosen one, with Record as its variant (disc in the centre, vinyl off the edge, sleeve) and
+ * Plain with smooth corners as squircle. "edge" (Full width): the cover edge to edge at the very top, fading into the background.
+ */
+val coverStyle: String get() = drawnCoverStyle(Settings.coverStyle.takeIf { s -> CoverStyles.any { it.first == s } } ?: "plain")
+
+/** The style drawn for the user-facing [style] key, given the Record [variant] and Plain's [smooth] corners. */
+fun drawnCoverStyle(style: String, variant: String = Settings.recordVariant, smooth: Boolean = Settings.coverSmooth): String = when (style) {
+    "record" -> when (variant) { "edge" -> "vinyl"; "sleeve" -> "sleeve"; else -> "disc" }
+    "plain" -> if (smooth) "squircle" else "plain"
+    else -> style
+}
 
 /** Styles drawn inside the cover's own rounded rect: the cover layer clips and shadows them itself. */
 fun coverClips(style: String) = style == "plain" || style == "squircle" || style == "edge"
@@ -87,7 +102,8 @@ fun StyledCover(t: Track, style: String, corners: Corners, art: @Composable () -
         "polaroid" -> Polaroid(t, art)
         "stack" -> Stack(corners, art)
         "disc" -> Disc(t, art)
-        "record" -> Record(t, corners, art)
+        "vinyl" -> Vinyl(t, art)
+        "sleeve" -> Record(t, corners, art)
         "cue" -> Cue(t)
         "reflect" -> Reflection(t, corners, art)
         else -> art()
@@ -338,5 +354,40 @@ private fun Reflection(t: Track, corners: Corners, art: @Composable () -> Unit) 
             contentScale = ContentScale.Crop,
         )
         Box(Modifier.fillMaxSize().clip(corners.shape())) { art() }
+    }
+}
+
+/**
+ * Vinyl: the cover as the label of a big record running off the screen's left edge (its rect comes from normalCover:
+ * 1.38 × the screen wide, a third of it off the left). Grooves on the cover's deep tone, the label 43.5 % of the record,
+ * a small spindle hole. One turn per 16 s while music plays; on pause it eases to a stop, and carries on from there.
+ */
+@Composable
+private fun Vinyl(t: Track, art: @Composable () -> Unit) {
+    val turn = remember { androidx.compose.animation.core.Animatable(0f) }
+    val on = Playback.playing && !videoShowing(t)
+    androidx.compose.runtime.LaunchedEffect(on) {
+        if (on) while (true) turn.animateTo(turn.value + 360f, tween(16_000, easing = LinearEasing))
+        else turn.animateTo(turn.value + 24f, tween(900, easing = androidx.compose.animation.core.LinearOutSlowInEasing)) // eases to a stop
+    }
+    val tone = coverTones(coverColors(t.art))?.second
+    val disc = remember(tone) {
+        val base = tone ?: Color(0xFF1C1C1E)
+        val hsv = FloatArray(3); android.graphics.Color.colorToHSV(base.toArgb(), hsv)
+        hsv[1] = hsv[1].coerceAtMost(0.4f); hsv[2] = hsv[2].coerceIn(0.14f, 0.26f)
+        Color(android.graphics.Color.HSVToColor(hsv))
+    }
+    Box(
+        Modifier.fillMaxSize().graphicsLayer { rotationZ = turn.value }.drawBehind {
+            val r = size.minDimension / 2f
+            drawCircle(disc, r)
+            val groove = Color.Black.copy(alpha = 0.22f); val w = r / 345f // the board's 1 px groove every 4 px on a 690 px record
+            var g = r - 2f * w
+            while (g > r * 0.45f) { drawCircle(groove, g, style = Stroke(w)); g -= 4f * w }
+        },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.fillMaxSize(0.435f).clip(CircleShape)) { art() }
+        Box(Modifier.fillMaxSize(0.032f).background(Color(0xFF100B14), CircleShape))
     }
 }

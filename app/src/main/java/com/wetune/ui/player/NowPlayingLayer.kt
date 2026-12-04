@@ -49,6 +49,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.text.drawText
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,6 +103,7 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.Column
@@ -139,6 +141,7 @@ private class Geo {
     var card by mutableStateOf(androidx.compose.ui.unit.IntOffset.Zero) // the card's top-left, to line its blurred copy up with the screen
     var screen by mutableStateOf(androidx.compose.ui.unit.IntSize.Zero)
     var slotH by mutableStateOf(0f) // the mini player's height (px), for the card's round ends at rest
+    var slotW = 0f // the mini player's width (px): the carousel swipe's span
     // Full width cover: how far the background slides down (px), to the top of the cover's fade, so a background's own top (where most
     // put their colour) shows below the cover instead of under it; 0 = the whole screen
     var backTop by androidx.compose.runtime.mutableIntStateOf(0)
@@ -287,6 +290,12 @@ fun sheetRadiusPx(inset: androidx.compose.ui.unit.Dp): Float {
     return with(d) { if (screen <= 0) 30.dp.toPx() else maxOf(screen - inset.toPx(), 16.dp.toPx()) }
 }
 
+/**
+ * The Black card layout on the Black (default) or None tint: its own solid black card, as it always was. Any other tint
+ * styles its card as the other layouts' (tint, blur, frost), as Expressive's card did.
+ */
+fun solidBlackCard(layout: String = controlLayout, material: String = cardMaterial()): Boolean = material == "classic" && layout == "card" && cardTintKey().let { it == "black" || it == "none" }
+
 /** The card tint chosen, with retired choices mapped to today's (dense / smoky → black, clear / milky → white, cover → dominant). */
 fun cardTintKey(): String = when (val k = Settings.npCardTint) {
     "deep", "dark" -> "black"
@@ -397,13 +406,38 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
     val artRatio = if (visible) coverRatio(t.art) else 1f
     // the controls card (Settings › Now Playing › Controls card): blur, with its tint drawn as a plain fill so the
     // card shows even where the blur doesn't
-    val cardOn = Settings.npCard
+    // the control layout (Settings › Now Playing › Layout): Black card always has its own black card
+    val layoutKey = controlLayout
+    val deck = layoutKey != "default"
+    val blackCard = layoutKey == "card"
+    val solidBlack = solidBlackCard(layoutKey)
+    // Settings › Now Playing › Card › Material (Classic: the tint, strength and blur settings as before)
+    val material = cardMaterial()
+    val classic = material == "classic"
+    val cardOn = when (material) { "classic" -> cardTintKey() != "none" || blackCard; "seamless" -> false; else -> true }
     val inset = Settings.npCardInset.coerceIn(0, 24).dp
     val sheetRadius = sheetRadiusPx(inset)
-    val frosted = cardTintKey() == "auto"
-    // Frosted = exactly the navbar's glass (Settings › General › Glass); the colours use the card's own strength and blur
-    val blur = (if (frosted) Settings.glassBlur else Settings.npCardBlur).coerceIn(0, 80)
-    val tint = cardTint(t.art)
+    val frosted = classic && cardTintKey() == "auto"
+    // Frosted = exactly the navbar's glass (Settings › General › Glass); the colours use the card's own strength and blur.
+    // Vibrant frost: a 58 dp blur; Pigment and Seamless's card (behind a panel): none
+    val blur = when (material) { "classic" -> (if (frosted) Settings.glassBlur else Settings.npCardBlur).coerceIn(0, 80); "frost" -> 58; else -> 0 }
+    // what the controls read on (backdrop, veil, card), and the card's tint with any extra shade that needs in it
+    val behind = behindControls(t.art)
+    val tint = (if (solidBlack) Color(0xFF101011) else cardTint(t.art)).let { if (cardOn) behind.scrim.compositeOver(it) else it }
+    // a material's tint, top and bottom, crossfading (in Oklab) on a song change
+    val mTone = cardTone(t.art, material)
+    val mTop by androidx.compose.animation.animateColorAsState(mTone?.top ?: Color.Transparent, tween(Motion.GLOW), label = "cardTop")
+    val mBottom by androidx.compose.animation.animateColorAsState(mTone?.bottom ?: Color.Transparent, tween(Motion.GLOW), label = "cardBottom")
+    // Vibrant frost's blur: saturate 1.8 chained after the blur (one effect, same cost as the plain blur)
+    // (both at a quarter of the size, as the card's blur is drawn); Seamless: σ 40 dp over the cover's foot, saturate 1.7
+    val vibrant = remember(material, density) {
+        if (android.os.Build.VERSION.SDK_INT < 31) null
+        else with(density) { when (material) { "frost" -> vibrantBlur(58.dp.toPx() / 4f, 1.8f); "seamless" -> vibrantBlur(40.dp.toPx() / 4f, 1.7f); else -> null } }
+    }
+    val seam = androidx.compose.ui.graphics.rememberGraphicsLayer()
+    val grainNoise = remember { androidx.compose.ui.graphics.ShaderBrush(androidx.compose.ui.graphics.ImageShader(com.wetune.ui.grain, androidx.compose.ui.graphics.TileMode.Repeated, androidx.compose.ui.graphics.TileMode.Repeated)) }
+    // the cover as drawn before its Full width fade, for Vibrant frost's blur (it frosts the artwork, not a dark ramp)
+    val coverRaw = androidx.compose.ui.graphics.rememberGraphicsLayer()
     // sideways swipe on the cover: next / previous song
     val coverSwipe = remember { androidx.compose.animation.core.Animatable(0f) }
     val swipeReach = with(density) { 90.dp.toPx() }
@@ -426,35 +460,51 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
     val loadingInline = inlineLines > 0 && inlineVersions == null
     // the space opens while lyrics load ("Loading lyrics…", so a new song never shrinks then grows it) and stays for timed
     // lyrics; it eases in and out over ~half a second with the standard curve
-    val inlineH = animateFloatAsState(if (loadingInline || hasInline) inlineLines * 28f else 0f, tween(520, easing = Motion.Standard), label = "inline") // dp
+    val inlineH = animateFloatAsState(if (loadingInline || hasInline) inlineLines * INLINE_ROW else 0f, tween(520, easing = Motion.Standard), label = "inline") // dp
+    // how far the lyrics are in (0..1), apart from their height: switching 1 ↔ 3 lines grows the height without the gaps jumping
+    val inlineShown = animateFloatAsState(if (loadingInline || hasInline) 1f else 0f, tween(520, easing = Motion.Standard), label = "inlineShown")
 
     // the mini player's gestures, on the card and on the title (the parts it shows at rest): drag up opens under the
-    // finger, a tap opens, a sideways swipe skips (the title follows the finger, then the next one slides in). Each
-    // checks the state when it fires: the modifiers stay the same while the surface morphs, so a drag never restarts.
+    // finger, a tap opens, a sideways swipe skips. Carousel: the previous and next songs sit just off each edge and slide
+    // in 1:1 with the finger (the capsule's tint drifting to the next cover's hue); past a third of the width or on a
+    // flick it lands (critically damped), otherwise it springs back. Each checks the state when it fires: the modifiers
+    // stay the same while the surface morphs, so a drag never restarts.
     val swipe = remember { androidx.compose.animation.core.Animatable(0f) }
-    val swipeMini = with(density) { 80.dp.toPx() }
+    // the carousel's neighbours and their cover hues (the capsule's tint drifts toward the incoming one)
+    val prevT = Playback.queue.getOrNull(Playback.index - 1); val nextT = Playback.queue.getOrNull(Playback.index + 1)
+    val prevHue = coverTones(coverColors(prevT?.art))?.first; val nextHue = coverTones(coverColors(nextT?.art))?.first
     val miniGestures = Modifier.sheetDrag(dragPx)
         .pointerInput(Unit) {
+            val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+            fun neighbour(dir: Float) = Playback.queue.getOrNull(Playback.index + if (dir < 0) 1 else -1)
             detectHorizontalDragGestures(
+                onDragStart = { tracker.resetTracking() },
                 onDragEnd = {
-                    val dx = swipe.value
+                    val dx = swipe.value; val v = tracker.calculateVelocity().x; val span = geo.slotW.coerceAtLeast(1f)
+                    val dir = if (dx < 0) -1f else 1f
+                    val flick = kotlin.math.abs(v) > 500.dp.toPx() && kotlin.math.sign(v) == dir && kotlin.math.abs(dx) > 16.dp.toPx()
                     scope.launch {
-                        if (kotlin.math.abs(dx) >= swipeMini) {
-                            val dir = if (dx < 0) -1f else 1f
-                            swipe.animateTo(dir * swipeMini * 2.2f, tween(160, easing = Motion.Standard)) // the old title leaves
+                        if (dx != 0f && neighbour(dir) != null && (kotlin.math.abs(dx) > span / 3f || flick)) {
+                            val from = Playback.current?.id
+                            swipe.animateTo(dir * span, androidx.compose.animation.core.spring(1f, 420f), initialVelocity = v)
                             if (dir < 0) Playback.next() else Playback.prev()
-                            swipe.snapTo(-dir * swipeMini * 1.4f) // the new one comes from the other side
-                            swipe.animateTo(0f, tween(Motion.FOLD, easing = Motion.Decelerate))
-                        } else swipe.animateTo(0f, tween(Motion.SMALL, easing = Motion.Standard))
+                            // hold the neighbour in place until it IS the song, so the old one never flashes back
+                            kotlinx.coroutines.withTimeoutOrNull(800) { androidx.compose.runtime.snapshotFlow { Playback.current?.id }.first { it != from } }
+                            swipe.snapTo(0f)
+                        } else swipe.animateTo(0f, androidx.compose.animation.core.spring(0.62f, 600f), initialVelocity = v)
                     }
                 },
-                onDragCancel = { scope.launch { swipe.animateTo(0f) } },
+                onDragCancel = { scope.launch { swipe.animateTo(0f, androidx.compose.animation.core.spring(0.62f, 600f)) } },
             ) { ch, dx ->
                 if (progress.value > 0f) return@detectHorizontalDragGestures // only the mini player skips this way
                 ch.consume()
                 val before = swipe.value
-                scope.launch { swipe.snapTo(before + dx) }
-                if (kotlin.math.abs(before) < swipeMini && kotlin.math.abs(before + dx) >= swipeMini) haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
+                // no song that way: it gives a little, never lands
+                val to = before + if (neighbour(before + dx) == null) dx * 0.35f else dx
+                tracker.addPosition(ch.uptimeMillis, androidx.compose.ui.geometry.Offset(to, 0f))
+                scope.launch { swipe.snapTo(to) }
+                val third = geo.slotW / 3f
+                if (kotlin.math.abs(before) < third && kotlin.math.abs(to) >= third) haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.TextHandleMove)
             }
         }
         .pointerInput(Unit) { detectTapGestures { if (progress.value == 0f) NowPlaying.open() } }
@@ -633,6 +683,12 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
                     // dropped once the backdrop fully covers it
                     val appFrost by remember { derivedStateOf { bgAlpha(progress.value) < 1f } }
                     if (appFrost) Box(Modifier.matchParentSize().hazeEffect(appHaze, com.wetune.ui.frostStyle()) { canDrawArea = { it.zIndex < 1f } })
+                    // the carousel swipe: the capsule's tint drifts toward the incoming song's cover hue
+                    Box(Modifier.matchParentSize().drawBehind {
+                        val s = swipe.value
+                        val hue = (if (s < 0f) nextHue else if (s > 0f) prevHue else null) ?: return@drawBehind
+                        drawRect(hue.copy(alpha = 0.28f * (kotlin.math.abs(s) / geo.slotW.coerceAtLeast(1f)).coerceIn(0f, 1f)))
+                    })
                     // Now Playing's own card look over it, as solid as the backdrop under it: one surface, never two
                     if (visible) Box(Modifier.matchParentSize().graphicsLayer { alpha = bgAlpha(progress.value) }) {
                     // the blur: what's really under the card, live. The backdrop + cover layer (0) is recorded each frame
@@ -658,9 +714,8 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
                 // 3: the header's like / more (the header's title and thumbnail are the shared nodes 14 and 11)
                 // immersive: gone early, before the title's flight takes them along
                 if (!visible) Box(Modifier) else Row(Modifier.sheetDrag(dragPx).graphicsLayer { alpha = ctlAlpha(progress.value) * (1f - span(iv.value, 0f, 0.3f)) }, verticalAlignment = Alignment.CenterVertically) {
-                    LikeButton(t)
-                    if (material) Spacer(Modifier.width(2.dp)) // Expressive's 40dp circles in 48dp targets: a 10dp gap between them
-                    RoundBtn(Icons.More, MaterialIcons.More, "More for ${t.title}") { TrackMenu.show(t) }
+                    if (layoutKey != "capsule") LikeButton(t) // Progress capsule has its own beside the capsule
+                    RoundBtn(Icons.More, "More for ${t.title}") { TrackMenu.show(t) }
                 }
                 // 4: the open panel
                 // alpha multiplied into each draw: a plain alpha layer copied the whole panel offscreen every frame of the fade
@@ -679,23 +734,24 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
                         }
                     }
                 }
-                // 5: seek
-                if (!visible) Box(Modifier) else SeekBar(badge = panel == NowPlaying.Panel.None)
-                // 6: transport (shuffle / repeat fade out in full screen); its play / pause is the shared node 15
-                if (!visible) Box(Modifier) else Transport(sides = { b.value }, play = false)
-                // 7: the action row (Audio; empty slots under Lyrics and Queue), folding away in full screen
-                Box(Modifier.graphicsLayer { alpha = (1f - b.value * 2f).coerceIn(0f, 1f) }) { if (visible) ActionRow() }
-                // 8, 9: Lyrics and Queue, flying between the action row and the sides of the transport
+                // 5: seek (a control layout other than the classic one: its seek part, Decks.kt; Capsule / Pale: the row with play)
+                if (!visible) Box(Modifier) else if (deck) DeckSeek(layoutKey) { b.value } else SeekBar(badge = panel == NowPlaying.Panel.None)
+                // 6: transport (shuffle / repeat fade out in full screen); its play / pause is the shared node 15 (a deck's own)
+                if (!visible) Box(Modifier) else if (deck) DeckTransport(layoutKey) { b.value } else Transport(sides = { b.value }, play = false)
+                // 7: the action row (Audio; empty slots under Lyrics and Queue) or a deck's extras, folding away in full screen
+                Box(Modifier.graphicsLayer { alpha = (1f - b.value * 2f).coerceIn(0f, 1f) }) { if (visible) { if (deck) DeckExtras(layoutKey) else ActionRow() } }
+                // 8, 9: Lyrics and Queue, flying between the action row and the sides of the transport (a deck: joining
+                // its compact row at the sides, its own Lyrics / Queue tiles having faded with the extras)
                 Box { if (visible) PanelButton(lyrics = true) { b.value } }
                 Box { if (visible) PanelButton(lyrics = false) { b.value } }
                 // 10: inline lyrics in the normal sheet; tapping them opens full-screen lyrics
                 // back only once the panel's own content has gone (they share this spot: both at once overlapped)
-                Box(Modifier.graphicsLayer { alpha = (1f - e.value) * (1f - f.value / 0.3f).coerceIn(0f, 1f) * (inlineH.value / (inlineLines * 28f).coerceAtLeast(1f)) }) {
-                    if (inlineVersions != null && hasInline) InlineLyrics(t, inlineVersions, inlineLines)
-                    else if (loadingInline && visible) InlineLoading()
+                Box(Modifier.graphicsLayer { alpha = (1f - e.value) * (1f - f.value / 0.3f).coerceIn(0f, 1f) * inlineShown.value }) {
+                    if (inlineVersions != null && hasInline) InlineLyrics(t, inlineVersions, inlineLines, center = layoutKey == "capsule")
+                    else if (loadingInline && visible) InlineLoading(center = layoutKey == "capsule")
                 }
                 // 11: THE cover thumbnail, one node: the mini player's round cover at rest, a dot at the header title's
-                // left growing into the 52dp cover in full screen, the capsule's round art. Placed, scaled and clipped
+                // left growing into the 52dp cover in full screen. Placed, scaled and clipped
                 // by the layout. (The big cover in 0 is Now Playing's own, behind the card.)
                 Box(Modifier.background(appColors.surface)) {
                     AsyncImage(t.art, "Album artwork: ${t.title}", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
@@ -761,18 +817,31 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
             // Four sections, 28dp apart as seen in Expressive (whose pill and pills fill their boxes): title · seek (lyric,
             // bar, times, badge) · controls · more (Lyrics · Audio · Queue). The same numbers in both styles, to the dp:
             // switching Clean ↔ Expressive moves nothing (Clean's icons float in their boxes, so it reads airier there)
-            val gapT = 28.dp.roundToPx(); val gapA = 28.dp.roundToPx()
+            // a control deck: its own gaps (none above an empty transport: Capsule / Pale's play rides in the seek row)
+            val spec = deckSpec(layoutKey)
+            val gapT = (if (!deck) 28.dp else if (transport.height > 0) spec.gapT else 0.dp).roundToPx()
+            val gapA = (if (deck) spec.gapA else 28.dp).roundToPx()
             // Lyrics / Queue open: the action row stays exactly where it is and prev · play · next come down into it (their
             // centre on its centre), so the cluster shrinks from the top: seek · 20 · [transport in the action row]
-            val bottomH1 = seek.height + gapT + (action.height + transport.height) / 2
-            val bottomH0 = seek.height + gapT + transport.height + gapA + action.height
-            val bottomH = lerp(bottomH0.toFloat(), bottomH1.toFloat(), bv).roundToInt()
-            // header · [inline lyrics · 2 (seen 18)] · seek, the header gap seen as 28 either way: 20 above the bar's own
-            // margin, 16.5 above a lyric line's (measured on the phone). The lyrics' height animates in once the song turns out to have them.
+            // a control deck: its extras fade and its core row (transport, or Capsule / Pale's seek row) comes down to the
+            // card's bottom, easing itself to [DeckSpec.compactH] with the same b (Decks.kt), so it ends as one compact bar
+            val coreH = spec.compactH.roundToPx()
+            val bottomH1 = if (!deck) seek.height + gapT + (action.height + transport.height) / 2 else if (transport.height > 0) seek.height + gapT + coreH else coreH
+            // at rest, whatever the core's height this frame: the sheet and the cover (both sized from it) never move with it
+            val coreNow = if (transport.height > 0) transport.height else seek.height
+            val bottomH0 = seek.height + gapT + transport.height + gapA + action.height + (if (deck) spec.restH.roundToPx() - coreNow else 0)
+            val bottomH = if (deck) (seek.height + gapT + transport.height + (gapA + action.height) * (1f - bv)).roundToInt()
+                else lerp(bottomH0.toFloat(), bottomH1.toFloat(), bv).roundToInt()
+            // header · 28 (seen) · seek with no lyrics (20 above the bar's own 8.5 margin). With lyrics: header · 32 · lyrics · 32 ·
+            // controls, as SEEN (ink to ink), so the block sits centred between them with room to breathe. A lyric row
+            // (INLINE_ROW 26 dp, 15 sp) carries ~10.5 dp above its caps and ~7 below its baseline; what each layout carries
+            // above its first ink: [deckInk]. The lyrics' height animates in once the song turns out to have them; the gaps
+            // follow [inlineShown], never jumping.
             val inlinePx = inlineH.value.dp.roundToPx()
-            val shown = if (inlineLines > 0) inlineH.value / (inlineLines * 28f) else 0f // 0..1 as the lyrics slide in
-            val gapH = lerp(20.dp.toPx(), 16.5.dp.toPx(), shown.coerceIn(0f, 1f)).roundToInt()
-            val inlinePart = inlinePx + (2.dp.toPx() * shown).roundToInt()
+            val shown = inlineShown.value.coerceIn(0f, 1f)
+            val deckInk = when (layoutKey) { "tiles" -> 11.5f; "capsule", "pale" -> 0f; else -> 8.5f } // Tiles' 30 dp seek box; capsules fill theirs
+            val gapH = lerp(20.dp.toPx(), (32f - 10.5f).dp.toPx(), shown).roundToInt()
+            val inlinePart = inlinePx + ((32f - 7f - deckInk).dp.toPx() * shown).roundToInt()
             val natural = padTop + headerH + gapH + inlinePart + bottomH0 + padBottom
             val inline = ms[10].measure(Constraints.fixed(rowW, inlinePx.coerceAtLeast(0)))
             val hExpanded = h - bottomGap - 353.dp.roundToPx()
@@ -820,18 +889,20 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
             val slot0X = slotGap / 2
             val slot2X = slotGap / 2 + 2 * (slotW + slotGap)
             val sideW = sw.roundToPx(); val sideH = sh.roundToPx()
-            val btnW = lerp(slotW.toFloat(), sideW.toFloat(), bv).roundToInt()
+            val btnW = if (deck) sideW else lerp(slotW.toFloat(), sideW.toFloat(), bv).roundToInt()
             val btnH = slotH // Lyrics / Queue only ever slide sideways: same height, same row, every frame
-            val btnY = actionY
-            val lyricsX = lerp(slot0X.toFloat(), 0f, bv).roundToInt()
-            val queueX = lerp(slot2X.toFloat(), (rowW - sideW).toFloat(), bv).roundToInt()
+            // a deck: at the sides of its core row, riding down with it (they fade in once its extras have gone)
+            val btnY = if (!deck) actionY else if (transport.height > 0) transportY + (transport.height - btnH) / 2 else seekY + (seek.height - btnH) / 2
+            val lyricsX = if (deck) 0 else lerp(slot0X.toFloat(), 0f, bv).roundToInt()
+            val queueX = if (deck) rowW - sideW else lerp(slot2X.toFloat(), (rowW - sideW).toFloat(), bv).roundToInt()
             val lyricsBtn = ms[8].measure(Constraints.fixed(btnW, btnH))
             val queueBtn = ms[9].measure(Constraints.fixed(btnW, btnH))
             // cover: the user's placement, in every state
             // cover: the user's normal placement → top edge when the sheet grows → thumbnail in full screen
             // the cover assumes the inline-lyrics space the setting asks for, so lyrics loading (or not) never moves it
+            // (kept at its old 28 dp rows + 20: the roomier gaps fit inside it, so the cover sits exactly where it did)
             val reserved = if (inlineLines > 0) (inlineLines * 28).dp.roundToPx() + 20.dp.roundToPx() else 0
-            val naturalTop = h - bottomGap - (natural - padTop + padTop0 - inlinePart + reserved) // the normal state's, in every state
+            val naturalTop = h - bottomGap - (natural - padTop + padTop0 - inlinePart - (gapH - 20.dp.roundToPx()) + reserved) // lyrics in or out: the cover stays // the normal state's, in every state
             val (normal, normalRadius) = normalCover(w, h, naturalTop, artRatio)
             // where "default" puts it, in the Position slider's terms (% of the way from the top edge to the bottom edge)
             (if (normal.height >= h) 50 else ((naturalTop - normal.height) / 2f / (h - normal.height) * 100f).roundToInt().coerceIn(0, 100))
@@ -894,9 +965,13 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
                 middle.placeWithLayer(side, midTop) { clip = true; shape = androidx.compose.foundation.shape.GenericShape { s, _ -> addRect(Rect(0f, clipTop, s.width, clipBottom.coerceAtLeast(clipTop))) } }
                 seek.put(x0, seekY)
                 transport.put(x0, transportY)
-                action.put(x0, actionY)
-                lyricsBtn.put(x0 + lyricsX, btnY)
-                queueBtn.put(x0 + queueX, btnY)
+                // a deck's extras stop taking taps once faded: they lie under its compact row (the classic's Audio sits
+                // under play, placed above it)
+                action.put(x0, actionY, if (deck && bv >= 0.5f) 0f else out * ctl)
+                // a deck's Lyrics / Queue tiles are in its extras: these come in only after those have gone (no two at once)
+                val btnA = if (deck) span(bv, 0.5f, 1f) else 1f
+                lyricsBtn.put(x0 + lyricsX, btnY, out * ctl * btnA)
+                queueBtn.put(x0 + queueX, btnY, out * ctl * btnA)
                 // centred in the cover's bottom edge (above the card if the cover runs under it); 44dp tall, 32 of it drawn
                 // its slot never moves; it springs in (0.85 → 1, settling 4dp up) or fades out (→ 0.9) in the draw phase
                 val sv = switchShow.value
@@ -906,25 +981,50 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
                     val s = lerp(if (hasVideo) 0.85f else 0.9f, 1f, sv); scaleX = s; scaleY = s
                     translationY = if (hasVideo) (1f - sv) * 4.dp.toPx() else 0f
                 }
-                // capsule: its lyric lines and shade ride the card's bottom edge as the card shrinks into it, and fade on
-                // close; title style: its own title and play are gone before the header's title comes back (no two at once)
-                compact.put(0, h - compact.height + (if (capsule) (cardB0 - capB).roundToInt() else 0), if (ive > 0.01f) (if (capsule) pv else span(pv, 0.5f, 1f)) else 0f)
-                // the shared nodes, on top of the card. Title style: the header's title and play fade out for the Canvas's own
-                val shared = if (capsule) 1f else out
+                // the overlay's own title and play are gone before the header's title comes back on close (no two at once)
+                compact.put(0, 0, if (ive > 0.01f) span(pv, 0.5f, 1f) else 0f)
+                // the shared nodes, on top of the card: the header's title and play fade out for the overlay's own
+                val shared = out
+                // the carousel swipe (mini player only): the song's cover, title and play slide 1:1 with the finger, the
+                // neighbours come in from just off each edge, everything clipped to the pill (nothing bleeds past it)
+                val sw = if (k >= 1f) swipe.value else 0f
+                val pill = androidx.compose.ui.geometry.CornerRadius(slot.height / 2f)
+                // the pill in a node's own coordinates: the node's top-left at (dx, dy) on screen, drawn at scale [s]
+                fun pillAt(dx: Float, dy: Float, s: Float = 1f) = androidx.compose.ui.geometry.RoundRect(
+                    Rect((slot.left - dx) / s, (slot.top - dy) / s, (slot.right - dx) / s, (slot.bottom - dy) / s), pill.x / s, pill.y / s,
+                )
+                fun pillShape(dx: Float, dy: Float) = androidx.compose.foundation.shape.GenericShape { _, _ -> addRoundRect(pillAt(dx, dy)) }
                 if (tsz > 0.5f) lifted.placeWithLayer(0, 0) {
                     val s = tsz / thumbSize
+                    val tx = tcx - tsz / 2f + sw; val ty = tcy - tsz / 2f
                     transformOrigin = TransformOrigin(0f, 0f)
-                    translationX = tcx - tsz / 2f; translationY = tcy - tsz / 2f
+                    translationX = tx; translationY = ty
                     scaleX = s; scaleY = s
-                    shape = RoundedCornerShape(trad / s); clip = true
+                    shape = if (sw == 0f) RoundedCornerShape(trad / s) else androidx.compose.foundation.shape.GenericShape { sz, _ ->
+                        val round = androidx.compose.ui.graphics.Path().apply { addRoundRect(androidx.compose.ui.geometry.RoundRect(Rect(0f, 0f, sz.width, sz.height), trad / s, trad / s)) }
+                        val inPill = androidx.compose.ui.graphics.Path().apply { addRoundRect(pillAt(tx, ty, s)) }
+                        op(round, inPill, androidx.compose.ui.graphics.PathOperation.Intersect)
+                    }
+                    clip = true
                 }
-                val swipeA = (1f - kotlin.math.abs(swipe.value) / (swipeMini * 2.2f)).coerceIn(0f, 1f)
-                if (shared * swipeA > 0.01f) title.placeWithLayer(titleX.roundToInt(), titleY.roundToInt()) {
-                    alpha = shared * swipeA
+                if (shared > 0.01f) title.placeWithLayer(titleX.roundToInt(), titleY.roundToInt()) {
+                    alpha = shared
                     transformOrigin = TransformOrigin(0f, 0f); scaleX = outer; scaleY = outer
-                    clip = swipe.value != 0f // a skip slides the lines inside the title's own box, never over the cover
+                    // a skip slides the lines inside the title's box (MorphTitle's shift), clipped to the pill
+                    if (sw != 0f) { shape = pillShape(titleX.roundToInt().toFloat(), titleY.roundToInt().toFloat()); clip = true } else clip = false
                 }
-                if (shared > 0.01f) play.placeWithLayer((pcx - pw / 2f).roundToInt(), (pcy - ph / 2f).roundToInt()) { alpha = shared }
+                // a control deck has its own play: this one only shows toward the mini player, after the deck's has
+                // faded, so two never show at once
+                val playA = if (deck) span(k, 0.3f, 0.6f) else 1f
+                if (shared * playA > 0.01f) play.placeWithLayer((pcx - pw / 2f).roundToInt(), (pcy - ph / 2f).roundToInt()) {
+                    alpha = shared * playA
+                    translationX = sw
+                    if (sw != 0f) { shape = pillShape((pcx - pw / 2f).roundToInt() + sw, (pcy - ph / 2f).roundToInt().toFloat()); clip = true } else clip = false
+                }
+                if (sw != 0f) listOf(prevN to -1f, nextN to 1f).forEach { (n, side) ->
+                    val nx = slot.left + side * slot.width + sw
+                    n.placeWithLayer(nx.roundToInt(), slot.top.roundToInt()) { shape = pillShape(nx.roundToInt().toFloat(), slot.top.roundToInt().toFloat()); clip = true }
+                }
                 val chevA = span(k, 0.6f, 1f)
                 if (chevA > 0.01f) chevron.placeWithLayer(slot.right.roundToInt() - 8.dp.roundToPx() - chevron.width, (miniCy - chevron.height / 2f).roundToInt()) { alpha = chevA }
             }
@@ -1002,20 +1102,32 @@ private fun ImmersiveBar(t: Track, capsule: Boolean, lines: Int, versions: List<
 @Composable
 private fun MorphTitle(
     t: Track, from: com.wetune.ui.WeColors, to: com.wetune.ui.WeColors, mix: () -> Float, small: () -> Float,
-    onOpenH: (Int) -> Unit, shift: () -> Float, onArtist: (() -> Unit)?, modifier: Modifier = Modifier,
+    onOpenH: (Int) -> Unit, shift: () -> Float, onArtist: (() -> Unit)?, modifier: Modifier = Modifier, byline: String = t.artist,
+    center: () -> Float = { 0f }, glow: () -> Float = { 0f },
 ) {
     // a firm title over a slightly smaller artist line, so the two read as heading and byline
-    val ts = pt(Type.title.copy(fontWeight = androidx.compose.ui.text.font.FontWeight(750)), 24, 700)
-    val ars = pt(Type.body.copy(fontSize = 14.sp), 14, 400)
+    val ts = Type.title.copy(fontWeight = androidx.compose.ui.text.font.FontWeight(600))
+    val ars = Type.body.copy(fontSize = 14.sp)
     val tk = Type.row.fontSize.value / ts.fontSize.value
     val ak = Type.sub.fontSize.value / ars.fontSize.value
+    // open, the title wears the sung line's cover colour (Title and sung line; none when White), drawn over the plain
+    // title with the open progress as its alpha, as the lyrics' sung line fades in: the mini player's stays plain
+    val brush = sungBrush()
+    var titleLayout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
     Layout(
         modifier = modifier,
         content = {
-            androidx.compose.foundation.text.BasicText(t.title, style = ts, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, maxLines = 1, softWrap = false,
+            androidx.compose.foundation.text.BasicText(t.title,
+                Modifier.drawWithContent {
+                    drawContent()
+                    val k = glow().coerceIn(0f, 1f)
+                    val l = titleLayout
+                    if (brush != null && l != null && k > 0.01f) drawText(l, brush, alpha = k, shadow = androidx.compose.ui.graphics.Shadow.None)
+                },
+                style = ts, onTextLayout = { titleLayout = it }, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, maxLines = 1, softWrap = false,
                 color = { androidx.compose.ui.graphics.lerp(from.on, to.on, mix()) })
             androidx.compose.foundation.text.BasicText(
-                t.artist, if (onArtist != null) Modifier.press("Go to ${t.artist}", scale = 0.98f, onClick = onArtist) else Modifier,
+                byline, if (onArtist != null) Modifier.press("Go to ${t.artist}", onClick = onArtist) else Modifier,
                 style = ars, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, maxLines = 1, softWrap = false,
                 color = { androidx.compose.ui.graphics.lerp(from.onSecondary, to.onSecondary, mix()) },
             )
@@ -1029,8 +1141,10 @@ private fun MorphTitle(
         onOpenH(a.height + b.height)
         val ah = (a.height * st).roundToInt()
         layout(w, ah + (b.height * sa).roundToInt()) {
-            a.placeWithLayer(0, 0) { transformOrigin = TransformOrigin(0f, 0f); scaleX = st; scaleY = st; translationX = shift() }
-            b.placeWithLayer(0, ah) { transformOrigin = TransformOrigin(0f, 0f); scaleX = sa; scaleY = sa; translationX = shift() }
+            // [center] (0 start … 1 centred) slides each line across its box: one node, never a second copy
+            val c = center()
+            a.placeWithLayer(((w - a.width * st) * c / 2f).roundToInt(), 0) { transformOrigin = TransformOrigin(0f, 0f); scaleX = st; scaleY = st; translationX = shift() }
+            b.placeWithLayer(((w - b.width * sa) * c / 2f).roundToInt(), ah) { transformOrigin = TransformOrigin(0f, 0f); scaleX = sa; scaleY = sa; translationX = shift() }
         }
     }
 }
@@ -1206,3 +1320,33 @@ private fun CoverVideoSwitch(hasVideo: Boolean) {
     }
 }
 
+
+/**
+ * The mini player's look for a queue neighbour [t] (round 40dp cover 10dp in, title from 66dp), the size of the pill:
+ * the carousel slides it in from just off the edge. Nothing when there's no song that way.
+ */
+@Composable
+private fun MiniNeighbour(t: Track?, colors: com.wetune.ui.WeColors) {
+    if (t == null) Box(Modifier) else Row(Modifier.fillMaxSize().padding(start = 10.dp, end = 62.dp), verticalAlignment = Alignment.CenterVertically) {
+        AsyncImage(t.art, null, Modifier.size(40.dp).clip(CircleShape).background(colors.surface), contentScale = ContentScale.Crop)
+        Spacer(Modifier.width(16.dp))
+        Column {
+            Txt(t.title, Type.row.copy(fontWeight = androidx.compose.ui.text.font.FontWeight(600)), color = colors.on)
+            Txt(t.artist, Type.sub, color = colors.onSecondary)
+        }
+    }
+}
+
+/**
+ * The header's shade for a cover sampled as [cs]: a deep tone in the hue of its top (the brighter top corner), and how
+ * much of it the white "Playing from" needs to read at 4.5:1 there (0: none, the usual case; at most 0.6). None until
+ * the cover's colours are known.
+ */
+fun headerShade(cs: List<Color>?): Pair<Color, Float> {
+    val top = cs?.take(2)?.maxByOrNull { it.luminance() } ?: return Color.Black to 0f
+    val deep = com.wetune.ui.reshade(top, { it }, { 0.12f })
+    if (com.wetune.ui.contrast(Color.White, top) >= 4.5f) return deep to 0f
+    var lo = 0f; var hi = 1f
+    repeat(12) { val m = (lo + hi) / 2f; if (com.wetune.ui.contrast(Color.White, androidx.compose.ui.graphics.lerp(top, deep, m)) >= 4.5f) hi = m else lo = m }
+    return deep to hi.coerceAtMost(0.6f)
+}

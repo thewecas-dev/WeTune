@@ -64,8 +64,9 @@ object Settings {
     var coverCornerTR by IntPref("np2_cover_corner_tr", 10)
     var coverCornerBR by IntPref("np2_cover_corner_br", 10)
     var coverCornerBL by IntPref("np2_cover_corner_bl", 10)
-    var coverShadow by Bool("np2_cover_shadow", false)
-    var coverShadowStrength by IntPref("np2_cover_shadow_strength", 50) // 0..100
+    var coverShadowStrength by IntPref("np2_cover_shadow_strength", 0) // Plain cover's shadow, 0 (off)..100 (np2_cover_shadow folded in, see migrate)
+    var coverSmooth by Bool("np2_cover_smooth", false) // Plain cover with continuous (squircle) corners
+    var recordVariant by Str("np2_record_variant", "centre") // the Record cover: centre (disc) | edge (off the left edge) | sleeve
     // where the cover sits between the screen's edges, 0..100: 0 = its top on the screen's top edge, 100 = its bottom on the
     // bottom edge. COVER_AUTO = halfway between the top of the screen and the controls card. (np2_cover_pos was dp from
     // the centre, left behind.)
@@ -75,23 +76,25 @@ object Settings {
     var edgeSize by IntPref("np2_edge_size", 100)
     var edgePlace by IntPref("np2_edge_place", COVER_AUTO)
     var coverAspect by Str("np2_cover_aspect", "9:16") // 1:1 | 4:5 | 3:4 | 9:16 | 16:9 | device (the phone screen's shape) | original (the artwork's own shape, uncropped)
-    var coverStyle by Str("np2_cover_style", "edge") // plain | squircle | glow | tilt | polaroid | stack | disc | record | cue | edge (see CoverStyles)
+    var coverStyle by Str("np2_cover_style", "edge") // plain | glow | tilt | polaroid | stack | record | cue | edge | reflect (see CoverStyles, coverStyleMigration)
     var sheetRadius by IntPref("np2_sheet_radius", -1) // controls sheet corners in dp, 0..48; -1 = match the screen's own corners
-    var npCard by Bool("np2_card", true) // a frosted card behind the Now Playing controls
     var npCardInset by IntPref("np2_card_inset", 15) // dp from the screen edges, 0..24
-    var npCardTint by Str("np2_card_tint", "black") // auto (frosted, as the navbar) | black | white | accent | dominant | neutral (cover tones)
+    var npCardTint by Str("np2_card_tint", "black") // none (no card) | auto (frosted, as the navbar) | black | white | accent | dominant | neutral (cover tones)
     var npCardStrength by IntPref("np2_card_strength", 10) // tint strength for the non-frosted tints, 0..100 %
     var npCardBlur by IntPref("np2_card_blur", 25) // dp, 0 (no blur)..80
-    var npCardShadow by Bool("np2_card_shadow", true) // the logo's depth under the one Now Playing surface (mini player, card, capsule)
-    var npCardShadowStrength by IntPref("np2_card_shadow_strength", 50) // 10..100
+    var npCardShadowStrength by IntPref("np2_card_shadow_strength", 50) // Appearance › Depth: the logo's depth under the Now Playing surface, 0 (off)..100
     var inlineLyrics by IntPref("np2_inline_lyrics", 1) // lines of lyrics in the normal sheet: 0 (off) | 1 | 3
-    var seekStyle by Str("np2_seek", "auto") // auto (follows the player style) | thin | thick | squiggly | wavy | waves
+    var seekStyle by Str("np2_seek", "auto") // auto (Thick) | thin (Line) | thick | wave | waves | capsule (time inside) | bars (waveform)
+    var npControls by Str("np2_controls", "default") // Now Playing control layout: default | tiles | capsule | card | pale (see ControlLayouts)
     var seekColor by Str("np2_seek_color", "theme") // theme (white / black) | cover (the cover's accent tone)
-    // the full lyrics panel
-    var lyricsMotion by Str("lyrics_motion", "glide") // how it moves between lines: glide | fade | instant
+    // the lyrics' look (full lyrics and the lines under the title)
     var lyricsAlign by Str("lyrics_align", "start") // start | center | end
-    var lyricsSize by IntPref("lyrics_size", 30) // sp
-    var lyricsLeading by IntPref("lyrics_leading", 120) // line height, % of the font size
+    var lyricsSize by IntPref("lyrics_size", 30) // full lyrics, sp: 24 | 30 | 36
+    // the Now Playing title and the sung lyric line: cover (the cover's gradient) | accent | dominant | vibrant | muted | white
+    // (the old Sung line's "cover" and "white" kept their keys: nothing to migrate; see SungColors)
+    var lyricsSung by Str("lyrics_sung", "cover")
+    var lyricsAnim by Str("lyrics_anim", "focus") // the sung line's animation: focus | bloom | wipe | breath | classic (see LyricAnims)
+    var npCardMaterial by Str("np2_card_material", "frost") // the controls card: frost (Vibrant frost) | pigment | seamless | classic (the tint settings below)
     // the best quality to reach per network: data (≈70 kbps) | high (best YouTube, ≈160 kbps) | max (JioSaavn 320 kbps when found)
     // | lossless (FLAC from the user's add-ons when found).
     // Defaults carry over the older "Play songs from" (play_from) + high-quality switches (wifi_high, mobile_high).

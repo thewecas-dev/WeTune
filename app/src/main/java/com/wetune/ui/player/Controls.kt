@@ -179,78 +179,187 @@ internal fun rememberSeek(previewFrac: Float? = null, map: (x: Float, w: Int) ->
         value = if (t?.source != "yt") null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { com.wetune.youtube.BestPart.of(t.ref) }.getOrNull() }
     }
     // the position moves every frame: only the draw phase reads fracState; composition reads whole seconds
-    val fracState = remember(previewFrac) { derivedStateOf { previewFrac ?: scrub ?: Playback.knownDuration.let { d -> if (d > 0) (pos.value.toFloat() / d).coerceIn(0f, 1f) else 0f } } }
+    val fracState = remember(previewFrac) { derivedStateOf { previewFrac ?: if (holding) fill.value else playhead() } }
     val shownMs by remember(fracState) { derivedStateOf { (fracState.value * Playback.knownDuration).toLong() / 1000 * 1000 } } // recompose once a second
     val d = Playback.knownDuration
-    val mat = material
-    Column(modifier) {
-        BoxWithConstraints(
-            Modifier.fillMaxWidth().height(24.dp)
-                .semantics {
-                    contentDescription = "Song position"
-                    progressBarRangeInfo = ProgressBarRangeInfo(if (d > 0) (shownMs.toFloat() / d).coerceIn(0f, 1f) else 0f, 0f..1f)
-                    setProgress { v -> Playback.seek((v * Playback.duration()).toLong()); true }
-                }
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        // double tap anywhere on the bar: the best part (when the song has one)
-                        onDoubleTap = { bestAt.value?.let { b -> if (Playback.duration() > 0) seekTo(b.jump.toFloat() / Playback.duration()) } },
-                    ) { o -> seekTo((o.x / size.width).coerceIn(0f, 1f)) }
-                }
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures(
-                        onDragStart = { o -> target = null; scrub = (o.x / size.width).coerceIn(0f, 1f) },
-                        onDragEnd = { scrub?.let { seekTo(it) } ?: run { scrub = null } },
-                        onDragCancel = { scrub = null },
-                        onHorizontalDrag = { ch, _ -> ch.consume(); scrub = (ch.position.x / size.width).coerceIn(0f, 1f) },
-                    )
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            val dragging = scrub != null
-            // Best Part: the replayed stretch a little brighter, behind the bar (it shows ahead of the playhead; the
-            // played fill covers it). Settings › Now Playing › Best part on the seek bar
-            val best = bestAt.value
-            if (best != null && d > 0 && Settings.bestPartMarker) {
-                val c = seekColors(c)
-                Box(Modifier.fillMaxWidth().height(if (dragging) 11.dp else 7.dp).drawBehind {
-                    val x0 = size.width * (best.from.toFloat() / d).coerceIn(0f, 1f); val x1 = size.width * (best.to.toFloat() / d).coerceIn(0f, 1f)
-                    drawRoundRect(c.on.copy(alpha = 0.32f), Offset(x0, 0f), Size(x1 - x0, size.height), CornerRadius(size.height / 2))
-                })
-            }
-            // the bar in the cover's colour when chosen (Settings › Now Playing › Seek bar colour); its times stay neutral
-            CompositionLocalProvider(com.wetune.ui.LocalColors provides seekColors(c)) {
-                val c = WT.c
-                when (seekStyle()) {
-                    "thin" -> ThinSeek(fracState, dragging)
-                    "squiggly" -> WavySeek(fracState, dragging, wavelength = 20.dp, amplitude = 2.6.dp)
-                    "wavy" -> WavySeek(fracState, dragging, wavelength = 56.dp, amplitude = 4.dp)
-                    "waves" -> WavesSeek(fracState, dragging)
-                    else -> Box(
-                        Modifier.fillMaxWidth().height(if (dragging) 11.dp else 7.dp).drawBehind {
-                            val r = CornerRadius(size.height / 2)
-                            drawRoundRect(c.on.copy(alpha = 0.18f), cornerRadius = r)
-                            drawRoundRect(c.on.copy(alpha = 0.88f), size = Size(size.width * fracState.value, size.height), cornerRadius = r)
-                        },
-                    )
-                }
-            }
+    val input = Modifier
+        .semantics {
+            contentDescription = "Song position"
+            progressBarRangeInfo = ProgressBarRangeInfo(if (d > 0) (shownMs.toFloat() / d).coerceIn(0f, 1f) else 0f, 0f..1f)
+            setProgress { v -> Playback.seek((v * Playback.duration()).toLong()); true }
         }
-        Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            val cap = pt(Type.caption, 12, 500).copy(fontFeatureSettings = "tnum")
-            Txt(fmt(shownMs), cap, color = c.onSecondary)
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
-                val label = AudioInfo.label
-                if (badge && label != null) Txt(
-                    qualityBadge(label), cap.copy(fontSize = 10.sp),
-                    Modifier.clip(RoundedCornerShape(4.dp)).background(c.chip).padding(horizontal = 6.dp, vertical = 1.dp),
-                    color = c.onSecondary,
-                )
-            }
-            Txt("−" + fmt((d - shownMs).coerceAtLeast(0)), cap.copy(textAlign = TextAlign.End), color = c.onSecondary)
+        .barGesture(
+            // double tap anywhere on the bar: the best part (when the song has one)
+            onDoubleTap = bestAt.value?.let { b -> { if (Playback.duration() > 0) seekTo(b.jump.toFloat() / Playback.duration()) } },
+            onDown = { x, w ->
+                target = null
+                finger[0] = map(x, w).coerceIn(0f, 1f); glideTo(finger[0], Motion.glide)
+                scope.launch { grow.animateTo(1f, Motion.seekGrow) }
+                scope.launch { bubble.animateTo(1f, Motion.bubbleIn) }
+            },
+            onMove = { x, w -> finger[0] = map(x, w).coerceIn(0f, 1f); glideTo(finger[0], Motion.follow) },
+            onUp = { cancelled ->
+                if (cancelled) holding = false else seekTo(finger[0])
+                scope.launch { grow.animateTo(0f, Motion.seekShrink) }
+                scope.launch { bubble.animateTo(0f, Motion.bubbleOut) }
+            },
+        )
+    return Seek(fracState, shownMs, holding, grow, bubble, bestAt.value, input)
+}
+
+/**
+ * Seek bar + elapsed / −remaining (+ quality badge). Owns the position polling so only this leaf redraws 4×/s; the
+ * fill is drawn in the draw phase. Drag scrubs locally and seeks on release.
+ */
+@Composable
+fun SeekBar(badge: Boolean, modifier: Modifier = Modifier, previewFrac: Float? = null, style: String = seekStyle()) {
+    // Capsule: the time lives inside the bar, so it takes the bar + times' room (46 dp) on its own
+    if (style == "capsule") { CapsuleSeekBar(badge, modifier, previewFrac); return }
+    val c = WT.c
+    val s = rememberSeek(previewFrac)
+    Column(modifier) {
+        Box(Modifier.fillMaxWidth().height(24.dp).then(s.input), contentAlignment = Alignment.Center) {
+            BestMark(s)
+            // the bar in the cover's colour when chosen (Settings › Now Playing › Seek bar colour); its times stay neutral
+            CompositionLocalProvider(com.wetune.ui.LocalColors provides seekColors(c)) { SeekLine(style, s) }
+            if (previewFrac == null) SeekBubble(s)
+        }
+        SeekTimes(s, badge, Modifier.padding(top = 8.dp))
+    }
+}
+
+/**
+ * Best Part: the replayed stretch a little brighter, behind a seek line (it shows ahead of the playhead; the played fill
+ * covers it). Settings › Now Playing › Seek bar › Mark the best part.
+ */
+@Composable
+internal fun BestMark(s: Seek) {
+    val best = s.best
+    val d = Playback.knownDuration
+    if (best == null || d <= 0 || !Settings.bestPartMarker) return
+    val c = seekColors(WT.c)
+    Box(Modifier.fillMaxWidth().height(12.dp).drawBehind {
+        val h = barHeight(s.grow.value); val top = (size.height - h) / 2
+        val x0 = size.width * (best.from.toFloat() / d).coerceIn(0f, 1f); val x1 = size.width * (best.to.toFloat() / d).coerceIn(0f, 1f)
+        drawRoundRect(c.on.copy(alpha = 0.32f), Offset(x0, top), Size(x1 - x0, h), CornerRadius(h / 2))
+    })
+}
+
+/** Capsule seek in a bar's place: the capsule is the bar (the whole of it takes the drag), the times inside it. */
+@Composable
+private fun CapsuleSeekBar(badge: Boolean, modifier: Modifier, previewFrac: Float?) {
+    val s = rememberSeek(previewFrac)
+    Box(modifier.fillMaxWidth().height(46.dp).then(s.input)) {
+        TimeCapsule(s, badge, Modifier.fillMaxSize())
+        if (previewFrac == null) SeekBubble(s)
+    }
+}
+
+/** The Capsule seek look: a capsule in the cover's tone that fills with the song, elapsed · quality · −remaining inside. */
+@Composable
+internal fun TimeCapsule(s: Seek, badge: Boolean, modifier: Modifier) {
+    val c = WT.c
+    ProgressCapsule(s, c.on.copy(alpha = 0.075f), coverFill(), modifier) {
+        Row(Modifier.fillMaxSize().padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically) {
+            Txt(fmt(s.shownMs), type(15.sp, 600).copy(fontFeatureSettings = "tnum"))
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { if (badge) AudioInfo.label?.let { Txt(qualityBadge(it), type(13.sp, 500), color = c.onSecondary) } }
+            Txt("−" + fmt((Playback.knownDuration - s.shownMs).coerceAtLeast(0)), type(15.sp, 600).copy(fontFeatureSettings = "tnum"), color = c.onSecondary)
         }
     }
 }
+
+/** The seek look [style] as a line (Capsule is no line: [SeekBar] and the tile deck draw [TimeCapsule] for it instead). */
+@Composable
+internal fun SeekLine(style: String, s: Seek) {
+    val c = WT.c
+    when (style) {
+        "thin" -> ThinSeek(s.frac, s.dragging)
+        "wave" ->WavySeek(s.frac, s.dragging, wavelength = 56.dp, amplitude = 4.dp)
+        "waves" -> WavesSeek(s.frac, s.dragging)
+        "bars" -> BarsSeek(s.frac)
+        else -> Box(
+            Modifier.fillMaxWidth().height(12.dp).drawBehind {
+                val h = barHeight(s.grow.value); val top = (size.height - h) / 2
+                val r = CornerRadius(h / 2)
+                drawRoundRect(c.on.copy(alpha = 0.18f), Offset(0f, top), Size(size.width, h), r)
+                drawRoundRect(c.on.copy(alpha = 0.88f), Offset(0f, top), Size(size.width * s.frac.value, h), r)
+            },
+        )
+    }
+}
+
+/** The frosted time bubble above the finger, in a box as wide as the bar; composed only while it shows, moved in placement only. */
+@Composable
+internal fun SeekBubble(s: Seek, light: Boolean = false) {
+    val showBubble by remember(s.bubble) { derivedStateOf { s.bubble.value > 0.01f } }
+    if (showBubble) Box(
+        Modifier
+            .layout { m, cs ->
+                val p = m.measure(cs.copy(minWidth = 0, minHeight = 0))
+                layout(cs.maxWidth, cs.maxHeight) {
+                    val cx = cs.maxWidth * s.frac.value.coerceIn(0.1f, 0.9f)
+                    p.place((cx - p.width / 2f).roundToInt(), -p.height - 6.dp.roundToPx())
+                }
+            }
+            .graphicsLayer {
+                val b = s.bubble.value
+                alpha = b.coerceIn(0f, 1f); scaleX = 0.85f + 0.15f * b; scaleY = scaleX
+                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
+            }
+            // [light]: the Progress capsule board's solid white bubble with dark text
+            .then(if (light) Modifier.background(Color.White, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 5.dp) else Modifier.frost(RoundedCornerShape(14.dp), overPlayer = true).padding(horizontal = 10.dp, vertical = 6.dp)),
+    ) { Txt(fmt(s.shownMs), Type.sub.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"), color = if (light) Color(0xFF0B1520) else WT.c.on) }
+}
+
+/** Elapsed · quality badge · −remaining, under a seek line. */
+@Composable
+internal fun SeekTimes(s: Seek, badge: Boolean, modifier: Modifier = Modifier) {
+    val c = WT.c
+    val d = Playback.knownDuration
+    Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        val cap = Type.caption.copy(fontFeatureSettings = "tnum")
+        Txt(fmt(s.shownMs), cap, color = c.onSecondary)
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+            val label = AudioInfo.label
+            if (badge && label != null) Txt(
+                qualityBadge(label), cap.copy(fontSize = 10.sp),
+                Modifier.clip(RoundedCornerShape(4.dp)).background(c.chip).padding(horizontal = 6.dp, vertical = 1.dp),
+                color = c.onSecondary,
+            )
+        }
+        Txt("−" + fmt((d - s.shownMs).coerceAtLeast(0)), cap.copy(textAlign = TextAlign.End), color = c.onSecondary)
+    }
+}
+
+/** Bars: a still waveform of 48 bars, the played ones solid. */
+@Composable
+internal fun BarsSeek(frac: androidx.compose.runtime.State<Float>, height: Dp = 24.dp) {
+    val c = WT.c
+    Box(Modifier.fillMaxWidth().height(height).drawBehind {
+        val n = 48; val bw = 4.dp.toPx(); val step = (size.width - bw) / (n - 1)
+        for (i in 0 until n) {
+            // the canvas's pseudo-waveform: 6..28 of 30
+            val h = size.height * (6f + 22f * kotlin.math.abs(sin(i * 1.7) * kotlin.math.cos(i * 0.43)).toFloat()) / 30f
+            val played = (i + 0.5f) / n <= frac.value
+            drawRoundRect(if (played) c.on else c.on.copy(alpha = 0.2f), Offset(i * step, (size.height - h) / 2), Size(bw, h), CornerRadius(bw / 2))
+        }
+    })
+}
+
+/**
+ * A capsule that is the seek bar: [track] under a [fill] that grows with the song from [lead] (the part a button
+ * covers), [content] (the times) inside. Swells a little while touched. Put [Seek.input] on it or around it.
+ */
+@Composable
+internal fun ProgressCapsule(s: Seek, track: Color, fill: Color, modifier: Modifier = Modifier, lead: Dp = 0.dp, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) =
+    Box(
+        modifier.graphicsLayer { scaleY = 1f + 0.06f * s.grow.value.coerceIn(0f, 1.2f) }.clip(CircleShape).drawBehind {
+            drawRect(track)
+            val l = lead.toPx()
+            drawRect(fill, size = Size(l + (size.width - l) * s.frac.value, size.height))
+        },
+        contentAlignment = Alignment.Center, content = content,
+    )
 
 /** HI-RES / LOSSLESS / HQ (256 kbps and up) / SQ from the playing stream's label. */
 fun qualityBadge(label: String): String {
@@ -261,8 +370,8 @@ fun qualityBadge(label: String): String {
     return if (kbps >= 256) "HQ" else "SQ"
 }
 
-/** The seek bar look: the user's choice, or the player style's own (capsule for Apple-like, squiggle for Material). */
-fun seekStyle(): String = Settings.seekStyle.takeIf { it != "auto" } ?: if (material) "squiggly" else "thick"
+/** The seek bar look: the user's choice, or Thick for Automatic. */
+fun seekStyle(): String = Settings.seekStyle.takeIf { it != "auto" } ?: "thick"
 
 /** 0→1 repeating while [running]; a still 0 otherwise, so nothing ticks while paused. */
 @Composable
@@ -347,11 +456,10 @@ private fun WavySeek(frac: androidx.compose.runtime.State<Float>, dragging: Bool
 @Composable
 fun Transport(modifier: Modifier = Modifier, sides: () -> Float = { 0f }, play: Boolean = true) {
     val c = WT.c
-    val mat = material
     val playing = Playback.playing
-    val fadeSides = Modifier.graphicsLayer { alpha = 1f - sides() }
-    // one fixed height in both styles (Expressive's 66dp pill; Clean's 64dp glyph centres in it), so switching style
-    // never moves the controls, the seek bar above or the row below
+    // gone in the first 40 %, before the Lyrics / Queue buttons fly into their spots (no two buttons at once)
+    val fadeSides = Modifier.graphicsLayer { alpha = (1f - sides() * 2.5f).coerceIn(0f, 1f) }
+    // one fixed 66dp height (the 64dp glyph centres in it), so the seek bar above and the row below never move
     Row(
         modifier.fillMaxWidth().height(66.dp),
         verticalAlignment = Alignment.CenterVertically,
