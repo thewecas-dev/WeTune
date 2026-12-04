@@ -371,7 +371,7 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
     if (videoKnown) hadVideo[0] = NowPlaying.videoFor == t.id
     val hasVideo = Settings.npVideoCover && hadVideo[0]
     val canImmersive = hasVideo && NowPlaying.videoOn
-    // Cover / Standby (/ Canvas when the song has one) is always there now: Standby works for every song
+    // Standby / Cover (/ Canvas when the song has one) is always there now: Standby works for every song
     val switchShow = animateFloatAsState(
         1f,
         if (hasVideo) androidx.compose.animation.core.spring(dampingRatio = 0.85f, stiffness = 320f) else tween(180, easing = Motion.Standard),
@@ -1257,47 +1257,69 @@ data class Corners(val tl: Float, val tr: Float, val br: Float, val bl: Float) {
 
 
 /**
- * Cover / Standby / Canvas, inside the cover's bottom edge: the app's pill language made compact and frosted over the
- * art. A frosted track (blur + a little dark tint, no rim) holds 30dp icon segments: still picture, Standby (the moon:
- * the still low-power screen), and Canvas when the song has one. The chosen look (Cover or Canvas) sits under a solid
- * white 28×24dp pill that springs between them, and the icons turn black exactly where that pill covers them (a clipped
- * black copy, so the colour change follows the pill instead of snapping). Standby is an action, so the pill never
- * rests on it. Touch reaches past the drawn track: 44dp tall, the hit boxes split evenly.
- * Screen readers get "Cover" / "Standby" / "Canvas" tabs with their selected state.
+ * Standby / Cover / Canvas, inside the cover's bottom edge: the app's pill language made compact and frosted over the
+ * art. Standby (the still low-power screen), still picture, and Canvas when the song has one ([FrostSegments]).
+ * Standby is an action, so the pill never rests on it. Each Canvas the song has is its own segment, the frame with the
+ * service's mark (Apple Music, Spotify); picking one plays it and keeps that service for every song (canvas_source).
+ * [kinds]: (Spotify, Apple) found, null until looked up.
  */
 @Composable
-private fun CoverVideoSwitch(hasVideo: Boolean) {
+private fun CoverVideoSwitch(hasVideo: Boolean, kinds: Pair<Boolean, Boolean>?) {
     val on = NowPlaying.videoOn && hasVideo
-    data class Seg(val label: String, val ic: com.wetune.ui.Ic, val selected: Boolean, val pick: () -> Unit)
+    fun ic(i: com.wetune.ui.Ic): @Composable (Color) -> Unit = { ink -> com.wetune.ui.Icon(i, ink, 16.dp) }
+    val (spotify, apple) = kinds ?: (false to false)
+    // the Canvas playing: the chosen service when the song has both, else whichever it has (as Backdrop picks it)
+    val playingApple = canvasPick(Settings.canvasSource, spotify, apple) == "apple"
     val segs = buildList {
-        add(Seg("Cover", com.wetune.ui.Icons.Picture, !on) { NowPlaying.videoOn = false })
-        add(Seg("Standby", com.wetune.ui.Icons.Standby, false) { AlwaysOn.enter() })
-        if (hasVideo) add(Seg("Canvas", com.wetune.ui.Icons.Video, on) { NowPlaying.videoOn = true })
+        add(Seg("Standby", false, { AlwaysOn.enter() }, ic(com.wetune.ui.Icons.Standby)))
+        add(Seg("Cover", !on, { NowPlaying.videoOn = false }, ic(com.wetune.ui.Icons.Picture)))
+        if (hasVideo && apple) add(Seg("Apple Music Canvas", on && playingApple, { Settings.canvasSource = "apple"; NowPlaying.videoOn = true }, ic(com.wetune.ui.Icons.CanvasApple)))
+        if (hasVideo && spotify) add(Seg("Spotify Canvas", on && !playingApple, { Settings.canvasSource = "spotify"; NowPlaying.videoOn = true }, ic(com.wetune.ui.Icons.CanvasSpotify)))
+        // found but not yet told which: the plain Canvas frame
+        if (hasVideo && !apple && !spotify) add(Seg("Canvas", on, { NowPlaying.videoOn = true }, ic(com.wetune.ui.Icons.Video)))
     }
+    FrostSegments(segs, 30.dp)
+}
+
+private class Seg(val label: String, val selected: Boolean, val pick: () -> Unit, val draw: @Composable (Color) -> Unit)
+
+/**
+ * A frosted track (blur + a little dark tint, no rim) of [segW]-wide segments. The selected one sits under a solid white
+ * pill that springs between them, and the content turns black exactly where that pill covers it (a clipped black copy,
+ * so the colour change follows the pill instead of snapping). Touch reaches past the drawn track: 44dp tall, the hit
+ * boxes split evenly. Screen readers get tabs with their selected state.
+ */
+@Composable
+private fun FrostSegments(segs: List<Seg>, segW: androidx.compose.ui.unit.Dp) {
     val n = segs.size
-    val x = animateFloatAsState(if (on) (n - 1).toFloat() else 0f, androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = 500f), label = "switch")
+    val at = segs.indexOfFirst { it.selected }.coerceAtLeast(0)
+    val x = animateFloatAsState(at.toFloat(), androidx.compose.animation.core.spring(dampingRatio = 0.78f, stiffness = 500f), label = "switch")
+    // the track grows or shrinks smoothly when a segment comes or goes (a song with or without a Canvas)
+    val grow = animateFloatAsState(n.toFloat(), tween(Motion.FOLD), label = "segments")
     val haze = LocalHaze.current
     val frost = remember {
         HazeStyle(backgroundColor = Color.Black, tint = HazeTint(Color.Black.copy(alpha = 0.32f)), blurRadius = 18.dp, noiseFactor = 0.06f, fallbackTint = HazeTint(Color.Black.copy(alpha = 0.55f)))
     }
     val track = RoundedCornerShape(10.dp); val pill = RoundedCornerShape(8.dp)
-    @Composable fun icon(ic: com.wetune.ui.Ic, ink: Color) =
-        Box(Modifier.clearAndSetSemantics {}, contentAlignment = Alignment.Center) { com.wetune.ui.Icon(ic, ink, 16.dp) }
+    @Composable fun icon(s: Seg, ink: Color) =
+        Box(Modifier.clearAndSetSemantics {}, contentAlignment = Alignment.Center) { s.draw(ink) }
     Layout(
         content = {
             // 0 track, 1 pill, then n hit boxes, n white icons, n black icons (shown only under the pill)
             Box(Modifier.clip(track).then(if (android.os.Build.VERSION.SDK_INT >= 31) Modifier.hazeEffect(haze, frost) { canDrawArea = { true } } else Modifier.background(Color.Black.copy(alpha = 0.55f))))
             Box(Modifier.background(Color.White, pill))
             segs.forEach { s -> Box(Modifier.selectable(s.selected, interactionSource = null, indication = null, role = androidx.compose.ui.semantics.Role.Tab, onClick = s.pick).semantics { contentDescription = s.label }) }
-            segs.forEach { icon(it.ic, Color.White.copy(alpha = 0.92f)) }
-            segs.forEach { icon(it.ic, Color.Black) }
+            segs.forEach { icon(it, Color.White.copy(alpha = 0.92f)) }
+            segs.forEach { icon(it, Color.Black) }
         },
         modifier = Modifier.selectableGroup(),
     ) { ms, _ ->
-        val hh = 44.dp.roundToPx(); val seg = 30.dp.roundToPx(); val pad = 2.dp.roundToPx()
-        val tw = seg * n + pad * 2; val th = 30.dp.roundToPx()
-        val pw = 28.dp.roundToPx(); val ph = 24.dp.roundToPx()
-        val w = seg * (n - 1) + 44.dp.roundToPx() // from 22dp left of the first icon's centre to 22dp right of the last's
+        val hh = 44.dp.roundToPx(); val seg = segW.roundToPx(); val pad = 2.dp.roundToPx()
+        val nf = grow.value
+        val tw = (seg * nf).roundToInt() + pad * 2; val th = 30.dp.roundToPx()
+        val pw = seg - 2.dp.roundToPx(); val ph = 24.dp.roundToPx()
+        // from 22dp left of the first segment's centre to 22dp right of the last's (at least the track)
+        val w = maxOf((seg * (nf - 1)).roundToInt() + 44.dp.roundToPx(), tw)
         val tx = (w - tw) / 2; val ty = (hh - th) / 2
         val sx = tx + pad // first segment's left edge
         val bg = ms[0].measure(Constraints.fixed(tw, th))
@@ -1309,7 +1331,7 @@ private fun CoverVideoSwitch(hasVideo: Boolean) {
         layout(w, hh) {
             bg.place(tx, ty)
             ind.placeWithLayer(sx + ix, ty + iy) { translationX = x.value * seg }
-            for (i in 0 until n) icons[i].place(sx + i * seg, ty)
+            for (i in 0 until n) icons[i].placeWithLayer(sx + i * seg, ty) { alpha = (grow.value - i).coerceIn(0f, 1f) } // a new segment fades in as the track reaches it
             for (i in 0 until n) icons[n + i].placeWithLayer(sx + i * seg, ty) {
                 val l = ix + (x.value - i) * seg
                 clip = true

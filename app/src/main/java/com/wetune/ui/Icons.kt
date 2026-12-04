@@ -34,6 +34,8 @@ class Ic(vararg parts: Pair<String, Float>) {
 private fun fill(d: String) = d to 0f
 private fun line(d: String, w: Float = 2f) = d to w
 
+private const val CANVAS_FRAME = "M8.5 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"
+
 /** In-house SF-style set (spec §5): rounded, mostly filled; no SF Symbols assets. Used everywhere. */
 object Icons {
     private const val HEART = "M12 20.5s-7.6-4.6-9.4-9.2C1.3 7.9 3.4 4.5 7 4.5c2 0 3.6 1.1 5 2.8 1.4-1.7 3-2.8 5-2.8 3.6 0 5.7 3.4 4.4 6.8-1.8 4.6-9.4 9.2-9.4 9.2z"
@@ -77,7 +79,14 @@ object Icons {
         line("M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z", 2f),
         line("M4.5 17.5l4.5-4.5 4 4 2.5-2.5 4 4", 2f), fill("M15 7.4a1.6 1.6 0 1 1 0 3.2 1.6 1.6 0 0 1 0-3.2z"),
     )
-    val Video = Ic(line("M8.5 3h7a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z", 2f), fill("M10.5 9.4v5.2l4.2-2.6z"))
+    val Video = Ic(line(CANVAS_FRAME, 2f), fill("M10.5 9.4v5.2l4.2-2.6z"))
+    // the Canvas frame with the service's mark in place of the play glyph (Now Playing's cover switch)
+    val CanvasApple = Ic(
+        line(CANVAS_FRAME, 2f),
+        fill("M12 11.24c.42-.35.91-.49 1.33-.42.7.07 1.26.56 1.33 1.4.07.91-.28 1.89-.84 2.52-.35.35-.7.42-1.05.28-.49-.21-1.05-.21-1.54 0-.35.14-.7.07-1.05-.28-.56-.63-.91-1.61-.84-2.52.07-.84.63-1.33 1.33-1.4.42-.07.91.07 1.33.42z"),
+        fill("M12.14 10.61c-.07-.7.42-1.33 1.12-1.4.07.7-.42 1.33-1.12 1.4z"),
+    )
+    val CanvasSpotify = Ic(line(CANVAS_FRAME, 2f), line("M9.2 10.3c1.9-.7 3.8-.6 5.6.3M9.6 12.3c1.6-.5 3.2-.4 4.7.3M10 14.3c1.3-.4 2.6-.3 3.8.3", 1.4f))
     val Offline = Ic(line("M7 18.5h10a4.5 4.5 0 0 0 1.9-.42M20.9 14.6a4.5 4.5 0 0 0-3.3-5.06A6 6 0 0 0 9.4 5.2M6.6 8.2a6 6 0 0 0-.5 1.4A4.5 4.5 0 0 0 7 18.5M3 3l18 18", 2f))
     val Radio = Ic(line("M8.5 15.5a5 5 0 0 1 0-7M15.5 8.5a5 5 0 0 1 0 7M5.6 18.4a9 9 0 0 1 0-12.8M18.4 5.6a9 9 0 0 1 0 12.8", 2f), fill("M12 10a2 2 0 1 1 0 4 2 2 0 0 1 0-4z"))
     val PlayNext = Ic(line("M4 6h11M4 12h7M4 18h7", 2f), fill("M14 11.2v7.6a.8.8 0 0 0 1.2.7l6.3-3.8a.8.8 0 0 0 0-1.4l-6.3-3.8a.8.8 0 0 0-1.2.7z"))

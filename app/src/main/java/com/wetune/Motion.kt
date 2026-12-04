@@ -24,8 +24,8 @@ object Motion {
     /** Per song: the cover's video address, or "" when Apple has none for it. */
     private val found = ConcurrentHashMap<String, String>()
 
-    /** The moving cover for [t]: its Spotify Canvas when signed in to Spotify and it has one, else Apple Music's animated album cover. Blocking. */
-    fun coverFor(t: Track): String? = SpotifyCanvas.canvasFor(t) ?: appleFor(t)
+    /** Both moving covers for [t]: (its Spotify Canvas when signed in to Spotify, Apple Music's animated album cover), either null. Blocking. */
+    fun coversFor(t: Track): Pair<String?, String?> = SpotifyCanvas.canvasFor(t) to appleFor(t)
 
     /** Apple Music's animated album cover for [t] (an HLS stream address), or null when Apple has none or can't be reached. */
     private fun appleFor(t: Track): String? {

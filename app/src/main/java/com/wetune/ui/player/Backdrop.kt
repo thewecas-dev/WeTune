@@ -418,6 +418,7 @@ private fun Edge(art: String?) {
  */
 private object HeldVideo {
     var id: String? = null; private var url: String? = null
+    var covers: Pair<String?, String?>? = null // the held song's (Spotify, Apple) lookup, so reopening keeps the source option
     var player: androidx.media3.exoplayer.ExoPlayer? = null; private set
     var aspect by mutableFloatStateOf(0f) // width / height, once the video says
     var shown by androidx.compose.runtime.mutableStateOf(false) // its first frame has been drawn
@@ -441,10 +442,10 @@ private object HeldVideo {
         }
     }
 
-    /** The held video's address for song [id], when it's the one held. */
-    fun urlFor(id: String): String? = url.takeIf { this.id == id && player != null }
+    /** The held song's moving covers for song [id], when it's the one held. */
+    fun coversFor(id: String): Pair<String?, String?>? = covers.takeIf { this.id == id && player != null }
 
-    fun release() { player?.release(); player = null; id = null; url = null; aspect = 0f; shown = false }
+    fun release() { player?.release(); player = null; id = null; url = null; covers = null; aspect = 0f; shown = false }
 }
 
 /**
@@ -467,33 +468,52 @@ fun keepVideoCoverFor(id: String?) { if (HeldVideo.id != null && HeldVideo.id !=
 fun VideoCover(t: Track, modifier: Modifier = Modifier, active: Boolean = true) {
     val ctx = LocalContext.current
     val wifiOnly = Settings.npVideoWifiOnly
-    // per song: (song id, its video or null). Keyed by the id, so a song change never shows (or offers the switch for) the
-    // previous song's video while the new one is looked up: produceState keeps its last value across key changes.
-    // Starts from the held video when it's this song's (Now Playing reopened).
-    val found by produceState<Pair<String, String?>?>(HeldVideo.urlFor(t.id)?.let { t.id to it }, t.id, wifiOnly) {
-        if (value?.first == t.id && value?.second != null && (!wifiOnly || onWifi(ctx))) return@produceState
+    // per song: (song id, its (Spotify, Apple) videos). Keyed by the id, so a song change never shows (or offers the switch
+    // for) the previous song's video while the new one is looked up: produceState keeps its last value across key changes.
+    // Starts from the held videos when they're this song's (Now Playing reopened).
+    val found by produceState<Pair<String, Pair<String?, String?>>?>(HeldVideo.coversFor(t.id)?.let { t.id to it }, t.id, wifiOnly) {
+        if (value?.first == t.id && value?.second?.let { it.first ?: it.second } != null && (!wifiOnly || onWifi(ctx))) return@produceState
         value = null
         value = t.id to withContext(Dispatchers.IO) {
             runCatching {
                 if (wifiOnly && !onWifi(ctx)) null
-                else animatedCoverUrl(t)
-            }.getOrNull()
+                else animatedCoversFor(t)
+            }.getOrNull() ?: (null to null)
         }
     }
-    if (found?.first == t.id) androidx.compose.runtime.SideEffect { videoCheckedFor = t.id }
-    val u = found?.takeIf { it.first == t.id }?.second ?: return
+    val covers = found?.takeIf { it.first == t.id }?.second
+    val (spotify, apple) = covers ?: (null to null)
+    if (covers != null) androidx.compose.runtime.SideEffect {
+        videoCheckedFor = t.id
+        NowPlaying.videoKinds = t.id to ((spotify != null) to (apple != null))
+    }
+    // the user's source when the song has both, else whichever it has
+    val target = when (canvasPick(Settings.canvasSource, spotify != null, apple != null)) { "apple" -> apple; "spotify" -> spotify; else -> null } ?: return
     androidx.compose.runtime.SideEffect { NowPlaying.videoFor = t.id } // offers the Cover / Video switch for this song
     val on = NowPlaying.videoOn
+    // switching Apple ↔ Spotify on the same song: the showing video fades out to the artwork first, then the other one
+    // takes its place and fades in at its first frame (no black frame, no cut)
+    var u by remember(t.id) { androidx.compose.runtime.mutableStateOf(target) }
+    var swapping by remember(t.id) { androidx.compose.runtime.mutableStateOf(false) }
+    LaunchedEffect(target) {
+        if (target == u) return@LaunchedEffect
+        swapping = true
+        if (HeldVideo.shown && on) kotlinx.coroutines.delay(Motion.GLOW.toLong())
+        u = target; swapping = false
+    }
     val player = remember(t.id, u) { HeldVideo.take(ctx, t.id, u) }
+    androidx.compose.runtime.SideEffect { HeldVideo.covers = covers }
     val aspect = HeldVideo.aspect
     val shown = HeldVideo.shown
     // closing Now Playing pauses the held video; it's let go only when the song changes or is cleared
     DisposableEffect(player) { onDispose { player.playWhenReady = false } }
     // paused while the artwork shows, and while a panel covers it ([active])
     LaunchedEffect(player, Playback.playing, on, active) { player.playWhenReady = Playback.playing && on && active }
-    val fade by androidx.compose.animation.core.animateFloatAsState(if (shown && on) 1f else 0f, tween(Motion.GLOW), label = "video")
+    val fade by androidx.compose.animation.core.animateFloatAsState(if (shown && on && !swapping) 1f else 0f, tween(Motion.GLOW), label = "video")
     val screen = androidx.compose.ui.platform.LocalView.current
-    Box(modifier.fillMaxSize().clipToBounds()) {
+    // a view per player: the factory runs once, so a player swapped in (the other service's Canvas) needs its own
+    // TextureView, or it renders to nothing and the artwork stays (the "switch does nothing" bug)
+    Box(modifier.fillMaxSize().clipToBounds()) { androidx.compose.runtime.key(player) {
         androidx.compose.ui.viewinterop.AndroidView(
             factory = { android.view.TextureView(it).also(player::setVideoTextureView) },
             modifier = Modifier
@@ -511,7 +531,17 @@ fun VideoCover(t: Track, modifier: Modifier = Modifier, active: Boolean = true) 
                 }
                 .graphicsLayer { alpha = fade },
         )
-    }
+    } }
+}
+
+/**
+ * Whose Canvas plays: [source] (Settings.canvasSource: "apple" | "spotify") when the song has both, else whichever it
+ * has; null with none. Shared by the player ([VideoCover]) and the switch's selected segment, so they always agree.
+ */
+fun canvasPick(source: String, spotify: Boolean, apple: Boolean): String? = when {
+    apple && (source == "apple" || !spotify) -> "apple"
+    spotify -> "spotify"
+    else -> null
 }
 
 /** Whether the phone is on Wi-Fi (or Ethernet) right now. */
@@ -521,8 +551,8 @@ private fun onWifi(ctx: android.content.Context): Boolean {
     return caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)
 }
 
-/** Where a moving cover's video comes from: Apple Music's animated album cover (never YouTube videos). Blocking. */
-private fun animatedCoverUrl(t: Track): String? = com.wetune.Motion.coverFor(t)
+/** Where a moving cover's video comes from: Spotify's Canvas and Apple Music's animated album cover (never YouTube videos). Blocking. */
+private fun animatedCoversFor(t: Track): Pair<String?, String?> = com.wetune.Motion.coversFor(t)
 
 /** Ember: the plain background with one faint glow of the cover's colour behind the cover, breathing over 7 s while live. */
 @Composable

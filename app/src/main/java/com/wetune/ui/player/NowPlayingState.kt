@@ -34,6 +34,8 @@ object NowPlaying {
     var videoOn by mutableStateOf(true)
     /** The song whose music video was found (the Cover / Video switch shows only for it). */
     var videoFor by mutableStateOf<String?>(null)
+    /** The song whose Canvases were looked up and which it has: (id, (Spotify, Apple)); the switch gets a segment for each. */
+    var videoKinds by mutableStateOf<Pair<String, Pair<Boolean, Boolean>>?>(null)
 
     /** Immersive view: the Canvas fills the screen over compact controls. Tapping a playing Canvas goes in and out. */
     var immersive by mutableStateOf(false)
