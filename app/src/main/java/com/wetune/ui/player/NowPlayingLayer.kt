@@ -6,10 +6,12 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.draw.blur
 import dev.chrisbanes.haze.HazeTint
 import dev.chrisbanes.haze.HazeStyle
@@ -142,9 +144,11 @@ private class Geo {
     var backTop by androidx.compose.runtime.mutableIntStateOf(0)
     var art by mutableStateOf<String?>(null) // the big cover's artwork last drawn (null: none drew)
     var artKey: coil3.memory.MemoryCache.Key? = null // its image in Coil's memory cache: the next song's placeholder
-    // where the surface is: k = 0 open … 1 the mini player; ivc = into the immersive capsule; small = the title's small look.
+    // where the surface is: k = 0 open … 1 the mini player; small = the title's small look.
     // Written by the layout each frame, read by the shared nodes in their own layout / draw
-    var k by androidx.compose.runtime.mutableFloatStateOf(1f); var ivc by androidx.compose.runtime.mutableFloatStateOf(0f); var small by androidx.compose.runtime.mutableFloatStateOf(1f)
+    // Now Playing's sheet while it opens / closes: a rect growing from the mini player's slot to the screen, round-cornered as the pill
+    var sheet by mutableStateOf(Rect.Zero); var sheetR by androidx.compose.runtime.mutableFloatStateOf(0f)
+    var k by androidx.compose.runtime.mutableFloatStateOf(1f); var small by androidx.compose.runtime.mutableFloatStateOf(1f)
 }
 
 /**
@@ -180,7 +184,9 @@ fun NowPlayingLayer() {
         // stands in for the mini player while it shows: one or the other, never both
         val hideMini = com.wetune.ui.Dock.continueShown && !visible
         val miniAlpha by androidx.compose.animation.core.animateFloatAsState(if (hideMini) 0f else 1f, com.wetune.ui.Motion.small(), label = "mini")
-        if (miniAlpha > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = miniAlpha }) { Player(t, geo, base, appHaze, visible) }
+        // only at rest: fading the whole layer while Now Playing moves let the app show through its backdrop
+        val layerAlpha = if (visible) 1f else miniAlpha
+        if (layerAlpha > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = layerAlpha }) { Player(t, geo, base, appHaze, visible) }
     }
     }
 }
@@ -467,9 +473,14 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
                 // 0: backdrop + cover, the frosted sheet's backdrop. Tapping the cover closes an open Lyrics / Audio sheet.
                 // Only while Now Playing shows (the mini player alone has none).
                 if (!visible) Box(Modifier) else Box(
-                    // recorded each frame into [under] (then drawn as usual), for the card's live blur above it. Fades
-                    // where it is on close (outside the recording: the card keeps its frost colours on its way down)
-                    Modifier.fillMaxSize().graphicsLayer { alpha = bgAlpha(progress.value) }.background(c.bg).drawWithContent { under.record { this@drawWithContent.drawContent() }; drawLayer(under) }
+                    // recorded each frame into [under] (then drawn as usual), for the card's live blur above it. Never
+                    // faded: opaque, clipped to the sheet growing from the mini player (a half-faded backdrop let the app
+                    // show through it); the clip is outside the recording, so the card's blur is unaffected
+                    Modifier.fillMaxSize().sheetClip(geo).background(c.bg).drawWithContent {
+                        under.record { this@drawWithContent.drawContent() }; drawLayer(under)
+                        // Seamless: no card; the cover's foot dissolves into a progressive blur and a field in its own hue
+                        if (material == "seamless") drawSeamless(under, seam, vibrant, mTop, mBottom, grainNoise, 1f - iv.value)
+                    }
                         // the app's blur source too, so sheets opened over Now Playing blur it (the card's own frost
                         // leaves this layer out)
                         .hazeSource(haze).hazeSource(appHaze, zIndex = 1f).sheetDrag(dragPx)
@@ -561,50 +572,56 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
                     }
                 }
                 // 1: the top strip: drag here to close; the grabber and "Playing from" (hidden in immersive view)
-                // it sits on the artwork, so it carries its own contrast: a soft dark fade from the screen's top edge down
-                // past it (no edge to see), and white type and grabber with a faint shadow, whatever the cover or theme
+                // it sits on the artwork: white type and grabber with a faint shadow, and only where the cover's top is too
+                // bright for them, a soft fade in the cover's own hue (never a black bar) from the sheet's own top edge
+                // down past it (so no edge to see while the sheet grows), easing in with the open progress
+                val topCs = coverColors(t.art)
+                val topShade = remember(topCs) { headerShade(topCs) }
+                val shadeA by androidx.compose.animation.core.animateFloatAsState(topShade.second, tween(Motion.GLOW), label = "topShade")
+                val shadeC by androidx.compose.animation.animateColorAsState(topShade.first, tween(Motion.GLOW), label = "topShadeC")
                 if (!visible) Box(Modifier) else Box(
                     Modifier.fillMaxWidth().height(56.dp).graphicsLayer { alpha = 1f - f.value }.sheetDrag(dragPx)
+                        // its shade reaches up to the screen's edge: kept inside the sheet, never over the app
+                        .sheetClip(geo) { status.getTop(density).toFloat() }
                         .drawBehind {
-                            val above = 120.dp.toPx() // up through the status bar to the screen's edge
+                            val a = shadeA * span(progress.value, 0.85f, 1f)
+                            if (a <= 0.01f) return@drawBehind
+                            val from = geo.sheet.top - status.getTop(density) // the sheet's top edge, in the strip's terms
+                            val to = size.height + 36.dp.toPx()
                             drawRect(
-                                Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.42f), 0.55f to Color.Black.copy(alpha = 0.18f), 1f to Color.Transparent, startY = -above, endY = size.height + 36.dp.toPx()),
-                                topLeft = androidx.compose.ui.geometry.Offset(0f, -above), size = androidx.compose.ui.geometry.Size(size.width, size.height + above + 36.dp.toPx()),
+                                Brush.verticalGradient(0f to shadeC.copy(alpha = a), 0.55f to shadeC.copy(alpha = a * 0.43f), 1f to Color.Transparent, startY = from, endY = to),
+                                topLeft = androidx.compose.ui.geometry.Offset(0f, from), size = androidx.compose.ui.geometry.Size(size.width, (to - from).coerceAtLeast(0f)),
                             )
                         },
                 ) { // immersive: its placement fades it
                     val lift = androidx.compose.ui.graphics.Shadow(Color.Black.copy(alpha = 0.45f), blurRadius = 8f)
                     if (Settings.npGrabber) Box(Modifier.align(Alignment.TopCenter).padding(top = 6.dp).size(36.dp, 5.dp).background(Color.White.copy(alpha = 0.7f), CircleShape))
                     val from = Playback.from
-                    if (Settings.npPlayingFrom && from != null) Column(
-                        Modifier.align(Alignment.TopCenter).padding(top = if (Settings.npGrabber) 17.dp else 8.dp).padding(horizontal = 96.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                    ) {
-                        Txt("Playing from ${from.first}".uppercase(), Type.caption.copy(letterSpacing = 0.06.em, shadow = lift), color = Color.White.copy(alpha = 0.8f))
-                        Txt(from.second, Type.sub.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold, shadow = lift), color = Color.White)
-                    }
+                    // one line: the overline, then the source's name (ellipsised), centred
+                    if (Settings.npPlayingFrom && from != null) Txt(
+                        "PLAYING FROM · ${from.second}", Type.caption.copy(letterSpacing = 0.06.em, shadow = lift),
+                        Modifier.align(Alignment.TopCenter).padding(top = if (Settings.npGrabber) 17.dp else 8.dp).padding(horizontal = 72.dp),
+                        color = Color.White.copy(alpha = 0.85f),
+                    )
                 }
                 // 2: the card: frosted over the backdrop and cover, corners concentric with the screen's; in full screen it
                 // spreads edge to edge, square. Turned off, it shows only behind an open panel.
-                // At rest this card IS the mini player's pill; it grows into Now Playing's sheet (or the capsule).
-                // immersive: the capsule style keeps the card (it becomes the pill); the title style fades it out.
-                // Toward the mini player it is solid (it is the mini player). Title style: it outlasts the controls on
-                // it (they're gone by 0.45), so no text is left on nothing.
+                // At rest this card IS the mini player's pill; it grows into Now Playing's sheet.
+                // immersive: it fades out for the style's own overlay. Toward the mini player it is solid (it is the mini
+                // player). It outlasts the controls on it (they're gone by 0.45), so no text is left on nothing.
                 val cardAlpha = {
-                    val ci = if (capsule) iv.value else 0f
                     val pv = progress.value; val k = 1f - pv
-                    val rest = (if (cardOn) 1f else maxOf(e.value, f.value, ci)) * (if (capsule) 1f else 1f - span(iv.value * pv, 0.25f, 0.85f))
+                    val rest = (if (cardOn) 1f else maxOf(e.value, f.value)) * (1f - span(iv.value * pv, 0.25f, 0.85f))
                     lerp(rest, 1f, (k / 0.3f).coerceAtMost(1f))
                 }
                 val cardRadius: androidx.compose.ui.unit.Density.() -> Float = {
-                    val ci = if (capsule) iv.value else 0f
-                    lerp(lerp(lerp(sheetRadius, 32.dp.toPx(), ci), 0f, f.value), geo.slotH / 2f, 1f - progress.value)
+                    lerp(lerp(sheetRadius, 0f, f.value), geo.slotH / 2f, 1f - progress.value)
                 }
                 Box(
                     // the logo's depth (ui/Depth.kt) on this one surface, so the mini player, card, panels and capsule
                     // all share it: outside the clip, following the corner radius; gone as it spreads to full screen.
-                    // Settings › Now Playing › Card › Shadow turns it off or scales it.
-                    Modifier.then(if (Settings.npCardShadow) Modifier.depth(appColors.dark, cardRadius, { cardAlpha() * (1f - f.value) }, Settings.npCardShadowStrength.coerceIn(10, 100) / 50f) else Modifier)
+                    // Settings › Appearance › Depth scales it; 0 turns it off.
+                    Modifier.then(if (Settings.npCardShadowStrength > 0) Modifier.depth(appColors.dark, cardRadius, { cardAlpha() * (1f - f.value) * (if (solidBlack) 1f - bgAlpha(progress.value) else 1f) }, Settings.npCardShadowStrength.coerceIn(0, 100) / 50f, tone = classic) else Modifier) // the materials: no top-light tone
                     .graphicsLayer {
                         alpha = cardAlpha()
                         shape = RoundedCornerShape(cardRadius()); clip = true
@@ -650,7 +667,8 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
                 Box(Modifier.graphicsLayer { alpha = maxOf(e.value, f.value) * ctlAlpha(progress.value); compositingStrategy = CompositingStrategy.ModulateAlpha }.padding(horizontal = 16.dp)) {
                     if (visible) AnimatedContent(
                         targetState = panel,
-                        transitionSpec = { fadeIn(tween(Motion.FOLD, Motion.SMALL / 2)) togetherWith fadeOut(tween(Motion.SMALL)) },
+                        // the old pane is gone before the new one starts (Lyrics ↔ Queue overlapped in the same spot)
+                        transitionSpec = { fadeIn(tween(Motion.FOLD, Motion.SMALL, Motion.Standard)) togetherWith fadeOut(tween(Motion.SMALL, easing = Motion.Standard)) },
                         label = "panel",
                     ) { pnl ->
                         when (pnl) {
@@ -1092,8 +1110,22 @@ internal fun Modifier.edgeFade(amount: () -> Float): Modifier = graphicsLayer { 
     }
 
 // The open / close morph's curves over progress p (1 open … 0 at the mini player):
-/** The backdrop and big cover: gone by halfway, so the app never shows through a half-faded Now Playing for long. */
-private fun bgAlpha(p: Float) = ((p - 0.5f) / 0.5f).coerceIn(0f, 1f)
+/** The card's look and the title / play colours: the mini player's (app frost) → Now Playing's, early in the open, while
+ *  the card is still small (the backdrop itself is opaque and clipped, see [sheetClip]). */
+private fun bgAlpha(p: Float) = (p / 0.3f).coerceIn(0f, 1f)
+
+/** Clips to Now Playing's sheet ([Geo.sheet]) while it opens or closes, so nothing of it draws over the app around the
+ *  growing sheet; no clip once open. [dy]: the node's top in the layer (px). */
+private fun Modifier.sheetClip(geo: Geo, dy: () -> Float = { 0f }): Modifier = drawWithCache {
+    val path = androidx.compose.ui.graphics.Path()
+    onDrawWithContent {
+        if (geo.k <= 0f) drawContent() else {
+            path.reset()
+            path.addRoundRect(androidx.compose.ui.geometry.RoundRect(geo.sheet.translate(0f, -dy()), androidx.compose.ui.geometry.CornerRadius(geo.sheetR)))
+            clipPath(path) { this@onDrawWithContent.drawContent() }
+        }
+    }
+}
 /** The card's controls (seek, transport, panel, like / more…): gone early, before the card shrinks past them. */
 private fun ctlAlpha(p: Float) = ((p - 0.7f) / 0.3f).coerceIn(0f, 1f)
 
