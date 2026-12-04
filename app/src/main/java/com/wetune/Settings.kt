@@ -52,8 +52,9 @@ object Settings {
     var npShuffleRepeat by Bool("np2_shuffle_repeat", true) // Shuffle and Repeat beside the play controls (they stay in the queue either way)
     var npVideoCover by Bool("np2_video_cover", true) // the song's music video plays in place of the cover (muted, looping)
     var npVideoWifiOnly by Bool("np2_video_wifi_only", true) // ...only on Wi-Fi (saves mobile data)
+    var canvasSource by Str("canvas_source", "spotify") // spotify | apple: whose Canvas plays when a song has both
     var npImmersiveAuto by Bool("np2_immersive_auto", false) // ...going in by itself when a song has a Canvas
-    var npImmersiveStyle by Str("np2_immersive_style", "capsule") // capsule (floating frosted pill) | type (title on the Canvas)
+    var npImmersiveStyle by Str("np2_immersive_style", "corner") // corner | edge | pill | title | seek | island (see immersiveStyleMigration)
     var immersiveLyrics by IntPref("immersive_lyrics", 0) // lyric lines over the Canvas in immersive view: 0 | 1 | 3
     var npBackground by Str("np2_background", "gradient") // flow | gradient | blur | tone | … (older choices map to the nearest; see backdrop)
     var coverSize by IntPref("np2_cover_size", 80) // % of the screen width, 55..120 (past 100 bleeds off the edges)

@@ -157,7 +157,7 @@ private class Geo {
 /**
  * The player: ONE surface for every state, composed at the app root while a song is loaded. At rest it IS the mini
  * player in the dock's slot ([Dock.miniSlot]); opened, the same card is Now Playing's frosted controls sheet (normal →
- * Lyrics / Audio → full screen; Queue straight to full screen); in immersive view, the floating capsule. The cover,
+ * Lyrics / Audio → full screen; Queue straight to full screen); in immersive view it fades for the Canvas overlay (Immersive.kt). The cover,
  * the title + artist and play / pause are single nodes moved between those states (never two copies); everything else
  * fades in place. The heavy parts (backdrop, big cover, panels) are composed only while Now Playing is open or moving.
  */
@@ -390,9 +390,8 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
     // a song that turns out to have no Canvas leaves immersive view (iv eases out); going in again is the tap's or the
     // auto option's call for the next song
     LaunchedEffect(videoKnown && !hasVideo, t.id) { if (videoKnown && !hasVideo) NowPlaying.immersive = false }
-    // its style (Settings): the card shrinks into a floating capsule, or fades away for the title on the Canvas;
-    // optional lyric lines above either (Settings › Lyrics)
-    val capsule = Settings.npImmersiveStyle != "type"
+    // the card fades away and the style's own overlay (Immersive.kt) takes over; optional lyric lines (Settings › Lyrics)
+    val immStyle = Settings.npImmersiveStyle
     val immLines = Settings.immersiveLyrics.takeIf { it == 1 || it == 3 } ?: 0
     val immVersions = if (immLines > 0 && visible) inlineLyricsFor(t) else null
     // fixed insets: hiding the status bar must not move anything
@@ -757,28 +756,37 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
                     AsyncImage(t.art, "Album artwork: ${t.title}", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                     AsyncImage(hiResArt(t.art), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
                 }
-                // 12: Cover / Canvas, inside the cover's bottom edge: springs in and fades out as the song gains or loses a
-                // moving cover
+                // 12: Standby / Cover / Canvas, inside the cover's bottom edge: springs in and fades out as the song gains or
+                // loses a moving cover
                 val switchOn by remember { derivedStateOf { switchShow.value > 0f } }
-                Box { if (switchOn && visible) CoverVideoSwitch(hasVideo) }
-                // 13: immersive view's lyric lines / shade, and the title style's controls (composed only while they show)
+                Box { if (switchOn && visible) CoverVideoSwitch(hasVideo, NowPlaying.videoKinds?.takeIf { it.first == t.id }?.second) }
+                // 13: immersive view's overlay, full screen (composed only while it shows)
                 val barOn by remember { derivedStateOf { iv.value > 0f } }
-                Box { if (barOn && visible) ImmersiveBar(t, capsule, immLines, immVersions) { iv.value } } // the close morph fades its placement (pv)
-                // 14: THE title + artist, one node: the mini player's, the header's, the capsule's. Its colours follow
+                Box { if (barOn && visible) ImmersiveOverlay(t, immStyle, immLines, immVersions) { iv.value } } // the close morph fades its placement (pv)
+                // 14: THE title + artist, one node: the mini player's, the header's. Its colours follow
                 // what's under it (the app's frost → the card), in the draw phase.
                 MorphTitle(
                     t, appColors, cardColors, mix = { bgAlpha(progress.value) }, small = { geo.small },
                     onOpenH = { geo.titleH = it }, shift = { swipe.value },
+                    // Progress capsule: centred open, gliding to the mini player's left edge as it closes (and to the
+                    // thumbnail's side in full screen)
+                    center = { if (layoutKey == "capsule") progress.value * (1f - f.value) else 0f },
+                    glow = { progress.value },
+                    // Black card tiles: the album after the artist
+                    byline = if (blackCard && t.album.isNotBlank()) "${t.artist} · ${t.album}" else t.artist,
                     onArtist = if (t.source == "yt" && NowPlaying.isOpen) ::openArtist else null,
                     modifier = miniGestures,
                 )
                 // 15: THE play / pause, one node: on the mini player's cover (ringed with progress), the transport's
-                // middle button (the capsule shares the mini player's look)
+                // middle button
                 PlayMorph(t, appColors, small = { geo.small }, mix = { bgAlpha(progress.value) })
                 // 16: the mini player's open button (44dp target, 36dp chip)
-                Box(Modifier.press("Open Now Playing", scale = 0.9f) { NowPlaying.open() }, contentAlignment = Alignment.Center) {
+                Box(Modifier.press("Open Now Playing") { NowPlaying.open() }, contentAlignment = Alignment.Center) {
                     Box(Modifier.size(36.dp).background(appColors.chip, CircleShape), contentAlignment = Alignment.Center) { com.wetune.ui.Icon(Icons.Up, appColors.on, 16.dp) }
                 }
+                // 17, 18: the carousel's previous and next songs, just off the mini player's edges (placed only while it swipes)
+                MiniNeighbour(prevT, appColors)
+                MiniNeighbour(nextT, appColors)
             },
         ) { ms, cs ->
             val w = cs.maxWidth; val h = cs.maxHeight
@@ -791,20 +799,19 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
             val top = status.getTop(this); val bottomGap = side + nav.getBottom(this)
             val ev = e.value; val fv = f.value; val bv = b.value
             val like = ms[3].measure(Constraints(maxWidth = sheetW))
-            // where the surface is between its states: k = 0 open … 1 the mini player (in the dock's slot, folded or not);
-            // ivc = how far into the immersive capsule
+            // where the surface is between its states: k = 0 open … 1 the mini player (in the dock's slot, folded or not)
             val pv = progress.value; val k = 1f - pv
             val ivv = iv.value
-            val ivc = if (capsule) ivv else 0f
             val slot = com.wetune.ui.Dock.miniSlot(w, h, com.wetune.ui.Dock.fold.value, nav.getBottom(this), this)
-            val small = 1f - (1f - ivc) * (1f - k) // the title's small look: the mini player's and the capsule's
-            geo.slotH = slot.height; geo.k = k; geo.ivc = ivc; geo.small = small
+            val small = k // the title's small look: the mini player's
+            geo.slotH = slot.height; geo.slotW = slot.width; geo.k = k; geo.small = small
+            geo.sheet = Rect(lerp(0f, slot.left, k), lerp(0f, slot.top, k), lerp(w.toFloat(), slot.right, k), lerp(h.toFloat(), slot.bottom, k)); geo.sheetR = slot.height / 2f * k
             // the shared title, measured first: its open height sets the header's. Its width: the header's room (beside
-            // the thumbnail and like / more) → the capsule's → the mini player's
-            val titleW = lerp(
-                lerp((sheetW - 2 * inner - 64.dp.toPx() * fv - like.width), w - 122.dp.toPx(), ivc),
-                slot.width - 128.dp.toPx(), k,
-            ).roundToInt().coerceAtLeast(1)
+            // the thumbnail and like / more) → the mini player's
+            // Progress capsule (centred title): as far in on the left as more is on the right, so the centre is the card's
+            // and the title never runs under the button
+            val mirror = if (layoutKey == "capsule") like.width * (1f - fv) else 0f
+            val titleW = lerp(sheetW - 2 * inner - 64.dp.toPx() * fv - like.width - mirror, slot.width - 128.dp.toPx(), k).roundToInt().coerceAtLeast(1)
             val title = ms[14].measure(Constraints(minWidth = titleW, maxWidth = titleW))
             val headerH = maxOf(geo.titleH, like.height)
             val row = Constraints(maxWidth = rowW, minWidth = rowW)
@@ -861,13 +868,10 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
             val midShown = (midBottom - midTop).coerceAtLeast(0)
             val middle = ms[4].measure(Constraints.fixed(sheetW, midFull.coerceAtLeast(0)))
             val bar = ms[1].measure(Constraints(maxWidth = w))
-            // immersive view, capsule style: the card shrinks into a 64dp pill, 16dp in from the sides and 24dp above the
-            // navigation bar (ImmersiveBar lays its row out on exactly that rect); title style: the card fades where it is
-            val ci = ivc
-            val capB = h - nav.getBottom(this) - 24.dp.roundToPx(); val capT = capB - 64.dp.roundToPx(); val capX = 16.dp.toPx()
+            // immersive view: the card fades where it is (the overlay is the style's own)
             // the card: exactly the area its content uses (so the edge spacing moves the controls too); full screen: every edge
-            val cardL0 = lerp(lerp(side.toFloat(), capX, ci), 0f, fv); val cardT0 = lerp(lerp(sheetTop.toFloat(), capT.toFloat(), ci), 0f, fv)
-            val cardR0 = lerp(lerp((w - side).toFloat(), w - capX, ci), w.toFloat(), fv); val cardB0 = lerp(lerp((h - bottomGap).toFloat(), capB.toFloat(), ci), h.toFloat(), fv)
+            val cardL0 = lerp(side.toFloat(), 0f, fv); val cardT0 = lerp(sheetTop.toFloat(), 0f, fv)
+            val cardR0 = lerp((w - side).toFloat(), w.toFloat(), fv); val cardB0 = lerp((h - bottomGap).toFloat(), h.toFloat(), fv)
             // open / close: the card IS the mini player's pill at k = 1; everything that rides it (title, thumbnail, play)
             // is interpolated with the same k, so it stays on the card the whole way
             val ive = ivv * pv // immersive's own controls give way to the morph
@@ -916,38 +920,39 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
             val back = ms[0].measure(Constraints.fixed(w, h)) // after geo, so the cover lays out at this frame's rect
             val switch = ms[12].measure(Constraints())
             val switchA = (1f - ev) * (1f - fv) * (1f - ivv)
-            val compact = ms[13].measure(Constraints(maxWidth = w, maxHeight = h))
+            val compact = ms[13].measure(Constraints.fixed(w, h))
 
-            // The three shared nodes, each at one spot per state: the header (open), the capsule's row, the mini player.
+            // The three shared nodes, each at one spot per state: the header (open), the mini player.
             // Mini player: cover centre 30dp in (concentric with the 60dp pill), title from 66dp, chevron chip at the end.
             val hx = side; val hy = sheetTop + padTop
             val x0 = side + inner
-            val openCy = hy + headerH / 2f; val capCy = capT + 32.dp.toPx(); val miniCy = slot.center.y
+            val openCy = hy + headerH / 2f; val miniCy = slot.center.y
             val discX = slot.left + 30.dp.toPx()
             // the title: the full-screen header's is smaller (0.78); the small look is its own (MorphTitle)
             val outer = lerp(lerp(1f, 0.78f, fv), 1f, small)
-            val titleX = lerp(lerp(x0 + 64.dp.toPx() * fv, 84.dp.toPx(), ivc), slot.left + 66.dp.toPx(), k)
-            val titleY = lerp(lerp(openCy, capCy, ivc), miniCy, k) - title.height * outer / 2f
+            val titleX = lerp(x0 + 64.dp.toPx() * fv + mirror, slot.left + 66.dp.toPx(), k)
+            val titleY = lerp(openCy, miniCy, k) - title.height * outer / 2f
 
             // the cover: a dot at the title's left edge that grows into the 52dp cover as the title moves right (full
-            // screen), the 40dp round cover of the capsule and of the mini player (the same look)
+            // screen), the 40dp round cover of the mini player
             val thumbSize = 52.dp.toPx()
-            val tsz0 = lerp(thumbSize * fv, 40.dp.toPx(), ivc)
-            val tcx = lerp(lerp(x0 + 26.dp.toPx() * fv, 48.dp.toPx(), ivc), discX, k)
-            val tcy = lerp(lerp(openCy, capCy, ivc), miniCy, k)
+            val tsz0 = thumbSize * fv
+            val tcx = lerp(x0 + 26.dp.toPx() * fv, discX, k)
+            val tcy = lerp(openCy, miniCy, k)
             val tsz = lerp(tsz0, 40.dp.toPx(), k)
-            val trad = lerp(lerp(lerp(tsz0 / 2f, 8.dp.toPx(), fv), tsz0 / 2f, ivc), 20.dp.toPx(), k)
+            val trad = lerp(lerp(tsz0 / 2f, 8.dp.toPx(), fv), 20.dp.toPx(), k)
             val lifted = ms[11].measure(Constraints.fixed(thumbSize.roundToInt(), thumbSize.roundToInt()))
 
-            // play / pause: the transport's middle button → the ringed 52dp disc over the cover (mini player and capsule alike)
-            val pw = lerp((if (material) 96.dp else 64.dp).toPx(), 52.dp.toPx(), small).roundToInt()
-            val ph = lerp((if (material) 66.dp else 64.dp).toPx(), 52.dp.toPx(), small).roundToInt()
-            // it crosses prev only once the transport has faded (gone by ivc 0.45 / k 0.3), and is beside the disc before the
-            // title comes down to its row: sideways in the middle of the move, down / up last (capsule)
-            val pcx = lerp(lerp(x0 + rowW / 2f, 48.dp.toPx(), smooth(span(ivc, 0.3f, 0.8f))), discX, smooth(span(k, 0.25f, 0.7f)))
-            val pcy = lerp(lerp(transportY + transport.height / 2f, capCy, smooth(span(ivc, 0.45f, 1f))), miniCy, k)
+            // play / pause: the transport's middle button → the ringed 52dp disc over the cover (mini player)
+            val pw = lerp(64.dp.toPx(), 52.dp.toPx(), small).roundToInt()
+            val ph = lerp(64.dp.toPx(), 52.dp.toPx(), small).roundToInt()
+            // it crosses prev only once the transport has faded (gone by k 0.3): sideways in the middle of the move
+            val pcx = lerp(x0 + rowW / 2f, discX, smooth(span(k, 0.25f, 0.7f)))
+            val pcy = lerp(transportY + transport.height / 2f, miniCy, k)
             val play = ms[15].measure(Constraints.fixed(pw, ph))
             val chevron = ms[16].measure(Constraints.fixed(44.dp.roundToPx(), 44.dp.roundToPx()))
+            val prevN = ms[17].measure(Constraints.fixed(slot.width.roundToInt().coerceAtLeast(1), slot.height.roundToInt().coerceAtLeast(1)))
+            val nextN = ms[18].measure(Constraints.fixed(slot.width.roundToInt().coerceAtLeast(1), slot.height.roundToInt().coerceAtLeast(1)))
 
             layout(w, h) {
                 // the normal controls fade out for immersive view (gone and untouchable once it's in), and early on close
@@ -1032,65 +1037,6 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
     }
 }
 
-/**
- * Immersive Canvas's controls, laid out from the bottom of the screen. [capsule]: a 64dp row on the card, which the
- * layout has shrunk into a pill 24dp above the navigation bar (round art, title over artist, play with a progress ring);
- * else straight on the Canvas: a soft bottom shade, a big title and artist, a frosted round play button and a hairline
- * of progress. [lines] of lyrics (0, 1 or 3) sit above either, white on the shade; tapping them opens full lyrics.
- * [a]: how far in immersive view is (0..1, draw phase); each part fades in its own stretch of it, after the normal
- * controls have gone, and the capsule's title takes over from the flying header title only at the end.
- */
-@Composable
-private fun ImmersiveBar(t: Track, capsule: Boolean, lines: Int, versions: List<com.wetune.Lyrics.Version>?, a: () -> Float) {
-    val base = WT.c
-    // over the Canvas text is always white (the card's colours suit the card, not the video)
-    val white = remember(base) { base.copy(on = Color.White, onSecondary = Color.White.copy(alpha = 0.72f), onTertiary = Color.White.copy(alpha = 0.5f)) }
-    val pos = com.wetune.rememberPosition()
-    val playing = Playback.playing
-    val progress = { (pos.value.toFloat() / t.durationMs.coerceAtLeast(1)).coerceIn(0f, 1f) }
-    val lyrics = lines > 0 && versions?.firstOrNull()?.synced == true
-    // the lyrics' room opens while they load and eases shut if the song has none; they (and, in the capsule, the shade
-    // under them) fade in once they come: nothing pops in over the Canvas
-    val room = animateFloatAsState(if (lines > 0 && (versions == null || lyrics)) lines * 28f + 18f else 0f, tween(520, easing = Motion.Standard), label = "room")
-    val shown = animateFloatAsState(if (lyrics) 1f else 0f, tween(Motion.PUSH, easing = Motion.Standard), label = "lines")
-    val shadeBrush = remember { Brush.verticalGradient(0f to Color.Transparent, 0.4f to Color.Black.copy(alpha = 0.5f), 1f to Color.Black.copy(alpha = 0.78f)) }
-    Column(
-        Modifier.fillMaxWidth()
-            .drawBehind { drawRect(shadeBrush, alpha = span(a(), 0.2f, 0.8f) * (if (capsule) shown.value else 1f)) }
-            .padding(top = 72.dp),
-    ) {
-        Box(Modifier.layout { m, cs ->
-            val hh = room.value.dp.roundToPx()
-            val pl = m.measure(cs.copy(minHeight = 0, maxHeight = (lines * 28).dp.roundToPx().coerceAtLeast(0)))
-            layout(pl.width, hh) { pl.place(0, 0) }
-        }.graphicsLayer { alpha = span(a(), 0.45f, 1f) * shown.value }) {
-            if (lyrics) CompositionLocalProvider(LocalColors provides white) {
-                Box(Modifier.padding(horizontal = 22.dp).fillMaxWidth().height((lines * 28).dp)) { InlineLyrics(t, versions!!, lines) }
-            }
-        }
-        if (capsule) {
-            // the pill's own row (art · title · ringed play) is the player's shared cover, title and play nodes, which
-            // the layout moves onto the pill: here only its room
-            Spacer(Modifier.height(64.dp + 24.dp))
-        } else Column(Modifier.graphicsLayer { alpha = span(a(), 0.45f, 1f) }) {
-            Row(Modifier.fillMaxWidth().padding(horizontal = 22.dp), verticalAlignment = Alignment.Bottom) {
-                Column(Modifier.weight(1f)) {
-                    Txt(t.title, Type.title.copy(fontSize = 26.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.ExtraBold, letterSpacing = (-0.02).em), color = Color.White, lines = 2)
-                    Txt(t.artist, Type.body, Modifier.padding(top = 2.dp), color = Color.White.copy(alpha = 0.75f))
-                }
-                Box(
-                    Modifier.padding(start = 16.dp).size(52.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.16f))
-                        .press(if (playing) "Pause" else "Play", scale = 0.9f) { Playback.toggle() },
-                    contentAlignment = Alignment.Center,
-                ) { com.wetune.ui.Icon(if (playing) Icons.Pause else Icons.Play, Color.White, 22.dp) }
-            }
-            // the hairline: how far into the song, nothing to grab
-            Box(Modifier.padding(start = 22.dp, end = 22.dp, top = 16.dp, bottom = 22.dp).fillMaxWidth().height(2.dp).clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.25f)).drawBehind { drawRect(Color.White, size = size.copy(width = size.width * progress())) })
-        }
-        Spacer(Modifier.windowInsetsBottomHeight(WindowInsets.navigationBars))
-    }
-}
 
 /**
  * THE title + artist of the player, one node in every state. Laid out at Now Playing's header size; [small] (0..1, read
