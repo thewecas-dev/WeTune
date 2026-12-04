@@ -107,9 +107,9 @@ object Settings {
     var skipSilence by Bool("skip_silence", true)
     var seenVersion by Str("seen_version", "") // the version whose "What's new" was shown (or skipped)
     var updateCheckedDay by Str("update_checked_day", "") // the day (epoch days) GitHub was last asked for a new release
-    var npKeepOn by Bool("np_keep_on", false) // the screen stays on while Now Playing is open
-    var aodAfter by Str("aod_after", "30") // seconds without a touch before the always-on screen: 0 (never) | 15 | 30 | 60 | 120
-    var aodStyle by Str("aod_style", "split") // split | strip | lyric | frame (older looks read as split)
+    // the screen while Now Playing is open: sleeps (as the phone does) | on (stays on) | 15 | 30 | 60 | 120 (seconds, then Standby)
+    var npScreen by Str("np_screen", "sleeps")
+    var aodStyle by Str("aod_style", "record") // tiles | tiles2 | tiles_cover | disc | disc_rising | record | poster | stack (see standbyStyleMigration)
     var aodClock by Bool("aod_clock", true)
     var aodLyrics by Bool("aod_lyrics", true) // the line being sung, as still text
     var aodSystemBrightness by Bool("aod_system_brightness", true) // standby keeps the phone's brightness (off: dims to 8 % and greys)
@@ -233,6 +233,15 @@ fun recentOf(line: String): Any? = runCatching {
 /** Full-width cover was a background ("edge"); it's now a cover style ("edge") over the same cover-edge colour ("tone"). */
 fun fullWidthMigration(background: String, coverStyle: String): Pair<String, String> =
     if (background == "edge") "tone" to "edge" else background to coverStyle
+
+/** Standby's looks before the round-2 redesign, read as the nearest new one; unknown keys become the default, Record. */
+fun standbyStyleMigration(style: String): String = when (style) {
+    "split", "strip" -> "stack"
+    "frame" -> "tiles_cover"
+    "lyric" -> "poster"
+    "tiles", "tiles2", "tiles_cover", "disc", "disc_rising", "record", "poster", "stack" -> style
+    else -> "record"
+}
 
 /** The settings file: {"wetune_settings": 1, "values": {key: value}}. */
 fun settingsJson(values: Map<String, Any?>): String =
