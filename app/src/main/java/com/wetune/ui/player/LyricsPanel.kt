@@ -7,6 +7,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.horizontalScroll
@@ -55,6 +56,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
@@ -88,8 +92,9 @@ import kotlinx.coroutines.withContext
 fun LyricsPanel(t: Track, big: Boolean, modifier: Modifier = Modifier) {
     val c = WT.c
     val v = inlineLyricsFor(t)
-    val style = if (material) pt(Type.title, if (big) 27 else 19, 600).copy(lineHeight = 1.2.em)
-    else Type.title.copy(fontSize = if (big) 27.sp else 20.sp, fontWeight = androidx.compose.ui.text.font.FontWeight(if (big) 800 else 700), letterSpacing = (if (big) -0.02 else -0.01).em, lineHeight = 1.22.em)
+    // Settings › Lyrics › Size (24 / 30 / 36 sp full screen; two thirds of it in the sheet)
+    val size = Settings.lyricsSize.coerceIn(16, 48)
+    val style = Type.title.copy(fontSize = if (big) size.sp else (size * 2 / 3).sp, textAlign = lyricsTextAlign(), fontWeight = androidx.compose.ui.text.font.FontWeight(if (big) 800 else 700), letterSpacing = (if (big) -0.02 else -0.01).em, lineHeight = 1.22.em)
     Column(modifier.fillMaxSize()) {
         LyricsTools(t, v.orEmpty())
         if (v == null || v.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -107,8 +112,35 @@ private fun Lines(t: Track, v: List<Lyrics.Version>, big: Boolean, style: TextSt
     val current by remember(lines) { derivedStateOf { if (synced) lines.indexOfLast { it.ms <= pos.value + 300 + Lyrics.offset(t.id) } else -1 } }
     // opens at the sung line (animating there from the top built every line on the way: a stutter on opening)
     val state = rememberLazyListState(initialFirstVisibleItemIndex = (current - if (big) 2 else 1).coerceAtLeast(0))
-    LaunchedEffect(current, big) { if (current >= 0) state.animateScrollToItem((current - if (big) 2 else 1).coerceAtLeast(0)) }
+    // Settings › Lyrics › Animation. Focus and Breath run on ONE clock: a float [focus] moving to the sung line, which
+    // also scrolls the list frame by frame, so the scroll, size, blur and dim can never drift apart
+    val anim = lyricAnim()
+    val clock = anim == "focus" || anim == "breath"
+    val focus = remember(lines) { androidx.compose.runtime.mutableFloatStateOf(current.toFloat()) }
+    LaunchedEffect(current, big, clock) {
+        if (current < 0) return@LaunchedEffect
+        val anchor = (current - if (big) 2 else 1).coerceAtLeast(0)
+        if (!clock) { state.animateScrollToItem(anchor); focus.floatValue = current.toFloat(); return@LaunchedEffect }
+        val from = focus.floatValue; val to = current.toFloat()
+        val item = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == anchor }
+        if (kotlin.math.abs(to - from) > 3f || item == null) { state.scrollToItem(anchor); focus.floatValue = to; return@LaunchedEffect } // a seek: no long glide
+        val spec: androidx.compose.animation.core.AnimationSpec<Float> =
+            if (anim == "focus") androidx.compose.animation.core.spring(1f, 120f)
+            else tween(breathMs((lines.getOrNull(current + 1)?.ms ?: Long.MAX_VALUE / 2) - lines[current].ms), easing = BreathEasing)
+        val dist = item.offset.toFloat()
+        fun at(v: Float) { focus.floatValue = from + (to - from) * v }
+        // the user dragging the list: the focus still moves, the list stays under the finger
+        if (state.isScrollInProgress) androidx.compose.animation.core.animate(0f, 1f, animationSpec = spec) { v, _ -> at(v) }
+        else state.scroll {
+            var done = 0f
+            androidx.compose.animation.core.animate(0f, 1f, animationSpec = spec) { v, _ -> done += scrollBy(dist * v - done); at(v) }
+        }
+    }
+    val blurs = if (anim == "focus") rememberBlurSteps() else null
+    val originX = when (lyricsAlignment()) { Alignment.CenterHorizontally -> 0.5f; Alignment.End -> 1f; else -> 0f }
     val roman = Settings.lyricsRoman
+    val brush = sungBrush()
+    val colors = sungColors()
 
     LazyColumn(
         modifier.fillMaxSize()
@@ -124,14 +156,44 @@ private fun Lines(t: Track, v: List<Lyrics.Version>, big: Boolean, style: TextSt
         itemsIndexed(lines, key = { i, _ -> i }) { i, line ->
             val target = when { !synced -> 1f; i == current -> 1f; i == current - 1 || i == current + 1 -> 0.32f; else -> 0.2f }
             val alpha by animateFloatAsState(target, Motion.push(), label = "line")
+            // the gradient crossfades in and out with the line's own brightening, never switching at once
+            val hot = animateFloatAsState(if (synced && i == current) 1f else 0f, Motion.push(), label = "sung")
+            // how far this line is from the focus (Focus / Breath), read in the layer and the draw only
+            val d = { if (synced) kotlin.math.abs(i - focus.floatValue) else 0f }
             Column(
                 Modifier.fillMaxWidth().padding(vertical = if (big) 9.dp else 5.dp)
-                    .graphicsLayer { this.alpha = alpha }
-                    .then(if (synced) Modifier.press("Play from this line", scale = 0.98f) { Playback.seek((line.ms - Lyrics.offset(t.id)).coerceAtLeast(0)) } else Modifier),
+                    .graphicsLayer {
+                        when (anim) {
+                            "focus" -> {
+                                val dd = d()
+                                this.alpha = focusAlpha(dd)
+                                val s = focusScale(dd); scaleX = s; scaleY = s
+                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(originX, 0.5f) // from the line's start edge
+                                renderEffect = blurs?.at(focusBlur(dd))
+                            }
+                            "breath" -> {
+                                val dd = d()
+                                this.alpha = breathAlpha(dd)
+                                val s = breathScale(dd); scaleX = s; scaleY = s
+                                transformOrigin = androidx.compose.ui.graphics.TransformOrigin(originX, 0.5f)
+                            }
+                            else -> this.alpha = alpha
+                        }
+                    }
+                    .then(if (synced) Modifier.press("Play from this line") { Playback.seek((line.ms - Lyrics.offset(t.id)).coerceAtLeast(0)) } else Modifier),
+                horizontalAlignment = lyricsAlignment(),
             ) {
                 val words = line.words
-                if (synced && i == current && Settings.lyricsWords && words != null) Karaoke(words, t.id, style)
-                else BasicText(line.text, style = style.copy(color = c.on))
+                if (anim == "classic") {
+                    if (synced && i == current && Settings.lyricsWords && words != null) Karaoke(words, t.id, style)
+                    else LyricText(line.text, style, brush, { hot.value })
+                } else {
+                    // word timings on every line that has them (one text for the line, so it never re-lays out as it's sung)
+                    val ws = words?.takeIf { synced && Settings.lyricsWords }
+                    val text = remember(line, ws) { ws?.joinToString("") { it.text } ?: line.text }
+                    val near: () -> Float = if (!synced) ({ 0f }) else if (clock) ({ (1f - d()).coerceIn(0f, 1f) }) else ({ hot.value })
+                    LyricLine(text, ws, style, colors, anim, near, pos, t.id, line.ms, lines.getOrNull(i + 1)?.ms ?: (line.ms + 4000L))
+                }
                 if (roman) remember(line.text, Settings.romanKeep) { romanize(line.text) }?.let { Txt(it, Type.body, Modifier.padding(top = 2.dp), color = c.onSecondary, lines = 3) }
             }
         }
@@ -156,7 +218,7 @@ internal fun Karaoke(words: List<Lyrics.Word>, id: String, style: TextStyle, mod
     Box(modifier) {
         BasicText(text, style = style.copy(color = c.on.copy(alpha = 0.4f)), onTextLayout = { layout = it }, overflow = overflow, maxLines = lines, softWrap = lines > 1)
         BasicText(
-            text, style = style.copy(color = c.on), overflow = overflow, maxLines = lines, softWrap = lines > 1,
+            text, style = sung(style), overflow = overflow, maxLines = lines, softWrap = lines > 1,
             modifier = Modifier.drawWithContent {
                 val l = layout ?: return@drawWithContent
                 val t = now.value + Lyrics.offset(id)
@@ -208,6 +270,13 @@ fun lyricScript(text: String): String? {
     return first ?: if (han) "CHINESE" else null
 }
 
+/**
+ * A lyric line as every single-line surface shows it (inline lyrics, the Canvas overlays, Standby): romanized when
+ * Settings › Lyrics › Romanize is on and the line isn't in Latin letters already, else as written. Full lyrics keep
+ * the original with this reading under it. Synchronous (a lookup table and ICU), so there is nothing to wait for.
+ */
+fun lyricText(raw: String): String = if (Settings.lyricsRoman) romanize(raw) ?: raw else raw
+
 /** Latin letters for a lyric in another script; null when it's already Latin. Hindi and Tamil the way lyrics are typed, others via ICU. */
 fun romanize(text: String): String? {
     if (text.all { it.code < 0x250 }) return null
@@ -243,6 +312,8 @@ private fun SourceSheet(t: Track, versions: List<Lyrics.Version>) {
         val kind = when { v.words -> "word by word"; v.synced -> "synced"; else -> "plain" }
         MenuRow(if (i == pick) Icons.Check else Icons.Lyrics, "${v.source} · $kind") { Lyrics.choice[t.id] = i }
     }
+    // the look and the source order for every song live in Settings › Lyrics
+    MenuRow(Icons.Gear, "Lyrics settings") { NowPlaying.close(); com.wetune.ui.Nav.open(com.wetune.ui.Route.Settings("lyrics")) }
 }
 
 /**
@@ -321,18 +392,23 @@ fun inlineLyricsFor(t: Track): List<Lyrics.Version>? {
     return s.value
 }
 
+/** Inline lyrics' row height (dp) and size (sp) under the title: a size under the title's, so three lines never crowd. */
+const val INLINE_ROW = 26f
+const val INLINE_SP = 15
+
 /**
  * Inline lyrics in the normal sheet ([lines] = 1 or 3: previous dim, sung bright, next dim), sliding up as the song
  * moves on. Recomposes only when the sung line changes. Tapping opens full-screen lyrics.
  */
 @Composable
-fun InlineLyrics(t: Track, versions: List<Lyrics.Version>, lines: Int) {
+fun InlineLyrics(t: Track, versions: List<Lyrics.Version>, lines: Int, look: TextStyle? = null, lineHeight: androidx.compose.ui.unit.Dp = INLINE_ROW.dp, center: Boolean = false) {
     val c = WT.c
     val all = (versions.getOrNull(Lyrics.choice[t.id] ?: 0) ?: versions.first()).lines
     val pos = rememberPosition()
     val current by remember(all) { derivedStateOf { all.indexOfLast { it.ms <= pos.value + 300 + Lyrics.offset(t.id) } } }
     // regular weight, a size under the title: it reads as the words being sung, not as a second title above them
-    val style = pt(Type.row.copy(fontSize = 16.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Normal), 16, 400)
+    val style = look ?: Type.row.copy(fontSize = INLINE_SP.sp, fontWeight = androidx.compose.ui.text.font.FontWeight.Normal)
+    val brush = sungBrush()
     // as the sung line advances every line slides up one row: one line rolls over on the way, three lines scroll calmly
     // with the middle line slightly larger. Only one float animates, read in the layer.
     val roll = remember(all) { androidx.compose.animation.core.Animatable(current.toFloat()) }
@@ -342,16 +418,27 @@ fun InlineLyrics(t: Track, versions: List<Lyrics.Version>, lines: Int) {
     // lines rolled back to the old line first, then forward again), at most 1.5 s
     var landing by remember { androidx.compose.runtime.mutableIntStateOf(-1) }
     val scope = androidx.compose.runtime.rememberCoroutineScope()
-    val lineH = with(androidx.compose.ui.platform.LocalDensity.current) { 28.dp.toPx() }
+    val lineH = with(androidx.compose.ui.platform.LocalDensity.current) { lineHeight.toPx() }
+    // Settings › Lyrics › Animation: the roll is the one clock the lines' size, blur, dim and colour all read
+    val anim = lyricAnim()
+    val colors = sungColors()
+    val blurs = if (anim == "focus") rememberBlurSteps() else null
     LaunchedEffect(current, dragging, landing) {
         if (dragging) return@LaunchedEffect
         if (landing >= 0) { if (current == landing) landing = -1 else return@LaunchedEffect }
         if (kotlin.math.abs(current - roll.value) > 3f) roll.snapTo(current.toFloat()) // a seek: no long spin
-        else roll.animateTo(current.toFloat(), tween(520, easing = Motion.Standard))
+        else roll.animateTo(current.toFloat(), when (anim) {
+            "focus" -> androidx.compose.animation.core.spring(1f, 140f)
+            "breath" -> tween(breathMs((all.getOrNull(current + 1)?.ms ?: Long.MAX_VALUE / 2) - (all.getOrNull(current)?.ms ?: 0L)), easing = BreathEasing)
+            else -> tween(520, easing = Motion.Standard)
+        })
     }
     // the lines drawn are the ones around the drum's centre (the sung line, or where a drag has scrolled to)
     val centre by remember(all) { derivedStateOf { roll.value.roundToInt() } }
     val reach = if (lines == 3) 1.6f else 1f // how far from the centre (in lines) a line stays visible
+    // Settings › Lyrics › Alignment, or centred where the layout centres its title (the Capsule layout, the Canvas)
+    val align = if (center) Alignment.CenterHorizontally else lyricsAlignment()
+    val originX = when (align) { Alignment.CenterHorizontally -> 0.5f; Alignment.End -> 1f; else -> 0f }
     Box(
         Modifier.fillMaxSize().clipToBounds()
             .pointerInput(all) {
@@ -382,11 +469,11 @@ fun InlineLyrics(t: Track, versions: List<Lyrics.Version>, lines: Int) {
             // an instrumental stretch (a blank line, or before the first line): a still music note
             val music = all.getOrNull(k)?.text.isNullOrBlank() && (k == centre || all.getOrNull(k) != null)
             val raw = all.getOrNull(k)?.text ?: ""
-            val text = if (Settings.romanInline) romanize(raw) ?: raw else raw
-            val line = Modifier.fillMaxWidth().height(28.dp).graphicsLayer {
+            val text = lyricText(raw)
+            val line = Modifier.fillMaxWidth().height(lineHeight).graphicsLayer {
                     val d = k - roll.value // lines from the centre, fractional while rolling
                     val dist = kotlin.math.abs(d)
-                    translationY = d * 28.dp.toPx()
+                    translationY = d * lineHeight.toPx()
                     if (lines == 1) {
                         // one line: the lines sit on a turning drum, [step]° apart, on a radius that keeps them a line
                         // apart: the leaving one curves up and away tipping its top back, the arriving one rises from
@@ -394,38 +481,59 @@ fun InlineLyrics(t: Track, versions: List<Lyrics.Version>, lines: Int) {
                         val step = 32f
                         val deg = (d * step).coerceIn(-90f, 90f)
                         val rad = Math.toRadians(deg.toDouble())
-                        val radius = 28.dp.toPx() / kotlin.math.sin(Math.toRadians(step.toDouble())).toFloat()
+                        val radius = lineHeight.toPx() / kotlin.math.sin(Math.toRadians(step.toDouble())).toFloat()
                         translationY = radius * kotlin.math.sin(rad).toFloat()
                         rotationX = -deg
                         val s = 1f - 0.15f * (1f - kotlin.math.cos(rad).toFloat())
                         scaleX = s; scaleY = s
-                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f) // lines are start-aligned
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(originX, 0.5f) // from the lines' own side
                         cameraDistance = 10f * density
                     } else {
                         // three lines: a calm scroll; the line arriving in the middle grows a little, the one leaving settles back
-                        val s = 1f - 0.1f * dist.coerceAtMost(1f)
+                        // (Focus 0.92, Breath 0.95, the others 0.90)
+                        val s = 1f - (when (anim) { "focus" -> 0.08f; "breath" -> 0.05f; else -> 0.1f }) * dist.coerceAtMost(1f)
                         scaleX = s; scaleY = s
-                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f) // lines are start-aligned
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(originX, 0.5f) // from the lines' own side
                     }
-                    alpha = (reach - dist).coerceIn(0f, 1f) * (1f - 0.62f * dist.coerceAtMost(1f)) // fades out at the rim; neighbours dim
+                    // fades out at the rim; neighbours dim (Breath: to 0.65)
+                    alpha = (reach - dist).coerceIn(0f, 1f) * (1f - (if (anim == "breath") 0.35f else 0.62f) * dist.coerceAtMost(1f))
+                    if (blurs != null) renderEffect = blurs.at(dist.coerceAtMost(1f)) // Focus: neighbours 1 dp out of focus
                 }
             val words = all.getOrNull(k)?.words
-            if (music) Txt("♪", style.copy(fontSize = style.fontSize * 1.25f), line.wrapContentHeight(Alignment.CenterVertically), color = c.on.copy(alpha = 0.8f))
+            val at = Modifier.wrapContentWidth(align)
+            if (music) Txt("♪", style.copy(fontSize = style.fontSize * 1.25f), line.wrapContentHeight(Alignment.CenterVertically).then(at), color = c.on.copy(alpha = 0.8f))
+            else if (anim != "classic") {
+                // the sung line word by word as in full-screen lyrics (romanized text has no word timings: line timing)
+                val ws = words?.takeIf { k == current && !dragging && Settings.lyricsWords && text == raw }
+                val shown = remember(text, ws) { ws?.joinToString("") { it.text } ?: text }
+                val start = all.getOrNull(k)?.ms ?: 0L
+                LyricLine(
+                    shown, ws, style, colors, anim, { 1f - kotlin.math.abs(k - roll.value) }, pos, t.id, start, all.getOrNull(k + 1)?.ms ?: (start + 4000L),
+                    line.wrapContentHeight(Alignment.CenterVertically).then(at), lift = 1.dp, maxLines = 1,
+                )
+            }
             // the sung line fills word by word, as in full-screen lyrics (romanized text has no word timings: plain)
-            else if (k == current && !dragging && Settings.lyricsWords && words != null && text == raw) Karaoke(words, t.id, style, line.wrapContentHeight(Alignment.CenterVertically), lines = 1)
-            else Txt(text, style, line.wrapContentHeight(Alignment.CenterVertically), color = c.on)
+            else if (k == current && !dragging && Settings.lyricsWords && words != null && text == raw) Karaoke(words, t.id, style, line.wrapContentHeight(Alignment.CenterVertically).then(at), lines = 1)
+            // the gradient follows the roll: the line arriving in the middle fades into it as the one leaving fades out
+            else LyricText(text, style, brush, { 1f - kotlin.math.abs(k - roll.value) }, line.wrapContentHeight(Alignment.CenterVertically).then(at), maxLines = 1)
         }
     }
 }
 
-/** While a song's lyrics load: "Loading lyrics…", gently pulsing, where the lines will appear. */
+/**
+ * While a song's lyrics load: "Loading lyrics…", gently pulsing, where the lines will appear, on their side (Settings ›
+ * Lyrics › Alignment, or centred where the layout centres its title, as [InlineLyrics]).
+ */
 @Composable
-fun InlineLoading() {
+fun InlineLoading(center: Boolean = false) {
     val c = WT.c
     val pulse by androidx.compose.animation.core.rememberInfiniteTransition(label = "loading")
         .animateFloat(0.35f, 0.75f, androidx.compose.animation.core.infiniteRepeatable(tween(900, easing = Motion.Standard), androidx.compose.animation.core.RepeatMode.Reverse), label = "a")
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
-        Txt("Loading lyrics…", pt(Type.row.copy(fontSize = 15.sp), 15, 500), Modifier.graphicsLayer { alpha = pulse }, color = c.on)
+    val at = when (if (center) Alignment.CenterHorizontally else lyricsAlignment()) {
+        Alignment.CenterHorizontally -> Alignment.Center; Alignment.End -> Alignment.CenterEnd; else -> Alignment.CenterStart
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = at) {
+        Txt("Loading lyrics…", Type.row.copy(fontSize = INLINE_SP.sp), Modifier.graphicsLayer { alpha = pulse }, color = c.on)
     }
 }
 
@@ -442,13 +550,101 @@ internal fun ToolPill(text: String, on: Boolean, ic: com.wetune.ui.Ic? = null, m
     val dim by androidx.compose.animation.core.animateFloatAsState(if (enabled) 1f else 0.4f, Motion.small(), label = "pill")
     Row(
         modifier.height(36.dp).clip(androidx.compose.foundation.shape.RoundedCornerShape(10.dp)).background(bg)
-            .then(if (enabled) Modifier.press(text, scale = 0.95f, onClick = onClick) else Modifier.semantics { contentDescription = "$text, unavailable"; disabled() })
+            .then(if (enabled) Modifier.press(text, shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp), onClick = onClick) else Modifier.semantics { contentDescription = "$text, unavailable"; disabled() })
             .padding(horizontal = 10.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center,
     ) {
         Row(Modifier.graphicsLayer { alpha = dim }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (ic != null) com.wetune.ui.Icon(ic, fg, 16.dp)
-            Txt(text, pt(Type.sub.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), 13, 600), color = fg)
+            if (ic != null) com.wetune.ui.Icon(ic, fg, 16.dp, icModifier)
+            Txt(text, Type.sub.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = fg)
         }
     }
+}
+
+/**
+ * The sung line's style: the cover colour chosen (see [sungStops]), lifted to 4.5:1 on what the controls read on;
+ * plain foreground for White or until the cover's colours are known.
+ */
+@Composable
+private fun sung(style: TextStyle): TextStyle = sungBrush()?.let { style.copy(brush = it) } ?: style.copy(color = WT.c.on)
+
+/** The sung line's gradient alone (see [sung]); null until the cover's colours are known, or for White. */
+@Composable
+internal fun sungBrush(): Brush? {
+    val c = WT.c
+    val art = com.wetune.Playback.current?.art
+    val cs = coverColors(art) ?: return null
+    // in Now Playing: each stop to 4.5:1 on the hardest spot the controls read on
+    val bg = LocalBehind.current?.bg ?: coverTones(cs)?.second?.let { cardTint(art).compositeOver(it) } ?: return null
+    return sungBrushOf(Settings.lyricsSung, cs, bg, c.on.luminance() > 0.5f)
+}
+
+/** The sung line's colours (see [sung]) as stops, for the lyric animations that lay their own gradient; null for White. */
+@Composable
+internal fun sungColors(): List<Color>? {
+    val art = com.wetune.Playback.current?.art
+    val cs = coverColors(art) ?: return null
+    val bg = LocalBehind.current?.bg ?: coverTones(cs)?.second?.let { cardTint(art).compositeOver(it) } ?: return null
+    val onDark = WT.c.on.luminance() > 0.5f
+    val key = Settings.lyricsSung
+    return remember(key, cs, bg, onDark) { sungStops(key, cs, bg, onDark) }
+}
+
+/** [sungStops] as a brush: a gradient for Gradient, a plain fill for one colour; null for White (plain text). */
+@Composable
+internal fun sungBrushOf(key: String, cs: List<Color>, bg: Color, onDark: Boolean): Brush? = remember(key, cs, bg, onDark) {
+    sungStops(key, cs, bg, onDark)?.let { if (it.size >= 2) Brush.horizontalGradient(it) else androidx.compose.ui.graphics.SolidColor(it.single()) }
+}
+
+/** Settings › Lyrics › Title and sung line: the cover's colour the Now Playing title and the sung lyric line wear. */
+val SungColors = listOf("cover" to "Gradient", "accent" to "Accent", "dominant" to "Dominant", "vibrant" to "Vibrant", "muted" to "Muted", "white" to "White")
+
+/**
+ * The colours of choice [key] (see [SungColors]) for a cover sampled as [cs], each lifted to 4.5:1 on [bg] (toward
+ * white for light text [onDark], black for dark): Gradient = the "Thread" stops ([threadStops]); Accent = the controls'
+ * accent ([liftTone]); Dominant / Muted = the card's tones ([coverTones]); Vibrant = the accent at full colour. Null for
+ * White, or with too few samples. An unknown saved key reads as Gradient (the old "cover" and "white" are kept as is).
+ */
+fun sungStops(key: String, cs: List<Color>, bg: Color, onDark: Boolean): List<Color>? {
+    val toward = if (onDark) Color.White else Color.Black
+    val (accent, dominant, muted) = coverTones(cs) ?: return null
+    val tone = when (key) {
+        "white" -> return null
+        "accent" -> liftTone(accent, onDark)
+        "dominant" -> dominant
+        "muted" -> muted
+        // a grey cover stays grey (forcing saturation on hue 0 would make it red)
+        "vibrant" -> com.wetune.ui.reshade(accent, { if (it < 0.08f) it else maxOf(it, 0.85f) }, { if (onDark) 1f else minOf(it, 0.5f) })
+        else -> return threadStops(cs, bg, onDark).takeIf { it.size >= 2 }
+    }
+    return listOf(com.wetune.ui.liftToContrast(tone, bg, toward))
+}
+
+/**
+ * A lyric line in plain [WT.c.on] with the sung gradient laid over it at [hot] (0..1, read in the draw phase only), so a
+ * line eases into and out of the gradient with its own highlight animation. Switching the style instead snapped the
+ * leaving line to plain white while it was still bright.
+ */
+@Composable
+private fun LyricText(text: String, style: TextStyle, brush: Brush?, hot: () -> Float, modifier: Modifier = Modifier, maxLines: Int = Int.MAX_VALUE) {
+    var layout by remember { mutableStateOf<androidx.compose.ui.text.TextLayoutResult?>(null) }
+    BasicText(
+        text,
+        modifier.drawWithContent {
+            drawContent()
+            val k = hot().coerceIn(0f, 1f)
+            val l = layout
+            if (brush != null && l != null && k > 0f) drawText(l, brush, alpha = k, shadow = androidx.compose.ui.graphics.Shadow.None)
+        },
+        style.copy(color = WT.c.on), onTextLayout = { layout = it },
+        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis, maxLines = maxLines, softWrap = maxLines > 1,
+    )
+}
+
+/** Settings › Lyrics › Alignment as a column alignment. */
+fun lyricsAlignment(): Alignment.Horizontal = when (Settings.lyricsAlign) { "center" -> Alignment.CenterHorizontally; "end" -> Alignment.End; else -> Alignment.Start }
+
+/** Settings › Lyrics › Alignment for wrapped lines. */
+fun lyricsTextAlign(): androidx.compose.ui.text.style.TextAlign = when (Settings.lyricsAlign) {
+    "center" -> androidx.compose.ui.text.style.TextAlign.Center; "end" -> androidx.compose.ui.text.style.TextAlign.End; else -> androidx.compose.ui.text.style.TextAlign.Start
 }

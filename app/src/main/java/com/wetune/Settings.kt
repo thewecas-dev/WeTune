@@ -30,10 +30,7 @@ object Settings {
     var bgNoise by IntPref("bg_noise", 50) // the app background's grain, 0..100 % (50 = the original look)
     var bgColor by IntPref("bg_color", 50) // how much of the app background's colour wash shows, 0..100 % (50 = the original look)
     var bgBlur by IntPref("bg_blur", 50) // the app background's colour wash: how soft and spread, 0..100 % (50 = the original look)
-    var textScale by IntPref("text_scale", 100) // app text size, % of the system font size
-    var startTab by Str("start_tab", "home") // the tab WeTune opens on: home | library
-    var lyricsRoman by Bool("lyrics_roman", false) // show a Latin-letter reading under each lyric line
-    var romanInline by Bool("roman_inline", false) // the one-line lyric above the seek bar in Latin letters
+    var lyricsRoman by Bool("lyrics_roman", false) // lyrics in Latin letters on every screen (full lyrics: a reading under each line)
     var romanKeep by Str("roman_keep", "") // scripts the reader knows, left as written (comma-separated, see lyricScript): TAMIL,DEVANAGARI,…
     var lyricsWords by Bool("lyrics_words", true) // prefer word-by-word lyrics and light them up letter by letter
     var lyricsOrder by Str("lyrics_order", "") // lyric sources in the order to prefer, comma-separated; "" = automatic (best match)
