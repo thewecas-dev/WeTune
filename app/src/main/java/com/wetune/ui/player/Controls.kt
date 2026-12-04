@@ -114,12 +114,7 @@ fun LikeButton(t: Track) {
     val c = WT.c
     val liked = Library.isLiked(t)
     val label = if (liked) "Liked. Remove from liked songs" else "Like"
-    // Expressive: the same 40dp circle as the more button beside it, in a 48dp touch target
-    if (material) Box(Modifier.size(48.dp).press(label, scale = 0.9f) { Library.toggleLike(t) }, contentAlignment = Alignment.Center) {
-        Box(Modifier.size(40.dp).background(c.chip, CircleShape), contentAlignment = Alignment.Center) {
-            Icon(if (liked) MaterialIcons.Heart else MaterialIcons.HeartOutline, if (liked) c.liked else c.on, 19.dp)
-        }
-    } else Box(Modifier.size(44.dp).press(label, scale = 0.88f) { Library.toggleLike(t) }, contentAlignment = Alignment.Center) {
+    Box(Modifier.size(44.dp).likePop(liked, c.liked, 32.dp, t.id).press(label, scale = 0.88f) { Library.toggleLike(t) }, contentAlignment = Alignment.Center) {
         Box(Modifier.size(32.dp).background(c.chip, CircleShape), contentAlignment = Alignment.Center) {
             Icon(if (liked) Icons.Heart else Icons.HeartOutline, if (liked) c.liked else c.on, 17.dp)
         }
@@ -139,22 +134,45 @@ fun RoundBtn(apple: Ic, mat: Ic, label: String, onClick: () -> Unit) {
 }
 
 /**
- * Seek bar + elapsed / −remaining (+ quality badge). Owns the position polling so only this leaf redraws 4×/s; the
- * fill is drawn in the draw phase. Drag scrubs locally and seeks on release.
+ * The seek gesture and position every seek look shares (the bar, the tile deck's slot, the capsules): [frac] is read in
+ * the draw phase only, [shownMs] in whole seconds; [input] is the semantics + [barGesture] to put on the touch area.
  */
+internal class Seek(
+    val frac: androidx.compose.runtime.State<Float>,
+    val shownMs: Long,
+    val dragging: Boolean,
+    val grow: androidx.compose.animation.core.Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
+    val bubble: androidx.compose.animation.core.Animatable<Float, androidx.compose.animation.core.AnimationVector1D>,
+    val best: com.wetune.youtube.BestPart.Range?,
+    val input: Modifier,
+)
+
+/** Owns the position polling, so only the seek look redraws 4×/s. [map]: a touch at x px on a bar width px wide → 0..1. */
 @Composable
-fun SeekBar(badge: Boolean, modifier: Modifier = Modifier, previewFrac: Float? = null) {
-    val c = WT.c
+internal fun rememberSeek(previewFrac: Float? = null, map: (x: Float, w: Int) -> Float = { x, w -> x / w }): Seek {
     val pos = rememberPosition()
-    var scrub by remember { mutableStateOf<Float?>(null) }
+    // [fill] shows instead of the playhead from touch-down until a seek lands: it glides to a tap, follows a drag
+    val fill = remember { androidx.compose.animation.core.Animatable(0f) }
+    var holding by remember { mutableStateOf(false) }
+    // the track thickens 7 → 12 dp the moment a finger lands, and a time bubble rides above it (draw phase only)
+    val grow = remember { androidx.compose.animation.core.Animatable(0f) }
+    val bubble = remember { androidx.compose.animation.core.Animatable(0f) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val finger = remember { floatArrayOf(0f) } // where the finger last was, 0..1
     // after a seek the thumb holds where it was let go until the player gets there (a seek fades out first, ~¼ s)
     var target by remember { mutableStateOf<Long?>(null) }
     LaunchedEffect(target, Playback.clock) {
         val to = target ?: return@LaunchedEffect
-        if (kotlin.math.abs(Playback.clock.pos - to) < 1_500) { scrub = null; target = null }
+        if (kotlin.math.abs(Playback.clock.pos - to) < 1_500) { holding = false; target = null }
     }
-    LaunchedEffect(target) { if (target != null) { kotlinx.coroutines.delay(3_000); scrub = null; target = null } } // never stuck
-    fun seekTo(frac: Float) { val ms = (frac * Playback.duration()).toLong(); scrub = frac; target = ms; Playback.seek(ms) }
+    LaunchedEffect(target) { if (target != null) { kotlinx.coroutines.delay(3_000); holding = false; target = null } } // never stuck
+    fun playhead() = Playback.knownDuration.let { d -> if (d > 0) (pos.value.toFloat() / d).coerceIn(0f, 1f) else 0f }
+    fun glideTo(frac: Float, spec: androidx.compose.animation.core.AnimationSpec<Float>) {
+        val from = if (holding) null else playhead()
+        holding = true // at once, so a cancel right after always wins
+        scope.launch { if (from != null) fill.snapTo(from); fill.animateTo(frac, spec) }
+    }
+    fun seekTo(frac: Float) { val ms = (frac * Playback.duration()).toLong(); glideTo(frac, Motion.glide); target = ms; Playback.seek(ms) }
     // the song's best part (YouTube's "most replayed" stretch), for the bar and double tap; null when it has none
     val bestAt = androidx.compose.runtime.produceState<com.wetune.youtube.BestPart.Range?>(null, Playback.current?.id) {
         val t = Playback.current
@@ -343,57 +361,63 @@ fun Transport(modifier: Modifier = Modifier, sides: () -> Float = { 0f }, play: 
         // Lyrics / Queue buttons still land there in full screen. They remain in the queue's pills either way.
         val sides = Settings.npShuffleRepeat
         val (sw, sh) = sideButtonSize
-        if (sides) Box(fadeSides) { ModeButton(if (mat) MaterialIcons.Shuffle else Icons.Shuffle, "Shuffle", Playback.shuffle) { Playback.toggleShuffle() } }
+        if (sides) Box(fadeSides) { ModeButton(Icons.Shuffle, "Shuffle", Playback.shuffle) { Playback.toggleShuffle() } }
         else Spacer(Modifier.size(sw, sh))
-        if (mat) {
-            Tonal(MaterialIcons.Prev, "Previous") { Playback.prev() }
-            if (!play) Spacer(Modifier.size(96.dp, 66.dp)) else Box(
-                // press first so the depth shrinks with the button
-                Modifier.size(96.dp, 66.dp).press(if (playing) "Pause" else "Play", scale = 0.94f) { Playback.toggle() }
-                    .depth(RoundedCornerShape(24.dp)).clip(RoundedCornerShape(24.dp)).background(c.primary),
-                contentAlignment = Alignment.Center,
-            ) { Icon(if (playing) MaterialIcons.Pause else MaterialIcons.Play, c.onPrimary, 34.dp) }
-            Tonal(MaterialIcons.Next, "Next") { Playback.next() }
-        } else {
-            Glyph(Icons.Prev, "Previous", 60.dp, 38.dp) { Playback.prev() }
-            if (!play) Spacer(Modifier.size(64.dp)) else Glyph(if (playing) Icons.Pause else Icons.Play, if (playing) "Pause" else "Play", 64.dp, 42.dp, lift = true) { Playback.toggle() }
-            Glyph(Icons.Next, "Next", 60.dp, 38.dp) { Playback.next() }
-        }
+        Glyph(Icons.Prev, "Previous", 60.dp, 38.dp) { Playback.prev() }
+        if (!play) Spacer(Modifier.size(64.dp)) else Box(
+            Modifier.size(64.dp).press(if (playing) "Pause" else "Play", feel = com.wetune.ui.Feel.Toggle, shape = CircleShape) { Playback.toggle() },
+            contentAlignment = Alignment.Center,
+        ) { GlyphDepth(42.dp) { com.wetune.ui.PlayPauseIcon(playing, it, 42.dp) }; com.wetune.ui.PlayPauseIcon(playing, WT.c.on, 42.dp) }
+        Glyph(Icons.Next, "Next", 60.dp, 38.dp) { Playback.next() }
         val mode = Playback.repeat
-        val ic = when { mode == Player.REPEAT_MODE_ONE -> if (mat) MaterialIcons.RepeatOne else Icons.RepeatOne; mat -> MaterialIcons.Repeat; else -> Icons.Repeat }
+        val ic = Icons.Repeat
         if (sides) Box(fadeSides) {
-            ModeButton(ic, when (mode) { Player.REPEAT_MODE_ONE -> "Repeat one"; Player.REPEAT_MODE_ALL -> "Repeat all"; else -> "Repeat" }, mode != Player.REPEAT_MODE_OFF) { Playback.cycleRepeat() }
+            ModeButton(ic, when (mode) { Player.REPEAT_MODE_ONE -> "Repeat one"; Player.REPEAT_MODE_ALL -> "Repeat all"; else -> "Repeat" }, mode != Player.REPEAT_MODE_OFF, one = mode == Player.REPEAT_MODE_ONE) { Playback.cycleRepeat() }
         } else Spacer(Modifier.size(sw, sh))
     }
 }
 
 /** Width × height of shuffle / repeat: where Lyrics and Queue land in full screen. */
-val sideButtonSize: Pair<Dp, Dp> get() = if (material) 48.dp to 48.dp else 40.dp to 44.dp
-/** Width (Apple; Material segments share the row) × height of a Lyrics · Audio · Queue button. */
-// Lyrics · Audio · Queue: compact in both styles (Expressive's pills no longer stretch a third of the row each), the
-// same 44dp tall, so the row sits in the same place whichever style
+val sideButtonSize: Pair<Dp, Dp> get() = 40.dp to 44.dp
+/** Width × height of a Lyrics · Audio · Queue button. */
 val actionButtonSize: Pair<Dp, Dp> get() = 56.dp to 44.dp
 
 @Composable
-private fun Glyph(ic: Ic, label: String, box: Dp, size: Dp, lift: Boolean = false, onClick: () -> Unit) =
-    Box(Modifier.size(box).press(label, scale = 0.86f, onClick = onClick), contentAlignment = Alignment.Center) {
-        if (lift) GlyphDepth(ic, size)
+private fun Glyph(ic: Ic, label: String, box: Dp, size: Dp, onClick: () -> Unit) =
+    Box(Modifier.size(box).press(label, onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(ic, WT.c.on, size)
     }
 
+/**
+ * Shuffle / repeat, "soft chip": the icon never moves. A press shrinks it to 0.94 under a 10 % hue wash; turned on, an
+ * 18 % cover-hue chip fades in behind it and the icon eases to the cover hue over 220 ms. [one] (repeat one) fades its
+ * "1" in over the plain repeat icon, no pop.
+ */
 @Composable
-private fun Tonal(ic: Ic, label: String, onClick: () -> Unit) =
-    Box(Modifier.size(56.dp).clip(CircleShape).background(WT.c.chip).press(label, scale = 0.9f, onClick = onClick), contentAlignment = Alignment.Center) { Icon(ic, WT.c.on, 28.dp) }
-
-@Composable
-private fun ModeButton(ic: Ic, label: String, on: Boolean, onClick: () -> Unit) {
+private fun ModeButton(ic: Ic, label: String, on: Boolean, one: Boolean = false, onClick: () -> Unit) {
     val c = WT.c
+    val hue = accent()
+    val chip = remember { androidx.compose.animation.core.Animatable(if (on) 1f else 0f) }
+    LaunchedEffect(on) { chip.animateTo(if (on) 1f else 0f, com.wetune.ui.Motion.chip) }
+    val ink by androidx.compose.animation.animateColorAsState(if (on) hue else c.onSecondary, tween(220), label = "mode")
+    val oneA by androidx.compose.animation.core.animateFloatAsState(if (one) 1f else 0f, tween(220), label = "one")
+    val size = 21.dp
     Box(
-        Modifier.size(if (material) 48.dp else 40.dp, 44.dp).press(label, scale = 0.88f, onClick = onClick)
+        Modifier.size(40.dp, 44.dp)
+            .drawBehind { if (chip.value > 0f) drawRoundRect(hue.copy(alpha = 0.18f * chip.value), cornerRadius = CornerRadius(tileR.toPx())) }
+            .press(label, feel = com.wetune.ui.Feel.Toggle, shape = RoundedCornerShape(tileR), onClick = onClick)
             .semantics { stateDescription = if (on) "On" else "Off" },
         contentAlignment = Alignment.Center,
-    ) { Icon(ic, if (on) c.on else c.onSecondary, if (material) 22.dp else 21.dp) }
+    ) {
+        Icon(ic, ink, size)
+        // the repeat-one glyph over the plain one: their arrows coincide, so only the "1" fades
+        if (oneA > 0f) Icon(Icons.RepeatOne, ink, size, Modifier.graphicsLayer { alpha = oneA })
+    }
 }
+
+/** The cover hue inside Now Playing ([LocalAccent]), else the content colour. */
+@Composable
+internal fun accent(): Color = com.wetune.ui.LocalAccent.current.takeOrElse { WT.c.on }
 
 /**
  * Lyrics · Audio · Queue, icons only (spec §6). Only Audio is drawn here: Lyrics and Queue are [PanelButton]s the
@@ -460,13 +484,16 @@ fun QueuePills(modifier: Modifier = Modifier) {
     val c = WT.c
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items.forEachIndexed { i, (ic, text, on) ->
-            val (offBg, fg) = pillColors(on, c)
+            val (offBg, fgTo) = pillColors(on, c)
+            // on / off eases instead of snapping (220 ms, as shuffle / repeat's icon)
+            val bg by androidx.compose.animation.animateColorAsState(if (on) Color.White else offBg, tween(220), label = "pill")
+            val fg by androidx.compose.animation.animateColorAsState(fgTo, tween(220), label = "pillInk")
             val shape = RoundedCornerShape(10.dp)
             Row(
-                // one layout for both styles: equal thirds, filled (Material only keeps its own icons)
+                // equal thirds, filled
                 Modifier.weight(1f).height(36.dp).clip(shape)
-                    .background(if (on) Color.White else offBg)
-                    .press(text, scale = 0.95f, onClick = { actions[i]() })
+                    .drawBehind { drawRect(bg) }
+                    .press(text, shape = shape, onClick = { actions[i]() })
                     .semantics { stateDescription = if (on) "On" else "Off" },
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),

@@ -89,7 +89,11 @@ fun depthAlpha(dark: Boolean, strength: Float = 1f) = ((if (dark) 0.34f else 0.2
  * dropped. Needs real blur, so Android 12+ only; the blur is a layer effect, redrawn only when the glyph changes.
  */
 @Composable
-fun GlyphDepth(ic: Ic, size: Dp, strength: Float = 1f) {
+fun GlyphDepth(ic: Ic, size: Dp, strength: Float = 1f) = GlyphDepth(size, strength) { Icon(ic, it, size) }
+
+/** [GlyphDepth] for a glyph drawn by hand (the morphing play / pause): [glyph] draws it in the colour it is given. */
+@Composable
+fun GlyphDepth(size: Dp, strength: Float = 1f, glyph: @Composable (Color) -> Unit) {
     if (android.os.Build.VERSION.SDK_INT < 31) return
     val a = depthAlpha(WT.c.dark, strength)
     // room around the glyph so the blur isn't cut at the layer's edge
@@ -99,7 +103,7 @@ fun GlyphDepth(ic: Ic, size: Dp, strength: Float = 1f) {
             renderEffect = BlurEffect(5.dp.toPx(), 5.dp.toPx(), TileMode.Decal)
         },
         contentAlignment = androidx.compose.ui.Alignment.Center,
-    ) { Icon(ic, Color.Black.copy(alpha = a), size) }
+    ) { glyph(Color.Black.copy(alpha = a)) }
 }
 
 /** One-off form for things drawn by hand (the tab bar's sliding pill): a shadow under [rect] with corner [radius]. */

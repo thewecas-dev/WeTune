@@ -155,7 +155,7 @@ fun QueuePanel(modifier: Modifier = Modifier) {
                             )
                         }
                         // long-press: the same song menu as everywhere else
-                        .press(if (current) "${t.title}, playing" else "Play ${t.title}", onLongClick = { com.wetune.ui.TrackMenu.show(t) }, scale = 0.985f) { Playback.skipTo(i) }
+                        .press(if (current) "${t.title}, playing" else "Play ${t.title}", onLongClick = { com.wetune.ui.TrackMenu.show(t) }, feel = com.wetune.ui.Feel.Row) { Playback.skipTo(i) }
                         .semantics {
                             customActions = listOfNotNull(
                                 CustomAccessibilityAction("Remove from queue") { Playback.remove(idx); true },

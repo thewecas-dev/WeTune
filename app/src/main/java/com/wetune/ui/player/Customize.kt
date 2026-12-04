@@ -355,6 +355,13 @@ fun Slider(value: Int, range: IntRange, label: String, mark: Int? = null, onRese
             change.value(v)
         }
     }
+    // the knob's drawn spot: glides to a tap, follows a drag, glides back if the touch turns into a scroll; it only
+    // sets the value once the finger lifts or slides, so scrolling past a slider never changes it
+    val shown = remember { androidx.compose.animation.core.Animatable(frac) }
+    val held = remember { booleanArrayOf(false) }
+    val downAt = remember { floatArrayOf(0f, 1f) } // the finger's last x, the width
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    androidx.compose.runtime.LaunchedEffect(frac) { shown.animateTo(frac, if (held[0]) Motion.follow else Motion.glide) }
     Box(
         Modifier.fillMaxWidth().height(32.dp)
             .semantics {
@@ -362,17 +369,24 @@ fun Slider(value: Int, range: IntRange, label: String, mark: Int? = null, onRese
                 progressBarRangeInfo = ProgressBarRangeInfo(value.toFloat(), range.first.toFloat()..range.last.toFloat())
                 setProgress { v -> onChange(v.roundToInt().coerceIn(range)); true }
             }
-            // tap to jump there; double-tap: back to the default
-            .pointerInput(range) {
-                detectTapGestures(
-                    onDoubleTap = { reset.value?.let { r -> haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); r() } },
-                    onTap = { set(it.x, size.width) },
-                )
-            }
-            .pointerInput(range) { detectHorizontalDragGestures { ch, _ -> ch.consume(); set(ch.position.x, size.width) } }
+            // touch: the knob glides there; double-tap: back to the default
+            .barGesture(
+                onDoubleTap = reset.value?.let { r -> { haptics.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); r() } },
+                onDown = { x, w ->
+                    held[0] = true; downAt[0] = x; downAt[1] = w.toFloat()
+                    val r = 12.dp.value * density
+                    scope.launch { shown.animateTo(((x - r) / (w - 2 * r).coerceAtLeast(1f)).coerceIn(0f, 1f), Motion.glide) }
+                },
+                onMove = { x, w -> downAt[0] = x; set(x, w) },
+                onUp = { cancelled ->
+                    held[0] = false
+                    if (!cancelled) set(downAt[0], downAt[1].toInt())
+                    scope.launch { shown.animateTo((latest.value - range.first).toFloat() / span, Motion.glide) }
+                },
+            )
             .drawBehind {
                 val cy = size.height / 2; val r = 12.dp.toPx(); val track = 4.dp.toPx()
-                val x = r + (size.width - 2 * r) * frac
+                val x = r + (size.width - 2 * r) * shown.value
                 drawRoundRect(c.surfaceHigh, Offset(0f, cy - track / 2), Size(size.width, track), CornerRadius(track / 2))
                 drawRoundRect(c.on, Offset(0f, cy - track / 2), Size(x, track), CornerRadius(track / 2))
                 if (mark != null && mark in range) {
@@ -475,7 +489,7 @@ private fun OrderButton(ic: com.wetune.ui.Ic, label: String, enabled: Boolean, o
     val c = WT.c
     Box(
         Modifier.size(40.dp).graphicsLayer { alpha = if (enabled) 1f else 0.3f }
-            .then(if (enabled) Modifier.press(label, scale = 0.85f, onClick = onClick) else Modifier),
+            .then(if (enabled) Modifier.press(label, onClick = onClick) else Modifier),
         contentAlignment = Alignment.Center,
     ) { Icon(ic, c.on, 16.dp) }
 }

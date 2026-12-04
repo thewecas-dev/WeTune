@@ -436,7 +436,7 @@ private fun CardRow(x: Card, modifier: Modifier) {
     val c = WT.c
     val round = x.browseId.startsWith("UC") || x.subtitle.startsWith("Artist")
     Row(
-        modifier.fillMaxWidth().height(72.dp).press(x.title, scale = 0.985f) { Nav.open(Route.Collection(x)) }.padding(horizontal = 16.dp),
+        modifier.fillMaxWidth().height(72.dp).press(x.title) { Nav.open(Route.Collection(x)) }.padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Cover(x.art, 56.dp, if (round) 28.dp else 8.dp)

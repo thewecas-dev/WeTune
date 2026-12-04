@@ -26,6 +26,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -149,7 +150,7 @@ private fun TabCapsule(foldProvider: () -> Float) {
         )
         if (fold > 0.01f) Box(
             Modifier.fillMaxSize().graphicsLayer { alpha = (foldProvider() * 1.8f - 0.8f).coerceIn(0f, 1f) }
-                .press("Tabs, current: ${Nav.tab.label}. Show all tabs") { Dock.folded = false },
+                .press("Tabs, current: ${Nav.tab.label}. Show all tabs", shape = androidx.compose.foundation.shape.CircleShape) { Dock.folded = false },
             contentAlignment = Alignment.Center,
         ) {
             Box(Modifier.size(48.dp).depth(CircleShape, 0.8f, blur = 6.dp, drop = 2.dp).background(c.primary, CircleShape), contentAlignment = Alignment.Center) { Icon(Nav.tab.ic, c.onPrimary, 22.dp) }
@@ -168,13 +169,14 @@ private fun WidthOfScreen(): Dp = androidx.compose.ui.platform.LocalConfiguratio
 @Composable
 private fun TabRow(modifier: Modifier) {
     val c = WT.c
-    val p = animateFloatAsState(Tab.entries.indexOf(Nav.tab).toFloat(), Motion.fold(), label = "tabs")
+    val p = animateFloatAsState(Tab.entries.indexOf(Nav.tab).toFloat(), Motion.tab, label = "tabs")
     val gap = 4.dp
     val geo = remember { TabGeometry() }
     Layout(
         modifier = modifier.drawBehind {
             geo.update(size.width, p.value, gap.toPx())
-            val i = p.value.toInt().coerceIn(0, 3); val j = (i + 1).coerceAtMost(3); val f = p.value - i
+            // the spring settles with a little give: past either end it carries on along the nearest pair of tabs
+            val i = kotlin.math.floor(p.value).toInt().coerceIn(0, 2); val j = i + 1; val f = p.value - i
             val left = lerp(geo.left[i], geo.left[j], f)
             val width = lerp(geo.width[i], geo.width[j], f)
             // the pill sits on the capsule like the logo's dot on its disc: a small shadow straight down
@@ -205,11 +207,20 @@ private class TabGeometry {
 @Composable
 private fun TabItem(t: Tab, on: () -> Float) {
     val c = WT.c
+    // the newly chosen tab's icon pops in from 0.82 (not on first show)
+    val selected = Nav.tab == t
+    val pop = remember { androidx.compose.animation.core.Animatable(1f) }
+    val was = remember { booleanArrayOf(selected) }
+    LaunchedEffect(selected) {
+        val arrived = selected && !was[0]
+        was[0] = selected
+        if (arrived) { pop.snapTo(0.82f); pop.animateTo(1f, Motion.tabPop) }
+    }
     Layout(
-        modifier = Modifier.fillMaxHeight().press(t.label, scale = 0.94f) { Nav.select(t) },
+        modifier = Modifier.fillMaxHeight().press(t.label, scale = 0.94f, shape = androidx.compose.foundation.shape.CircleShape) { Nav.select(t) },
         content = {
-            Icon(t.ic, if (c.dark) Color.White.copy(alpha = 0.78f) else Color(0xFF8E8E93), 21.dp, Modifier.graphicsLayer { alpha = 1f - on() })
-            Icon(t.ic, c.onPrimary, 21.dp, Modifier.graphicsLayer { alpha = on() })
+            Icon(t.ic, if (c.dark) Color.White.copy(alpha = 0.78f) else Color(0xFF8E8E93), 21.dp, Modifier.graphicsLayer { alpha = 1f - on(); scaleX = pop.value; scaleY = pop.value })
+            Icon(t.ic, c.onPrimary, 21.dp, Modifier.graphicsLayer { alpha = on(); scaleX = pop.value; scaleY = pop.value })
             Txt(t.label, Type.button.copy(fontSize = Type.tile.fontSize), Modifier.graphicsLayer { alpha = on() }, color = c.onPrimary)
         },
     ) { ms, cons ->

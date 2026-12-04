@@ -29,6 +29,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.sp
 import com.wetune.ui.Motion
+import com.wetune.ui.barGesture
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -74,6 +75,7 @@ import com.wetune.ui.Type
 import com.wetune.ui.WT
 import com.wetune.ui.press
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
@@ -200,6 +202,14 @@ private fun Volume() {
         onDispose { ctx.unregisterReceiver(r) }
     }
     fun set(f: Float) { val v = (f * max).roundToInt().coerceIn(0, max); vol = v; am.setStreamVolume(AudioManager.STREAM_MUSIC, v, 0) }
+    // the drawn level glides to a tap and follows a drag; the track thickens while touched, like the seek bar. The
+    // volume is set once the finger slides or lifts, so a touch that turns into a scroll changes nothing
+    val shown = remember { androidx.compose.animation.core.Animatable(vol.toFloat() / max) }
+    val grow = remember { androidx.compose.animation.core.Animatable(0f) }
+    val held = remember { booleanArrayOf(false) }
+    val last = remember { floatArrayOf(0f, 1f) } // the finger's last x, the width
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    androidx.compose.runtime.LaunchedEffect(vol) { shown.animateTo(vol.toFloat() / max, if (held[0]) Motion.follow else Motion.glide) }
     Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Icon(Icons.VolLow, c.onSecondary, 18.dp)
         Box(
@@ -209,14 +219,27 @@ private fun Volume() {
                     progressBarRangeInfo = ProgressBarRangeInfo(vol.toFloat() / max, 0f..1f, max - 1)
                     setProgress { set(it); true }
                 }
-                .pointerInput(Unit) { detectTapGestures { set(it.x / size.width) } }
-                .pointerInput(Unit) { detectHorizontalDragGestures { ch, _ -> ch.consume(); set((ch.position.x / size.width).coerceIn(0f, 1f)) } }
+                .barGesture(
+                    onDown = { x, w ->
+                        held[0] = true; last[0] = x; last[1] = w.toFloat()
+                        scope.launch { grow.animateTo(1f, Motion.seekGrow) }
+                        scope.launch { shown.animateTo((x / w).coerceIn(0f, 1f), Motion.glide) }
+                    },
+                    onMove = { x, w -> last[0] = x; set((x / w).coerceIn(0f, 1f)) },
+                    onUp = { cancelled ->
+                        held[0] = false
+                        if (!cancelled) set((last[0] / last[1]).coerceIn(0f, 1f))
+                        scope.launch { grow.animateTo(0f, Motion.seekShrink) }
+                        scope.launch { shown.animateTo(vol.toFloat() / max, Motion.glide) }
+                    },
+                )
                 .drawBehind {
-                    val h = if (material) 12.dp.toPx() else 7.dp.toPx()
+                    val base = 7.dp.toPx()
+                    val h = base + (12.dp.toPx() - base) * grow.value
                     val top = (size.height - h) / 2
                     val r = CornerRadius(h / 2)
                     drawRoundRect(c.on.copy(alpha = 0.18f), androidx.compose.ui.geometry.Offset(0f, top), Size(size.width, h), r)
-                    drawRoundRect(c.on.copy(alpha = 0.88f), androidx.compose.ui.geometry.Offset(0f, top), Size(size.width * vol / max, h), r)
+                    drawRoundRect(c.on.copy(alpha = 0.88f), androidx.compose.ui.geometry.Offset(0f, top), Size(size.width * shown.value.coerceIn(0f, 1f), h), r)
                 },
         )
         Icon(Icons.VolHigh, c.onSecondary, 18.dp)
@@ -409,7 +432,7 @@ private fun Outputs() {
             val on = d.id == active?.id
             val name = deviceName(d, kind)
             Row(
-                Modifier.fillMaxWidth().height(56.dp).press("$name, $kind" + if (on) ", playing here" else "", scale = 0.98f) {
+                Modifier.fillMaxWidth().height(56.dp).press("$name, $kind" + if (on) ", playing here" else "") {
                     // the usual device again = back to Android's own routing
                     Playback.setOutput(if (Playback.outputId < 0 && on) -1 else d.id)
                 }.padding(horizontal = 14.dp),

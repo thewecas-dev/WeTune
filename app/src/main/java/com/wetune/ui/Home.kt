@@ -641,7 +641,7 @@ private fun TopPicks(s: Section, onFocus: (String?) -> Unit) {
                 Row(Modifier.offset(x = if (row == 1 && songs.isNotEmpty()) -STUB_HIDDEN else 0.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (row == 1 && songs.isNotEmpty()) PlayAllStub(art = Playback.current?.art ?: songs.first().art) { Playback.play(songs, 0, from = "Home" to s.title.ifEmpty { "Top picks" }) }
                     picks.withIndex().filter { it.index % 3 == row }.forEach { (i, x) ->
-                        Ticket(x, i + 1, TICKET_W, Modifier.press(if (x is Track) x.title else (x as Card).title, onLongClick = { if (x is Track) TrackMenu.show(x) }, scale = 0.97f) { open(x) })
+                        Ticket(x, i + 1, TICKET_W, Modifier.press(if (x is Track) x.title else (x as Card).title, onLongClick = { if (x is Track) TrackMenu.show(x) }) { open(x) })
                     }
                 }
             }
@@ -661,7 +661,7 @@ private val STUB_SHOWN = 148.dp // how much of it shows: room for the button and
 @Composable
 private fun PlayAllStub(art: String?, onPlay: () -> Unit) = Box(
     Modifier.size(STUB_HIDDEN + STUB_SHOWN, TICKET_H).clip(RoundedCornerShape(14.dp)).background(ticketPaper(art))
-        .press("Play Speed dial in order", scale = 0.96f, onClick = onPlay),
+        .press("Play Speed dial in order", shape = RoundedCornerShape(14.dp), onClick = onPlay),
 ) {
     TicketBackdrop(art)
     // what shows runs from the screen's edge (STUB_HIDDEN − the page margin into the card) to its end; the button
@@ -671,7 +671,7 @@ private fun PlayAllStub(art: String?, onPlay: () -> Unit) = Box(
         Modifier.align(Alignment.CenterStart).padding(start = shownFrom).width(STUB_HIDDEN + STUB_SHOWN - shownFrom),
         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(40.dp).background(Color.White, CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.Play, Color.Black, 16.dp) }
+        Box(Modifier.size(40.dp).background(Color.White, CircleShape), contentAlignment = Alignment.Center) { PlayPauseIcon(false, Color.Black, 16.dp) }
         Txt("Play all", type(15.sp, 700, family = Outfit), color = Color.White)
     }
 }
@@ -779,7 +779,7 @@ private fun MoodScenes(pick: (YouTube.Chip?) -> Unit) {
     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         items(HomeFeed.chips, key = { it.title }, contentType = { "scene" }) { m ->
             LaunchedEffect(m) { HomeFeed.preload(m) }
-            Box(Modifier.size(170.dp, 228.dp).clip(RoundedCornerShape(18.dp)).background(WT.c.surface).press(m.title, scale = 0.97f) { pick(m) }) {
+            Box(Modifier.size(170.dp, 228.dp).clip(RoundedCornerShape(18.dp)).background(WT.c.surface).press(m.title, scale = 0.97f, shape = RoundedCornerShape(18.dp)) { pick(m) }) {
                 val art = HomeFeed.moodArt(m)
                 Artwork(art, 170.dp, 228.dp, RoundedCornerShape(18.dp), hi = false)
                 // legibility: a scrim rising from the bottom in the picture's own darkest colour, under white type
@@ -823,7 +823,7 @@ private fun MoodCapsule(m: YouTube.Chip, pick: (YouTube.Chip?) -> Unit) {
         if (next.isNotEmpty()) Box(Modifier.height(44.dp).press("Switch to ${next.first().title}") { pick(next.first()) }, contentAlignment = Alignment.Center) {
             Txt(next.joinToString(" · ") { it.title } + " ›", Type.sub, color = c.onSecondary)
         }
-        Box(Modifier.size(40.dp).clip(CircleShape).background(Color(0xFFF2F2F2)).press("Turn off ${m.title}") { pick(null) }, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(40.dp).clip(CircleShape).background(Color(0xFFF2F2F2)).press("Turn off ${m.title}", shape = CircleShape) { pick(null) }, contentAlignment = Alignment.Center) {
             Icon(Icons.Close, Color.Black, 14.dp)
         }
     }
@@ -939,7 +939,7 @@ private fun ResumeCard() {
     val shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp)
     Row(
         Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 6.dp).clip(shape).glass(shape)
-            .press("Continue ${t.title}") { Playback.toggle() }.padding(14.dp),
+            .press("Continue ${t.title}", shape = shape) { Playback.toggle() }.padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Artwork(t.art, 60.dp, 60.dp, RoundedCornerShape(12.dp), hi = false)

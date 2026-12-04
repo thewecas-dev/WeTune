@@ -303,9 +303,9 @@ private fun TimingSheet(t: Track, versions: List<Lyrics.Version>) {
 private fun StepPill(text: String, label: String, modifier: Modifier, onClick: () -> Unit) {
     val (bg, fg) = pillColors(false, WT.c)
     Box(
-        modifier.height(44.dp).clip(RoundedCornerShape(12.dp)).background(bg).press(label, scale = 0.94f, onClick = onClick),
+        modifier.height(44.dp).clip(RoundedCornerShape(12.dp)).background(bg).press(label, shape = RoundedCornerShape(12.dp), onClick = onClick),
         contentAlignment = Alignment.Center,
-    ) { Txt("$text s", pt(Type.button, 15, 600).copy(fontFeatureSettings = "tnum"), color = fg) }
+    ) { Txt("$text s", Type.button.copy(fontFeatureSettings = "tnum"), color = fg) }
 }
 
 /**
@@ -373,7 +373,7 @@ fun InlineLyrics(t: Track, versions: List<Lyrics.Version>, lines: Int) {
                     onDragCancel = { dragging = false },
                 )
             }
-            .press("Lyrics. Open full screen; drag to scroll", scale = 0.98f) {
+            .press("Lyrics. Open full screen; drag to scroll") {
                 NowPlaying.lyricsFull = true; NowPlaying.panel = NowPlaying.Panel.Lyrics
             },
         contentAlignment = Alignment.Center,
@@ -435,7 +435,7 @@ fun pillColors(on: Boolean, c: com.wetune.ui.WeColors): Pair<Color, Color> =
 
 /** One lyrics tool pill, same look as the queue's Shuffle / Repeat / Automix. */
 @Composable
-internal fun ToolPill(text: String, on: Boolean, ic: com.wetune.ui.Ic? = null, modifier: Modifier = Modifier, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun ToolPill(text: String, on: Boolean, ic: com.wetune.ui.Ic? = null, modifier: Modifier = Modifier, enabled: Boolean = true, icModifier: Modifier = Modifier, onClick: () -> Unit) {
     val (bg, fg) = pillColors(on, WT.c)
     // unavailable dims only the label and icon: the pill keeps its shape and fill, so off, on and unavailable pills
     // still read as one row (fading the whole pill left an off pill as bare text and an on pill as dark text on nothing)

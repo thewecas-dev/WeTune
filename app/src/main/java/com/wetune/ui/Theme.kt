@@ -2,6 +2,7 @@ package com.wetune.ui
 
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.text.selection.LocalTextSelectionColors
@@ -109,7 +110,7 @@ object Type {
     val button = type(15.sp, 600)
 }
 
-/** Spec §7: no bounce, no overshoot. */
+/** Spec §7: the tweens never bounce; the springs below are the touch feedback (some settle with a little give). */
 object Motion {
     val Standard = CubicBezierEasing(0.2f, 0f, 0f, 1f)
     val Decelerate = CubicBezierEasing(0.05f, 0.7f, 0.1f, 1f) // emphasized-decelerate
@@ -120,6 +121,28 @@ object Motion {
     fun <T> small(): FiniteAnimationSpec<T> = tween(SMALL, easing = Standard)
     fun <T> fold(): FiniteAnimationSpec<T> = tween(FOLD, easing = Decelerate)
     fun <T> push(): FiniteAnimationSpec<T> = tween(PUSH, easing = Decelerate)
+    // springs (dampingRatio, stiffness) for touch feedback
+    val pressIn = spring<Float>(1f, 1500f) // press down
+    val release = spring<Float>(1f, 400f) // back up, no bounce
+    val washIn = spring<Float>(1f, 3000f) // a press wash arriving
+    val deepen = spring<Float>(1f, 40f) // a held press wash slowly deepening 10 % → 20 %
+    val chip = spring<Float>(1f, 300f) // shuffle / repeat's on chip easing in and out
+    val washOut = spring<Float>(1f, 180f) // a row's wash fading
+    val washHold = spring<Float>(1f, 200f) // a held row's wash deepening toward the menu
+    val likePop = spring<Float>(0.38f, 500f) // like pops back from 0.82
+    val likeRing = spring<Float>(1f, 90f) // its ring growing out and fading
+    val playMorph = spring<Float>(1f, 700f) // play triangle ↔ pause bars, no overshoot
+    val seekGrow = spring<Float>(0.8f, 800f) // seek track 7 → 12 dp on touch
+    val seekShrink = spring<Float>(0.9f, 500f)
+    val bubbleIn = spring<Float>(0.8f, 900f) // the time bubble
+    val bubbleOut = spring<Float>(1f, 700f)
+    val glide = spring<Float>(1f, 400f) // a tap on a bar glides the fill there
+    val follow = spring<Float>(1f, 2400f) // the fill following a drag
+    val knobIn = spring<Float>(1f, 900f) // switch knob stretching while held
+    val knobOut = spring<Float>(1f, 600f)
+    val knobTravel = spring<Float>(0.62f, 700f)
+    val tab = spring<Float>(0.78f, 380f) // nav pill
+    val tabPop = spring<Float>(0.45f, 600f) // the new tab's icon popping in from 0.82
 }
 
 @Composable

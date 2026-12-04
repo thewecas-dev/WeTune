@@ -135,7 +135,7 @@ fun SearchScreen() {
                     modifier = Modifier.weight(1f).onFocusChanged { focused = it.isFocused },
                     decorationBox = { inner -> Box(contentAlignment = Alignment.CenterStart) { if (query.isEmpty()) Txt("Songs, albums, artists", Type.body, color = c.onSecondary); inner() } },
                 )
-                if (query.isNotEmpty()) Box(Modifier.size(24.dp).clip(CircleShape).background(c.onTertiary).press("Clear search") { query = "" }, contentAlignment = Alignment.Center) {
+                if (query.isNotEmpty()) Box(Modifier.size(24.dp).clip(CircleShape).background(c.onTertiary).press("Clear search", shape = CircleShape) { query = "" }, contentAlignment = Alignment.Center) {
                     Icon(Icons.Close, c.bg, 12.dp)
                 }
             }
@@ -384,7 +384,7 @@ private const val ALL_CAP = 7 // items per group in All; the group's header (and
 private fun TopResult(title: String, subtitle: String, art: String?, round: Boolean, playable: Boolean, onClick: () -> Unit) {
     val c = WT.c
     Row(
-        Modifier.padding(horizontal = 16.dp).fillMaxWidth().glass(RoundedCornerShape(14.dp)).press(title, scale = 0.98f, onClick = onClick).padding(12.dp),
+        Modifier.padding(horizontal = 16.dp).fillMaxWidth().glass(RoundedCornerShape(14.dp)).press(title, scale = 0.98f, shape = RoundedCornerShape(14.dp), onClick = onClick).padding(12.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Cover(art, 72.dp, if (round) 36.dp else 8.dp)

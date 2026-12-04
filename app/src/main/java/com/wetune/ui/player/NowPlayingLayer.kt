@@ -83,11 +83,11 @@ import com.wetune.Playback
 import com.wetune.Settings
 import com.wetune.COVER_AUTO
 import com.wetune.sources.Track
+import com.wetune.ui.drawPlayPause
 import com.wetune.ui.Cover
 import com.wetune.ui.Icons
 import com.wetune.ui.Icon
 import com.wetune.ui.LocalHaze
-import com.wetune.ui.MaterialIcons
 import com.wetune.ui.Motion
 import com.wetune.ui.Nav
 import com.wetune.ui.Route
@@ -166,7 +166,10 @@ fun NowPlayingLayer() {
     val base = WT.c
     val npColors = remember(base) { base.copy(onSecondary = base.on.copy(alpha = 0.68f), onTertiary = base.on.copy(alpha = 0.46f)) }
     val appHaze = LocalHaze.current
-    CompositionLocalProvider(LocalColors provides npColors) {
+    // the cover tone (seekColors' source, lifted the same way) for press washes, toggles and the play ring
+    val tone = coverTones(coverColors(t.art))?.first
+    val accent = remember(tone, base.on) { tone?.let { liftTone(it, base.on.luminance() > 0.5f) } ?: Color.Unspecified }
+    CompositionLocalProvider(LocalColors provides npColors, com.wetune.ui.LocalAccent provides accent) {
     Box(Modifier.fillMaxSize()) {
         if (visible) {
             // the app beneath dims a little while Now Playing covers it (a still shade: no colour moves across the app)
@@ -1017,39 +1020,33 @@ private fun MorphTitle(
 /**
  * THE play / pause of the player, one node in every state, drawn in the draw phase so it morphs without recomposing:
  * [small] (0..1) toward the mini player's look, which the immersive capsule shares (a small white glyph on a dimmed
- * disc over the round cover, ringed with the song's progress); otherwise the transport's (Clean: a big glyph with its
- * straight-down shadow; Expressive: the glyph on a primary pill). [mix]: the app's colours (0) → the card's (1), for
+ * disc over the round cover, ringed with the song's progress); otherwise the transport's (a big glyph with its
+ * straight-down shadow). [mix]: the app's colours (0) → the card's (1), for
  * the ring. The layout sizes and places it.
  */
 @Composable
 private fun PlayMorph(t: Track, app: com.wetune.ui.WeColors, small: () -> Float, mix: () -> Float) {
     val c = WT.c
-    val mat = material
     val playing = Playback.playing
-    val ic = if (playing) (if (mat) MaterialIcons.Pause else Icons.Pause) else (if (mat) MaterialIcons.Play else Icons.Play)
-    val painter = androidx.compose.ui.graphics.vector.rememberVectorPainter(ic.vector)
+    val morph = com.wetune.ui.rememberPlayMorph(playing)
+    val glyphPath = remember { androidx.compose.ui.graphics.Path() }
     val pos = com.wetune.rememberPosition()
-    val openInk = if (mat) c.onPrimary else c.on
-    val openG = if (mat) 34.dp else 42.dp
+    val openInk = c.on
+    val openG = 42.dp
     Box(
-        Modifier.press(if (playing) "Pause ${t.title}" else "Play ${t.title}", scale = 0.9f) { Playback.toggle() },
+        // the shared play / pause morph (as PlayPauseIcon): this glyph is drawn here because its size morphs too
+        Modifier
+            .press(if (playing) "Pause ${t.title}" else "Play ${t.title}", feel = com.wetune.ui.Feel.Toggle, shape = CircleShape) { Playback.toggle() },
         contentAlignment = Alignment.Center,
     ) {
-        // Clean's lifted glyph: its shadow belongs to the transport look only
-        if (!mat) Box(Modifier.graphicsLayer {
+        // the lifted glyph: its shadow belongs to the transport look only
+        Box(Modifier.graphicsLayer {
             val km = small()
             alpha = 1f - km
             val s = lerp(1f, 15f / 42f, km); scaleX = s; scaleY = s
-        }) { com.wetune.ui.GlyphDepth(ic, openG) }
+        }) { com.wetune.ui.GlyphDepth(openG) { com.wetune.ui.PlayPauseIcon(playing, it, openG) } }
         Spacer(Modifier.matchParentSize().drawBehind {
             val km = small()
-            val ko = 1f - km
-            // Expressive's pill
-            if (mat && ko > 0f) {
-                val r = lerp(size.minDimension / 2f, 24.dp.toPx(), ko)
-                drawDepth(Rect(androidx.compose.ui.geometry.Offset.Zero, size), r, depthAlpha(c.dark) * ko, blur = 12.dp, drop = 4.dp)
-                drawRoundRect(c.primary.copy(alpha = c.primary.alpha * ko), cornerRadius = androidx.compose.ui.geometry.CornerRadius(r))
-            }
             // the mini player's dimmed disc over its cover
             if (km > 0f) drawCircle(Color.Black.copy(alpha = 0.32f * km), 20.dp.toPx())
             // the progress ring: round the cover on the mini player, round the button on the capsule
@@ -1068,7 +1065,7 @@ private fun PlayMorph(t: Track, app: com.wetune.ui.WeColors, small: () -> Float,
             val g = lerp(openG.toPx(), 15.dp.toPx(), km)
             val ink = androidx.compose.ui.graphics.lerp(openInk, Color.White, km)
             translate(center.x - g / 2f, center.y - g / 2f) {
-                with(painter) { draw(androidx.compose.ui.geometry.Size(g, g), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(ink)) }
+                drawPlayPause(morph.value, g, ink, glyphPath)
             }
         })
     }

@@ -68,7 +68,7 @@ fun TrackMenuBody(t: Track, playlistId: String? = null) {
     // Automix: actions close the menu as its rows do; ones with a state (Like, Download) flip in place and show it
     val pills = Settings.songMenuPills.split(',').mapNotNull { acts[it] }.take(3)
     if (pills.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        pills.forEach { a -> com.wetune.ui.player.ToolPill(a.pill, a.on, a.icon, Modifier.weight(1f), enabled = a.enabled) { if (!a.keepOpen) Sheet.hide(); a.run() } }
+        pills.forEach { a -> com.wetune.ui.player.ToolPill(a.pill, a.on, a.icon, Modifier.weight(1f), enabled = a.enabled, icModifier = if (a.id == "like") Modifier.likePop(a.on, c.liked, 20.dp, t.id) else Modifier) { if (!a.keepOpen) Sheet.hide(); a.run() } }
     }
     // the rest, in the user's order
     songMenuOrder().mapNotNull { acts[it] }.filter { it !in pills }.forEach { a -> MenuRow(a.icon, a.row, a.enabled) { a.run() } }

@@ -94,7 +94,7 @@ internal fun QuickTiles(s: Section, from: String) {
                     val tone = lerp(Color(0xFF141213), ticketPaper(t.art), 0.75f)
                     Row(
                         Modifier.size(222.dp, 64.dp).clip(RoundedCornerShape(10.dp)).background(tone)
-                            .press(t.title, onLongClick = { TrackMenu.show(t) }, scale = 0.97f) { playIn(s, from, t) },
+                            .press(t.title, onLongClick = { TrackMenu.show(t) }) { playIn(s, from, t) },
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Art(t.art, 64.dp, 64.dp, 0.dp)
@@ -119,7 +119,7 @@ internal fun FeatureList(s: Section, from: String, ranked: Boolean) {
     fun title(x: Any) = if (x is Track) x.title else (x as Card).title
     fun sub(x: Any) = if (x is Track) x.by else (x as Card).line
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-        Column(Modifier.width(190.dp).press(title(first), onLongClick = { if (first is Track) TrackMenu.show(first) }, scale = 0.97f) { tap(first) }) {
+        Column(Modifier.width(190.dp).press(title(first), onLongClick = { if (first is Track) TrackMenu.show(first) }) { tap(first) }) {
             val art = if (first is Track) first.art else (first as Card).art
             Art(art, 190.dp, 190.dp, 16.dp)
             Spacer(Modifier.height(10.dp))
@@ -129,7 +129,7 @@ internal fun FeatureList(s: Section, from: String, ranked: Boolean) {
         Column(Modifier.weight(1f).padding(start = 16.dp, top = 4.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
             rows.drop(1).forEachIndexed { i, x ->
                 Row(
-                    Modifier.fillMaxWidth().press(title(x), onLongClick = { if (x is Track) TrackMenu.show(x) }, scale = 0.97f) { tap(x) },
+                    Modifier.fillMaxWidth().press(title(x), onLongClick = { if (x is Track) TrackMenu.show(x) }) { tap(x) },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Txt("${if (ranked) i + 2 else i + 1}", type(13.sp, 400), Modifier.width(16.dp), color = WT.c.onTertiary)
@@ -154,7 +154,7 @@ internal fun Numerals(s: Section, from: String) {
         itemsIndexed(top, key = { _, t -> t.id }, contentType = { _, _ -> "numeral" }) { i, t ->
             Box(Modifier.width(212.dp)) {
                 Txt("${i + 1}", Numeral, Modifier.offset(y = (-6).dp), color = ink)
-                Column(Modifier.padding(start = 64.dp, top = 28.dp).width(140.dp).press(t.title, onLongClick = { TrackMenu.show(t) }, scale = 0.97f) { playIn(s, from, t) }) {
+                Column(Modifier.padding(start = 64.dp, top = 28.dp).width(140.dp).press(t.title, onLongClick = { TrackMenu.show(t) }) { playIn(s, from, t) }) {
                     Art(t.art, 140.dp, 140.dp, 10.dp)
                     Spacer(Modifier.height(10.dp))
                     Txt(t.title, ShelfTitle)
@@ -270,7 +270,7 @@ internal fun Fanned(cards: List<Card>) {
             // cover when it truly has fewer than three
             val songs = PageSongs.got[c.browseId]?.mapNotNull { it.art }?.distinct()?.take(3)
             val fan = if (songs != null && songs.size >= 3) songs else listOf(songs?.firstOrNull() ?: c.art)
-            Column(Modifier.width(200.dp).press(c.title, scale = 0.97f) { open(c) }) {
+            Column(Modifier.width(200.dp).press(c.title) { open(c) }) {
                 Box(Modifier.size(200.dp, 130.dp)) {
                     fan.indices.reversed().forEach { k ->
                         Box(Modifier.offset(x = if (fan.size == 1) 0.dp else (84 - 42 * k).dp)) {
@@ -398,7 +398,7 @@ internal fun AlbumCarousel(s: Section, from: String) {
 
 @Composable
 private fun Tile140(art: String?, title: String, sub: String, round: Boolean, onLong: (() -> Unit)? = null, onClick: () -> Unit) =
-    Column(Modifier.width(140.dp).press(title, onLongClick = onLong, scale = 0.97f, onClick = onClick)) {
+    Column(Modifier.width(140.dp).press(title, onLongClick = onLong, onClick = onClick)) {
         Art(art, 140.dp, 140.dp, if (round) 70.dp else 10.dp)
         Spacer(Modifier.height(10.dp))
         Txt(title, ShelfTitle)

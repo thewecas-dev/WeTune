@@ -124,7 +124,7 @@ fun EmptyState(ic: Ic, title: String, text: String, action: String? = null, modi
         Txt(text, Type.body.copy(textAlign = TextAlign.Center), color = c.onSecondary, lines = 3)
         if (action != null) {
             Spacer(Modifier.height(18.dp))
-            Box(Modifier.height(44.dp).clip(CircleShape).background(c.primary).press(action, onClick = onAction).padding(horizontal = 22.dp), contentAlignment = Alignment.Center) {
+            Box(Modifier.height(44.dp).clip(CircleShape).background(c.primary).press(action, shape = CircleShape, onClick = onAction).padding(horizontal = 22.dp), contentAlignment = Alignment.Center) {
                 Txt(action, Type.button, color = c.onPrimary)
             }
         }
@@ -183,7 +183,7 @@ fun BackLink(label: String) = Row(
 fun CardRow(card: Card, onClick: () -> Unit) {
     val round = card.subtitle.startsWith("Artist") || card.browseId.startsWith("UC")
     Row(
-        Modifier.fillMaxWidth().height(66.dp).press(card.title, scale = 0.985f, onClick = onClick).padding(horizontal = 16.dp),
+        Modifier.fillMaxWidth().height(66.dp).press(card.title, onClick = onClick).padding(horizontal = 16.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Cover(card.art, 56.dp, if (round) 28.dp else 6.dp)
@@ -211,7 +211,7 @@ fun Segments(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modi
                 val cover = (1f - kotlin.math.abs(at - i)).coerceIn(0f, 1f)
                 Box(
                     Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(8.dp))
-                        .semantics { role = Role.Tab; this.selected = on }.press(o, scale = 0.97f) { onSelect(i) },
+                        .semantics { role = Role.Tab; this.selected = on }.press(o) { onSelect(i) },
                     contentAlignment = Alignment.Center,
                 ) { Txt(o, Type.sub.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = androidx.compose.ui.graphics.lerp(c.on, c.onPrimary, cover)) }
             }
@@ -262,7 +262,7 @@ fun SheetTitle(text: String) = Txt(text, Type.title.copy(fontSize = Type.title.f
 fun MenuRow(ic: Ic, text: String, enabled: Boolean = true, onClick: () -> Unit) {
     val c = WT.c
     Row(
-        Modifier.fillMaxWidth().height(52.dp).then(if (enabled) Modifier.press(text, scale = 0.985f) { Sheet.hide(); onClick() } else Modifier.graphicsLayer { alpha = 0.45f })
+        Modifier.fillMaxWidth().height(52.dp).then(if (enabled) Modifier.press(text) { Sheet.hide(); onClick() } else Modifier.graphicsLayer { alpha = 0.45f })
             .padding(horizontal = 20.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp),
     ) {
