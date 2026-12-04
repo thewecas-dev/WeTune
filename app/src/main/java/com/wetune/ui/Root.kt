@@ -35,6 +35,31 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.gestures.DraggableState
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.takeOrElse
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Velocity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlin.math.exp
+import kotlin.math.ln
 import com.wetune.ui.player.NowPlaying
 import com.wetune.ui.player.NowPlayingLayer
 import dev.chrisbanes.haze.HazeState
@@ -123,8 +148,13 @@ private fun Screen(r: Route) = when (r) {
 private fun SheetHost() {
     val c = WT.c
     val content = Sheet.content
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val drag = remember { SheetDrag(scope, density) }
+    androidx.compose.runtime.LaunchedEffect(content != null) { if (content != null) drag.reset() }
     AnimatedVisibility(content != null, enter = fadeIn(Motion.small()), exit = fadeOut(Motion.small())) {
-        Box(Modifier.fillMaxSize().background(Color(0x66000000)).clickable(remember { MutableInteractionSource() }, null) { Sheet.hide() })
+        // the dim fades as the sheet is dragged down
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - drag.progress }.background(Color(0x66000000)).clickable(remember { MutableInteractionSource() }, null) { Sheet.hide() })
     }
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomCenter) {
         AnimatedVisibility(
@@ -135,16 +165,91 @@ private fun SheetHost() {
             // keep showing the last content while it slides away
             val shown = remember { mutableLast() }
             if (content != null) shown.value = content
+            val hue = LocalAccent.current.takeOrElse { c.on }
+            val rest = c.onTertiary.copy(alpha = 0.5f)
             Column(
-                Modifier.fillMaxWidth().padding(8.dp).navigationBarsPadding()
+                Modifier.onSizeChanged { drag.height = it.height.toFloat() }.fillMaxWidth().padding(8.dp).navigationBarsPadding()
+                    .graphicsLayer { translationY = drag.offset; scaleY = drag.stretch; transformOrigin = TransformOrigin(0.5f, 1f) }
+                    .nestedScroll(drag.nested)
+                    .draggable(drag.state, Orientation.Vertical, onDragStarted = { drag.hold() }, onDragStopped = { drag.release(it) })
                     .depth(RoundedCornerShape(30.dp)).frost(RoundedCornerShape(30.dp), overPlayer = true)
                     .clickable(remember { MutableInteractionSource() }, null) {}
                     .padding(top = 8.dp, bottom = 12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                Box(Modifier.padding(bottom = 6.dp).size(36.dp, 5.dp).background(c.onTertiary.copy(alpha = 0.5f), CircleShape))
+                // the handle: 36 dp at rest, 56 dp in the cover hue while held (drawn only: the layout keeps its 56 dp box)
+                Box(Modifier.padding(bottom = 6.dp).size(56.dp, 5.dp).drawBehind {
+                    val k = drag.held.value.coerceIn(0f, 1f)
+                    val w = (36f + 20f * k).dp.toPx()
+                    drawRoundRect(lerp(rest, hue, k), Offset((size.width - w) / 2, 0f), Size(w, size.height), CornerRadius(size.height / 2))
+                })
                 shown.value?.invoke()
             }
+        }
+    }
+}
+
+/**
+ * The sheet's drag (option A, Stretch): it follows the finger down and closes past 30% of its height or at 0.6 dp/ms,
+ * else springs back (0.75 / 600). Pulled up, it stretches from the bottom (at most 5%, back 0.6 / 600) instead of
+ * moving. An inner list scrolls first; the sheet only moves once the list is at its top ([nested]).
+ */
+private class SheetDrag(private val scope: CoroutineScope, density: Density) {
+    var height = 1f
+    var offset by mutableFloatStateOf(0f); private set
+    var stretch by mutableFloatStateOf(1f); private set
+    val held = Animatable(0f)
+    val progress get() = (offset / height.coerceAtLeast(1f)).coerceIn(0f, 1f)
+    private var pull = 0f // the finger's travel from rest; below 0 an upward pull, shown as the stretch
+    private var holding = false
+    private var settle: Job? = null
+    private val fast = with(density) { 600.dp.toPx() } // 0.6 dp/ms, in px/s
+    private val give = with(density) { 120.dp.toPx() }
+
+    val state = DraggableState { move(it) }
+
+    fun reset() { settle?.cancel(); holding = false; pull = 0f; offset = 0f; stretch = 1f; scope.launch { held.snapTo(0f) } }
+
+    fun hold() {
+        settle?.cancel(); holding = true
+        pull = if (stretch > 1f) give * ln(1f - ((stretch - 1f) / 0.05f).coerceAtMost(0.99f)) else offset
+        scope.launch { held.animateTo(1f, spring(1f, 700f)) }
+    }
+
+    fun move(delta: Float) {
+        pull += delta
+        offset = pull.coerceAtLeast(0f)
+        stretch = if (pull < 0f) 1f + 0.05f * (1f - exp(pull / give)) else 1f
+    }
+
+    fun release(v: Float) {
+        holding = false
+        scope.launch { held.animateTo(0f, spring(1f, 300f)) }
+        settle = scope.launch {
+            launch { animate(stretch, 1f, animationSpec = spring(0.6f, 600f)) { s, _ -> stretch = s } }
+            if (offset > 0f && (offset > 0.3f * height || v > fast)) {
+                animate(offset, height, v.coerceAtLeast(0f), spring(1f, 420f)) { y, _ -> offset = y }
+                Sheet.hide()
+            } else if (offset > 0f) animate(offset, 0f, v, spring(0.75f, 600f)) { y, _ -> offset = y }
+        }
+    }
+
+    val nested = object : NestedScrollConnection {
+        // the sheet out of place moves back first, up to rest, before the list scrolls
+        override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+            if (!holding || source != NestedScrollSource.UserInput) return Offset.Zero
+            val take = if (available.y < 0f && pull > 0f) maxOf(available.y, -pull) else if (available.y > 0f && pull < 0f) minOf(available.y, -pull) else 0f
+            move(take); return Offset(0f, take)
+        }
+        // what the list couldn't scroll (it's at its top, or its end): the sheet takes it
+        override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+            if (source != NestedScrollSource.UserInput || available.y == 0f) return Offset.Zero
+            if (!holding) hold()
+            move(available.y); return Offset(0f, available.y)
+        }
+        override suspend fun onPreFling(available: Velocity): Velocity {
+            if (!holding) return Velocity.Zero
+            release(available.y); return available
         }
     }
 }
