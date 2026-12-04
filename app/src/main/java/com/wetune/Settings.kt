@@ -36,12 +36,10 @@ object Settings {
     var lyricsOrder by Str("lyrics_order", "") // lyric sources in the order to prefer, comma-separated; "" = automatic (best match)
     var songMenuPills by Str("song_menu_pills", "next,like,playlist") // the song menu's top buttons (≤3 action ids, see SongActions)
     var songMenuOrder by Str("song_menu_order", "") // its rows in the user's order (action ids); "" = the default order
-    var inlineWords by Bool("inline_words", true) // the one-line lyric above the seek bar fills letter by letter
     var cacheV2 by Bool("cache_v2", false) // audio cache re-keyed by stream (see PlaybackService)
     var cacheMb by IntPref("cache_mb", 512) // audio cache limit; read when the cache opens (the next start)
     var radioSeed by Str("radio_seed", "") // YouTube id the current radio started from, so auto-added songs stay related
     var lastFrom by Str("last_from", "") // what the current queue was started from, kind + NUL + name
-    var playerStyle by Str("player_style", "apple") // Now Playing only: apple | material (the rest of the app is always Apple-like)
     // Now Playing look (np2_ keys: the 0.x app left differently typed np_* keys on devices)
     var npHideStatus by Bool("np2_hide_status", true)
     var npGrabber by Bool("np2_grabber", true) // the drag handle at the top of Now Playing
@@ -152,19 +150,49 @@ object Settings {
 
     /** Applies a file from [exportJson]; unknown keys and wrong types are skipped. Returns how many settings were applied. */
     fun importJson(text: String): Int {
-        val values = parseSettingsJson(text, all.mapValues { it.value.kind }).filterKeys { it !in PRIVATE }
+        // an older file's merged keys (LEGACY) are applied too, so migrate() folds them in as it does at start
+        val values = parseSettingsJson(text, all.mapValues { it.value.kind } + LEGACY).filterKeys { it !in PRIVATE }
         val e = prefs.edit()
         values.forEach { (k, v) -> when (v) { is String -> e.putString(k, v); is Boolean -> e.putBoolean(k, v); is Int -> e.putInt(k, v) } }
+        // a file from before the Record merge: its cover style ("record" = the old sleeve) must be read the old way
+        if ("np2_record_variant" !in values) e.remove("np2_record_variant")
         e.apply()
         values.keys.forEach { all[it]?.reload() }
         migrate()
         return values.size
     }
 
+    // keys older versions saved that were merged into others: read once by migrate(), then removed (kinds for importJson)
+    private val LEGACY = mapOf(
+        "np2_card" to 'b', "np2_card_shadow" to 'b', "np2_cover_shadow" to 'b', "np_keep_on" to 'b', "aod_after" to 's', "roman_inline" to 'b',
+    )
+    // keys nothing reads any more: removed
+    private val DEAD = listOf("inline_words", "lyrics_motion", "lyrics_leading", "text_scale", "start_tab", "player_style")
+
     /** Brings settings saved by older versions up to date (at start, and after a settings file is applied). */
     fun migrate() {
         val (b, s) = fullWidthMigration(npBackground, coverStyle)
         if (b != npBackground) { npBackground = b; coverStyle = s }
+        standbyStyleMigration(aodStyle).let { if (it != aodStyle) aodStyle = it }
+        immersiveStyleMigration(npImmersiveStyle).let { if (it != npImmersiveStyle) npImmersiveStyle = it }
+        seekStyleMigration(seekStyle).let { if (it != seekStyle) seekStyle = it }
+        listOf(24, 30, 36).minBy { kotlin.math.abs(it - lyricsSize) }.let { if (it != lyricsSize) lyricsSize = it } // the size slider became Small · Medium · Large
+        // the Record merge runs once: the variant is always written, so a later "record" is never read as the old sleeve
+        if (!prefs.contains("np2_record_variant")) {
+            val (style, variant, smooth) = coverStyleMigration(coverStyle)
+            if (style != coverStyle) coverStyle = style
+            recordVariant = variant
+            if (smooth) coverSmooth = true
+        }
+        val p = prefs
+        if (p.contains("np2_card")) npCardTint = cardTintMigration(p.getBoolean("np2_card", true), npCardTint)
+        // the shadow switches fold into their sliders (0 = off); a strength never set was the old default, 50
+        if (p.contains("np2_card_shadow")) npCardShadowStrength = shadowMigration(p.getBoolean("np2_card_shadow", true), p.getInt("np2_card_shadow_strength", 50))
+        if (p.contains("np2_cover_shadow")) coverShadowStrength = shadowMigration(p.getBoolean("np2_cover_shadow", false), p.getInt("np2_cover_shadow_strength", 50))
+        if (p.contains("np_keep_on") || p.contains("aod_after")) npScreen = screenMigration(p.getBoolean("np_keep_on", false), p.getString("aod_after", "30") ?: "30")
+        if (p.getBoolean("roman_inline", false)) lyricsRoman = true
+        val gone = (LEGACY.keys + DEAD).filter { p.contains(it) }
+        if (gone.isNotEmpty()) p.edit().apply { gone.forEach(::remove) }.apply()
     }
 
     private abstract class Pref(val key: String, val kind: Char) {
@@ -258,4 +286,44 @@ fun parseSettingsJson(text: String, kinds: Map<String, Char>): Map<String, Any> 
             else -> null
         }?.let { k to it }
     }.toMap()
+}
+
+/** Immersive Canvas's overlay: the old Floating capsule is now the Floating pill, Title on the Canvas stays; unknown keys get the default, Corner stack. */
+fun immersiveStyleMigration(style: String): String = when (style) {
+    "capsule" -> "pill"
+    "type" -> "title"
+    "corner", "edge", "pill", "title", "seek", "island" -> style
+    else -> "corner"
+}
+
+/** Wavy and Squiggly became one "wave" (Wavy's wider amplitude); unknown looks get Automatic. */
+fun seekStyleMigration(style: String): String = when (style) {
+    "wavy", "squiggly" -> "wave"
+    "auto", "thin", "thick", "wave", "waves", "capsule", "bars" -> style
+    else -> "auto"
+}
+
+/**
+ * The cover style before the merge → (style, Record variant, smooth corners): Disc, Vinyl and Sleeve and record are one
+ * Record (centre / edge / sleeve); Squircle is Plain with smooth corners. Run once (see [Settings.migrate]).
+ */
+fun coverStyleMigration(style: String): Triple<String, String, Boolean> = when (style) {
+    "disc" -> Triple("record", "centre", false)
+    "vinyl" -> Triple("record", "edge", false)
+    "record" -> Triple("record", "sleeve", false)
+    "squircle" -> Triple("plain", "centre", true)
+    else -> Triple(style, "centre", false)
+}
+
+/** The card's on / off switch became the "None" tint: off → none, on keeps the tint. */
+fun cardTintMigration(card: Boolean, tint: String): String = if (card) tint else "none"
+
+/** A shadow switch and its strength became one slider where 0 is off. */
+fun shadowMigration(on: Boolean, strength: Int): Int = if (on) strength.coerceIn(0, 100) else 0
+
+/** Keep the screen on + Standby after became one choice: sleeps | on | 15 | 30 | 60 | 120. */
+fun screenMigration(keepOn: Boolean, after: String): String = when {
+    !keepOn -> "sleeps"
+    after in setOf("15", "30", "60", "120") -> after
+    else -> "on"
 }

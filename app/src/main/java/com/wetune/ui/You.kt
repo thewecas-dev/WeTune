@@ -59,7 +59,7 @@ fun YouScreen() {
                     val a = Sync.account
                     Row(
                         Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp).fillMaxWidth().glass(RoundedCornerShape(12.dp))
-                            .press("Account and sync", scale = 0.985f) { Nav.open(Route.Settings("account")) }.padding(14.dp),
+                            .press("Account and sync", shape = RoundedCornerShape(12.dp)) { Nav.open(Route.Settings("account")) }.padding(14.dp),
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         if (a?.photo != null) Cover(a.photo, 56.dp, 28.dp, description = "Profile photo")
@@ -75,10 +75,13 @@ fun YouScreen() {
             }
             item("settings", "group") {
                 Column {
-                    Caption("Settings")
-                    Group {
-                        PAGES.forEachIndexed { i, (key, title, ic) ->
-                            GroupRow(title, ic = ic, last = i == PAGES.lastIndex) { Nav.open(Route.Settings(key)) }
+                    // Look: what you see; App: how it behaves
+                    listOf("Look" to LOOK, "App" to APP).forEach { (caption, pages) ->
+                        Caption(caption)
+                        Group {
+                            pages.forEachIndexed { i, (key, title, ic) ->
+                                GroupRow(title, ic = ic, last = i == pages.lastIndex) { Nav.open(Route.Settings(key)) }
+                            }
                         }
                     }
                 }
@@ -88,18 +91,22 @@ fun YouScreen() {
     }
 }
 
-/** The settings pages, as listed on the You page (one level deep: no page links to another). */
-private val PAGES = listOf(
-    Triple("general", "General", Icons.Gear),
+/** The settings pages, as listed on the You page in two groups (one level deep: no page links to another). */
+private val LOOK = listOf(
+    Triple("appearance", "Appearance", Icons.Gear),
     Triple("nowplaying", "Now Playing", Icons.Play),
+    Triple("canvas", "Canvas & immersive", Icons.Video),
     Triple("lyrics", "Lyrics", Icons.Lyrics),
+    Triple("standby", "Standby", Icons.Standby),
     Triple("songmenu", "Song menu", Icons.More),
+)
+private val APP = listOf(
     Triple("playback", "Playback", Icons.Audio),
     Triple("sources", "Sources", Icons.Radio),
     Triple("storage", "Storage & backup", Icons.Download),
     Triple("about", "About", Icons.Sparkle),
 )
-private val TITLES = PAGES.associate { it.first to it.second } + ("account" to "Account & sync")
+private val TITLES = (LOOK + APP).associate { it.first to it.second } + ("account" to "Account & sync") + ("general" to "Appearance")
 
 /** Levels match Resolver.level(): what each step reaches when the source has it. */
 private val LEVELS = listOf(
@@ -110,15 +117,18 @@ private val LEVELS = listOf(
 )
 
 @Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 fun SettingsScreen(page: String) {
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = statusTop(), bottom = Dock.bottomPadding(Playback.current != null) + 16.dp)) {
         item("back", "back") { BackTitle(TITLES[page] ?: page) }
         item("body", "body") {
             Column {
                 when (page) {
-                    "general" -> General()
+                    "appearance", "general" -> com.wetune.ui.player.AppearanceSettingsBody()
                     "nowplaying" -> com.wetune.ui.player.NowPlayingSettingsBody()
+                    "canvas" -> com.wetune.ui.player.CanvasSettingsBody()
                     "lyrics" -> com.wetune.ui.player.LyricsSettingsBody()
+                    "standby" -> com.wetune.ui.player.StandbySettingsBody()
                     "songmenu" -> SongMenuSettingsBody()
                     "playback" -> PlaybackSettings()
                     "sources" -> Sources()
@@ -137,19 +147,6 @@ private class Drops { var open by mutableStateOf<String?>(null) }
 @Composable
 private fun Drops.drop(title: String, key: String, options: List<Pair<String, String>>, value: String, last: Boolean = false, set: (String) -> Unit) =
     com.wetune.ui.player.Dropdown(title, options, value, open == key, last = last, key = key, onToggle = { open = if (open == key) null else key }) { set(it); open = null }
-
-@Composable
-private fun General() {
-    val d = remember { Drops() }
-    Caption("Look")
-    Group {
-        d.drop("Theme", "theme", listOf("system" to "Automatic", "light" to "Light", "dark" to "Dark"), Settings.theme) { Settings.theme = it }
-        ToggleRow("Rotate with the phone", Settings.autoRotate) { Settings.autoRotate = it }
-        d.drop("Library layout", "library_layout", listOf("list" to "List", "grid" to "Grid", "grid3" to "Compact grid"), Settings.libraryLayout, last = true) { Settings.libraryLayout = it }
-    }
-    Note("Automatic follows the phone's dark mode. With rotation off, WeTune stays upright.")
-    com.wetune.ui.player.GlassSettingsBody()
-}
 
 @Composable
 private fun PlaybackSettings() {

@@ -7,7 +7,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.util.lerp
@@ -72,38 +71,34 @@ import com.wetune.rememberPosition
 import com.wetune.sources.Track
 import com.wetune.ui.GlyphDepth
 import com.wetune.ui.Ic
-import com.wetune.ui.depth
+import androidx.compose.ui.graphics.takeOrElse
 import com.wetune.ui.Icon
 import com.wetune.ui.Icons
-import com.wetune.ui.MaterialIcons
 import com.wetune.ui.Txt
 import com.wetune.ui.Type
 import com.wetune.ui.WT
 import com.wetune.ui.press
+import com.wetune.ui.likePop
+import com.wetune.ui.Motion
+import com.wetune.ui.barGesture
+import com.wetune.ui.frost
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import com.wetune.ui.type
 import kotlin.math.PI
 import kotlin.math.sin
 
-/**
- * Now Playing's two styles (spec §9 `PlayerStyle`): only these leaf controls switch; layout, colours and motion are
- * shared. Clean (apple) is the default; Expressive (material) is chosen in Settings › Now Playing › Style.
- */
-val material: Boolean get() = Settings.playerStyle == "material"
-
-/** Apple-like text style, or its Material counterpart (its own size and weight, the same font as Clean). */
-fun pt(apple: TextStyle, matSize: Int, matWeight: Int): TextStyle =
-    if (material) type(matSize.sp, matWeight, tracking = 0.sp) else apple
-
 fun fmt(ms: Long): String { val s = (ms / 1000).coerceAtLeast(0); return "%d:%02d".format(s / 60, s % 60) }
 
 @Composable
-fun TitleBlock(t: Track, modifier: Modifier = Modifier, small: Boolean = false, onArtist: (() -> Unit)? = null) {
+fun TitleBlock(t: Track, modifier: Modifier = Modifier, small: Boolean = false, center: Boolean = false, onArtist: (() -> Unit)? = null) {
     val c = WT.c
-    Column(modifier) {
-        Txt(t.title, if (small) pt(Type.row.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold), 17, 600) else pt(Type.title, 24, 600))
+    // [center]: both lines centred, as the Capsule layout centres Now Playing's title (MorphTitle's center)
+    Column(if (center) modifier.fillMaxWidth() else modifier, horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start) {
+        Txt(t.title, if (small) Type.row.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold) else Type.title)
         Txt(
-            t.artist, pt(Type.body, 15, 400),
-            if (onArtist != null) Modifier.press("Go to ${t.artist}", scale = 0.98f, onClick = onArtist) else Modifier,
+            t.artist, Type.body,
+            if (onArtist != null) Modifier.press("Go to ${t.artist}", onClick = onArtist) else Modifier,
             color = c.onSecondary,
         )
     }
@@ -123,12 +118,11 @@ fun LikeButton(t: Track) {
 
 /** Small round header button (full screen / exit / more). */
 @Composable
-fun RoundBtn(apple: Ic, mat: Ic, label: String, onClick: () -> Unit) {
+fun RoundBtn(ic: Ic, label: String, onClick: () -> Unit) {
     val c = WT.c
-    Box(Modifier.size(if (material) 48.dp else 44.dp).press(label, scale = 0.88f, onClick = onClick), contentAlignment = Alignment.Center) {
-        // Expressive's circles a size down from the 48dp touch target, so like / more don't outweigh the title
-        Box(Modifier.size(if (material) 40.dp else 32.dp).background(c.chip, CircleShape), contentAlignment = Alignment.Center) {
-            Icon(if (material) mat else apple, c.on, if (material) 18.dp else 14.dp)
+    Box(Modifier.size(44.dp).press(label, onClick = onClick), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(32.dp).background(c.chip, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(ic, c.on, 14.dp)
         }
     }
 }
@@ -536,14 +530,14 @@ fun ActionRow(modifier: Modifier = Modifier) {
     val c = WT.c
     val on = NowPlaying.panel == NowPlaying.Panel.Audio
     val label = "Audio: volume, output and quality" + if (on) ", open" else ""
-    // icon buttons in both styles (Expressive with its own icons): no pills
+    // icon buttons, no pills
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
         Spacer(Modifier.size(56.dp, 44.dp))
         Box(
-            Modifier.size(56.dp, 44.dp).clip(RoundedCornerShape(14.dp)).background(if (on) c.on.copy(alpha = 0.14f) else Color.Transparent)
-                .press(label, scale = 0.9f) { NowPlaying.tapAudio() },
+            Modifier.size(56.dp, 44.dp).clip(RoundedCornerShape(tileR)).background(if (on) c.on.copy(alpha = 0.14f) else Color.Transparent)
+                .press(label, shape = RoundedCornerShape(tileR)) { NowPlaying.tapAudio() },
             contentAlignment = Alignment.Center,
-        ) { Icon(if (material) MaterialIcons.Audio else Icons.Audio, if (on) c.on else c.onSecondary, if (material) 22.dp else 23.dp) }
+        ) { Icon(Icons.Audio, if (on) c.on else c.onSecondary, 23.dp) }
         Spacer(Modifier.size(56.dp, 44.dp))
     }
 }
@@ -555,7 +549,6 @@ fun ActionRow(modifier: Modifier = Modifier) {
 @Composable
 fun PanelButton(lyrics: Boolean, full: () -> Float) {
     val c = WT.c
-    val mat = material
     val panel = if (lyrics) NowPlaying.Panel.Lyrics else NowPlaying.Panel.Queue
     val on = NowPlaying.panel == panel
     val label = when {
@@ -564,19 +557,19 @@ fun PanelButton(lyrics: Boolean, full: () -> Float) {
         on -> "Queue, open. Close queue"
         else -> "Queue"
     }
-    val ic = if (lyrics) (if (mat) MaterialIcons.Lyrics else Icons.Lyrics) else (if (mat) MaterialIcons.Queue else Icons.Queue)
-    val bg = if (on) c.on.copy(alpha = 0.14f) else Color.Transparent // icon buttons in both styles, a soft fill while open
+    val ic = if (lyrics) Icons.Lyrics else Icons.Queue
+    val bg = if (on) c.on.copy(alpha = 0.14f) else Color.Transparent // a soft fill while open
     Box(
         Modifier.fillMaxSize()
             .graphicsLayer {
                 val f = full()
-                shape = RoundedCornerShape(14.dp)
+                shape = RoundedCornerShape(tileR)
                 clip = true
             }
             .drawBehind { drawRect(bg) }
-            .press(label, scale = 0.92f) { if (lyrics) NowPlaying.tapLyrics() else NowPlaying.tapQueue() },
+            .press(label, shape = RoundedCornerShape(tileR)) { if (lyrics) NowPlaying.tapLyrics() else NowPlaying.tapQueue() },
         contentAlignment = Alignment.Center,
-    ) { Icon(ic, if (on) c.on else c.onSecondary, if (mat) 22.dp else 23.dp) }
+    ) { Icon(ic, if (on) c.on else c.onSecondary, 23.dp) }
 }
 
 /** Shuffle / Repeat / Automix as in R8-A5 (equal segments) and R8-M5 (outlined chips); selected = solid white, black text. */
@@ -584,9 +577,9 @@ fun PanelButton(lyrics: Boolean, full: () -> Float) {
 fun QueuePills(modifier: Modifier = Modifier) {
     val repeatOne = Playback.repeat == Player.REPEAT_MODE_ONE
     val items = listOf(
-        Triple(if (material) MaterialIcons.Shuffle else Icons.Shuffle, "Shuffle", Playback.shuffle),
-        Triple(if (repeatOne) (if (material) MaterialIcons.RepeatOne else Icons.RepeatOne) else (if (material) MaterialIcons.Repeat else Icons.Repeat), if (repeatOne) "Repeat one" else "Repeat", Playback.repeat != Player.REPEAT_MODE_OFF),
-        Triple(if (material) MaterialIcons.Automix else Icons.Automix, "Automix", Settings.autoplay),
+        Triple(Icons.Shuffle, "Shuffle", Playback.shuffle),
+        Triple(if (repeatOne) Icons.RepeatOne else Icons.Repeat, if (repeatOne) "Repeat one" else "Repeat", Playback.repeat != Player.REPEAT_MODE_OFF),
+        Triple(Icons.Automix, "Automix", Settings.autoplay),
     )
     val actions = listOf({ Playback.toggleShuffle() }, { Playback.cycleRepeat() }, { Settings.autoplay = !Settings.autoplay })
     val c = WT.c
@@ -607,22 +600,17 @@ fun QueuePills(modifier: Modifier = Modifier) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
             ) {
                 Icon(ic, fg, 16.dp)
-                Txt(text, pt(Type.sub.copy(fontWeight = FontWeight.SemiBold), 13, 600), color = fg)
+                Txt(text, Type.sub.copy(fontWeight = FontWeight.SemiBold), color = fg)
             }
         }
     }
 }
 
-/** A list group in the Audio and Queue panels: Apple = one inset group with separators; Material = stepped cards. */
+/** A list group in the Audio and Queue panels: one inset group with separators. */
 @Composable
 fun PanelGroup(rows: List<@Composable () -> Unit>, modifier: Modifier = Modifier) {
     val c = WT.c
-    if (material) Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        rows.forEachIndexed { i, row ->
-            val top = if (i == 0) 22.dp else 6.dp; val bottom = if (i == rows.lastIndex) 22.dp else 6.dp
-            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(top, top, bottom, bottom)).background(c.chip)) { row() }
-        }
-    } else Column(modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.chip)) {
+    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.chip)) {
         rows.forEachIndexed { i, row ->
             row()
             if (i < rows.lastIndex) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(c.separator))
@@ -631,7 +619,7 @@ fun PanelGroup(rows: List<@Composable () -> Unit>, modifier: Modifier = Modifier
 }
 
 @Composable
-fun PanelLabel(text: String) = Txt(text.uppercase(), pt(Type.caption, 12, 600), Modifier.padding(start = 4.dp, top = 16.dp, bottom = 6.dp), color = WT.c.onSecondary)
+fun PanelLabel(text: String) = Txt(text.uppercase(), Type.caption, Modifier.padding(start = 4.dp, top = 16.dp, bottom = 6.dp), color = WT.c.onSecondary)
 
 @Composable
 fun Gap(h: Dp) = Spacer(Modifier.height(h))

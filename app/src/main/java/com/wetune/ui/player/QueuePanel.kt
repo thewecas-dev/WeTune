@@ -48,7 +48,6 @@ import com.wetune.Playback
 import com.wetune.ui.Cover
 import com.wetune.ui.Icon
 import com.wetune.ui.Icons
-import com.wetune.ui.MaterialIcons
 import com.wetune.ui.Txt
 import com.wetune.ui.Type
 import com.wetune.ui.WT
@@ -68,24 +67,16 @@ import com.wetune.ui.SwipeAction
 @Composable
 fun QueuePanel(modifier: Modifier = Modifier) {
     val c = WT.c
-    val mat = material
     val queue = Playback.queue
     val index = Playback.index
     Column(modifier.fillMaxSize()) {
-        // R8-A5: pills, then "Playing Next · from …"; R8-M5: "Up next · N songs · M min", then chips
-        val heading = @Composable {
-            Row(Modifier.fillMaxWidth().padding(top = if (mat) 0.dp else 18.dp, bottom = if (mat) 10.dp else 4.dp), verticalAlignment = Alignment.Bottom) {
-                Txt(if (mat) "Up next" else "Playing Next", pt(Type.title.copy(fontSize = 20.sp), 22, 600), Modifier.weight(1f))
-                val sub = if (mat) {
-                    val rest = queue.drop(index + 1)
-                    "${rest.size} songs · ${rest.sumOf { it.durationMs } / 60_000} min"
-                } else Playback.from?.second?.let { "from $it" }.orEmpty()
-                Txt(sub, pt(Type.sub, 13, 400), color = c.onSecondary)
-            }
-        }
-        if (mat) heading()
+        // R8-A5: pills, then "Playing Next · from …"
         QueuePills()
-        if (!mat) heading() else Box(Modifier.height(6.dp))
+        Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 4.dp), verticalAlignment = Alignment.Bottom) {
+            Txt("Playing Next", Type.title.copy(fontSize = 20.sp), Modifier.weight(1f))
+            val sub = Playback.from?.second?.let { "from $it" }.orEmpty()
+            Txt(sub, Type.sub, color = c.onSecondary)
+        }
         // opens at the playing song (scrolling there after the first layout built the top rows, then built these again)
         val state = rememberLazyListState(initialFirstVisibleItemIndex = (index - 1).coerceAtLeast(0))
         val rowPx = with(LocalDensity.current) { 58.dp.toPx() }
@@ -127,7 +118,7 @@ fun QueuePanel(modifier: Modifier = Modifier) {
                 Row(
                     Modifier.fillMaxWidth().height(58.dp)
                         .graphicsLayer { translationX = swipe.value }
-                        .clip(RoundedCornerShape(if (mat) 16.dp else 10.dp))
+                        .clip(RoundedCornerShape(10.dp))
                         .background(if (current || isDragged) c.chip else Color.Transparent)
                         .pointerInput(Unit) {
                             detectHorizontalDragGestures(
@@ -168,14 +159,14 @@ fun QueuePanel(modifier: Modifier = Modifier) {
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     Box {
-                        Cover(t.art, 44.dp, if (mat) 12.dp else 6.dp)
-                        if (current) Box(Modifier.size(44.dp).clip(RoundedCornerShape(if (mat) 12.dp else 6.dp)).background(Color(0x66000000)), contentAlignment = Alignment.Center) {
-                            Icon(if (mat) MaterialIcons.Audio else Icons.Audio, Color.White, 18.dp)
+                        Cover(t.art, 44.dp, 6.dp)
+                        if (current) Box(Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x66000000)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Audio, Color.White, 18.dp)
                         }
                     }
                     Column(Modifier.weight(1f)) {
-                        Txt(t.title, pt(Type.row, 16, 500))
-                        Txt(t.artist, pt(Type.sub, 13, 400), color = c.onSecondary)
+                        Txt(t.title, Type.row)
+                        Txt(t.artist, Type.sub, color = c.onSecondary)
                     }
                     Box(
                         Modifier.size(44.dp).pointerInput(Unit) {
@@ -204,7 +195,7 @@ fun QueuePanel(modifier: Modifier = Modifier) {
                             )
                         },
                         contentAlignment = Alignment.Center,
-                    ) { Icon(if (mat) MaterialIcons.Reorder else Icons.Reorder, c.onSecondary, 18.dp) }
+                    ) { Icon(Icons.Reorder, c.onSecondary, 18.dp) }
                 }
                 }
             }

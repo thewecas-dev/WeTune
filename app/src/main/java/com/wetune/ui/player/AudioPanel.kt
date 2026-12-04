@@ -127,8 +127,8 @@ private fun AllTab(t: Track) {
     PanelGroup(listOf {
         Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Txt("Start songs at their best part", pt(Type.body, 15, 500))
-                Txt("Where people replay them most", pt(Type.sub, 12, 400), color = c.onSecondary)
+                Txt("Start songs at their best part", Type.body)
+                Txt("Where people replay them most", Type.sub, color = c.onSecondary)
             }
             com.wetune.ui.Toggle(Settings.startAtBestPart, "Start songs at their best part") { Settings.startAtBestPart = it }
         }
@@ -137,14 +137,14 @@ private fun AllTab(t: Track) {
     PanelLabel("Playing now")
     val playing = if (t.source == "yt") Resolver.playingChoice(t.ref, AudioInfo.url) else null
     val label = AudioInfo.label
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(if (material) 22.dp else 12.dp)).background(c.chip).padding(16.dp)) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.chip).padding(16.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Txt(sourceName(t, playing), pt(Type.title.copy(fontSize = 19.sp), 20, 600))
-                Txt(label ?: "Loading…", pt(Type.sub, 13, 400), color = c.onSecondary)
+                Txt(sourceName(t, playing), Type.title.copy(fontSize = 19.sp))
+                Txt(label ?: "Loading…", Type.sub, color = c.onSecondary)
             }
             if (label != null) Txt(
-                qualityBadge(label), pt(Type.caption, 12, 700),
+                qualityBadge(label), Type.caption,
                 Modifier.clip(RoundedCornerShape(6.dp)).background(c.on).padding(horizontal = 8.dp, vertical = 3.dp), color = c.bg,
             )
         }
@@ -165,14 +165,14 @@ private fun AllTab(t: Track) {
             Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
                 pair.forEach { (k, v) ->
                     Column(Modifier.weight(1f)) {
-                        Txt(k.uppercase(), pt(Type.caption, 11, 600), color = c.onSecondary)
-                        Txt(v, pt(Type.body, 15, 500))
+                        Txt(k.uppercase(), Type.caption, color = c.onSecondary)
+                        Txt(v, Type.body)
                     }
                 }
                 if (pair.size == 1) Box(Modifier.weight(1f))
             }
         }
-        AudioInfo.match?.let { Txt("Matched: $it", pt(Type.sub, 12, 400), Modifier.padding(top = 6.dp), color = c.onSecondary, lines = 2) }
+        AudioInfo.match?.let { Txt("Matched: $it", Type.sub, Modifier.padding(top = 6.dp), color = c.onSecondary, lines = 2) }
     }
 }
 
@@ -180,10 +180,10 @@ private fun AllTab(t: Track) {
 private fun SourceTab(t: Track) {
     val c = WT.c
     if (t.source != "yt") {
-        Txt("This song comes from ${sourceName(t, null)}; it has one version.", pt(Type.body, 15, 400), Modifier.padding(4.dp), color = c.onSecondary, lines = 3)
+        Txt("This song comes from ${sourceName(t, null)}; it has one version.", Type.body, Modifier.padding(4.dp), color = c.onSecondary, lines = 3)
         return
     }
-    Txt("Pick the copy that plays. Automatic chooses the best match from your sources; a pick sticks for this song.", pt(Type.sub, 13, 400), Modifier.padding(horizontal = 4.dp), color = c.onSecondary, lines = 3)
+    Txt("Pick the copy that plays. Automatic chooses the best match from your sources; a pick sticks for this song.", Type.sub, Modifier.padding(horizontal = 4.dp), color = c.onSecondary, lines = 3)
     Versions(t, Resolver.playingChoice(t.ref, AudioInfo.url))
 }
 
@@ -263,19 +263,19 @@ private fun Versions(t: Track, playing: String?) {
         }
     }
     PanelGroup(rows)
-    if (waiting > 0) Txt("Searching $waiting more source${if (waiting > 1) "s" else ""}…", pt(Type.sub, 13, 400), Modifier.padding(start = 4.dp, top = 8.dp), color = c.onSecondary)
+    if (waiting > 0) Txt("Searching $waiting more source${if (waiting > 1) "s" else ""}…", Type.sub, Modifier.padding(start = 4.dp, top = 8.dp), color = c.onSecondary)
 }
 
 @Composable
 private fun VersionRow(title: String, detail: String, playing: Boolean?, chosen: Boolean, onClick: () -> Unit) {
     val c = WT.c
     Row(
-        Modifier.fillMaxWidth().press("$title, $detail" + if (chosen) ", chosen" else "", scale = 0.98f, onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().press("$title, $detail" + if (chosen) ", chosen" else "", onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Txt(title, pt(Type.row, 15, 500))
-            Txt(detail, pt(Type.sub, 13, 400), color = c.onSecondary)
+            Txt(title, Type.row)
+            Txt(detail, Type.sub, color = c.onSecondary)
         }
         if (playing == true) Icon(Icons.Audio, c.on, 16.dp, Modifier.padding(start = 8.dp))
         Box(Modifier.width(28.dp), contentAlignment = Alignment.CenterEnd) { if (chosen) Icon(Icons.Check, c.on, 16.dp) }
@@ -346,10 +346,10 @@ private fun PipelineTab(t: Track) {
                     Box(Modifier.size(12.dp).clip(CircleShape).background(c.bg).padding(2.dp).clip(CircleShape).background(c.on))
                 }
                 Gap(0.dp)
-                Column(Modifier.padding(start = 10.dp).weight(1f).clip(RoundedCornerShape(if (material) 18.dp else 12.dp)).background(c.chip).padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Txt(s.name.uppercase(), pt(Type.caption, 11, 600), color = c.onSecondary)
-                    Txt(s.value, pt(Type.body, 15, 500), lines = 2)
-                    s.detail?.let { Txt(it, pt(Type.sub, 12, 400), color = c.onSecondary, lines = 3) }
+                Column(Modifier.padding(start = 10.dp).weight(1f).clip(RoundedCornerShape(12.dp)).background(c.chip).padding(horizontal = 14.dp, vertical = 10.dp)) {
+                    Txt(s.name.uppercase(), Type.caption, color = c.onSecondary)
+                    Txt(s.value, Type.body, lines = 2)
+                    s.detail?.let { Txt(it, Type.sub, color = c.onSecondary, lines = 3) }
                 }
             }
         }
@@ -440,18 +440,18 @@ private fun Outputs() {
             ) {
                 Icon(if (kind == "Speaker") Icons.Phone else Icons.Headphones, if (on) c.on else c.onSecondary, 20.dp)
                 Column(Modifier.weight(1f)) {
-                    Txt(name, pt(Type.body, 15, if (on) 600 else 500))
-                    Txt(kind, pt(Type.sub, 12, 400), color = c.onSecondary)
+                    Txt(name, Type.body.copy(fontWeight = androidx.compose.ui.text.font.FontWeight(if (on) 600 else 500)))
+                    Txt(kind, Type.sub, color = c.onSecondary)
                 }
                 if (on) Icon(Icons.Check, c.on, 16.dp)
             }
         }
     } + @Composable {
         Row(
-            Modifier.fillMaxWidth().height(48.dp).press("More outputs, including casting", scale = 0.98f) { openOutputSwitcher(ctx) }.padding(horizontal = 14.dp),
+            Modifier.fillMaxWidth().height(48.dp).press("More outputs, including casting") { openOutputSwitcher(ctx) }.padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Txt("More outputs…", pt(Type.body, 15, 500), Modifier.weight(1f), color = c.onSecondary)
+            Txt("More outputs…", Type.body, Modifier.weight(1f), color = c.onSecondary)
             Icon(Icons.Chevron, c.onTertiary, 14.dp)
         }
     })

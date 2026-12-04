@@ -220,15 +220,17 @@ private tailrec fun Context.activity(): Activity? = when (this) {
  * between the screen's top edge and the controls card's top ([bottom]) or as the user set it from the centre of [h], cropped to the chosen shape ([art] = the artwork's
  * own width / height, for "original"). "edge" (Full width) cover style: edge to edge at the very top.
  */
-fun Density.normalCover(w: Int, h: Int, bottom: Int, art: Float = 1f): Pair<Rect, Corners> {
-    val ratio = if (coverStyle == "cue") 1f else coverAspect(art) // width / height (the WeTune mark is round: square, whatever the shape)
+fun Density.normalCover(w: Int, h: Int, bottom: Int, art: Float = 1f, style: String = coverStyle, aspect: String = Settings.coverAspect): Pair<Rect, Corners> {
+    val ratio = if (style == "cue") 1f else coverAspect(art, aspect) // width / height (the WeTune mark is round: square, whatever the shape)
     // "Fill the space" has no shape of its own: down to the controls card
-    if (coverStyle == "edge") {
-        val ch = (if (Settings.coverAspect == "fill") bottom.toFloat() else w / ratio) * Settings.edgeSize.coerceIn(55, 120) / 100f
+    if (style == "edge") {
+        val ch = (if (aspect == "fill") bottom.toFloat() else w / ratio) * Settings.edgeSize.coerceIn(55, 120) / 100f
         val place = Settings.edgePlace
         val top = if (place == COVER_AUTO || ch >= h) 0f else (h - ch) * place.coerceIn(0, 100) / 100f
         return Rect(0f, top, w.toFloat(), top + ch) to Corners.Zero
     }
+    // Vinyl: the board's record, 1.38 × the screen wide, a third of it off the left edge, near the top (no size / place)
+    if (style == "vinyl") { val d = w * 1.377f; val l = -w * 0.339f; val tp = h * 0.086f; return Rect(l, tp, l + d, tp + d) to Corners.all(d / 2f) }
     fun corners(cw: Float, ch: Float): Corners {
         val half = minOf(cw, ch) / 2f
         fun r(pct: Int) = half * pct.coerceIn(0, 100) / 100f
@@ -236,7 +238,7 @@ fun Density.normalCover(w: Int, h: Int, bottom: Int, art: Float = 1f): Pair<Rect
         else Corners.all(r(Settings.coverRadius))
     }
     // "Fill the space": edge to edge from the top of the screen down to just above the controls card
-    if (Settings.coverAspect == "fill" && coverStyle != "cue") return Rect(0f, 0f, w.toFloat(), (bottom - 12.dp.toPx()).coerceAtLeast(1f)).let { it to corners(it.width, it.height) }
+    if (aspect == "fill" && style != "cue") return Rect(0f, 0f, w.toFloat(), (bottom - 12.dp.toPx()).coerceAtLeast(1f)).let { it to corners(it.width, it.height) }
     val pct = Settings.coverSize.coerceIn(55, 120) / 100f
     // 100 % = edge to edge across the screen, whatever the shape; the % scales that. Never squeezed by the controls: a big
     // cover slides under the card, which is on top.
@@ -267,7 +269,7 @@ private val screenRatio: Float by lazy {
 }
 
 /** Width / height of the cover's crop (Settings.coverAspect); [art] is the artwork's own, used for "original". */
-fun coverAspect(art: Float): Float = when (Settings.coverAspect) {
+fun coverAspect(art: Float, key: String = Settings.coverAspect): Float = when (key) {
     "4:5" -> 0.8f; "3:4" -> 0.75f; "9:16" -> 9f / 16f; "16:9" -> 16f / 9f
     "original" -> art.coerceIn(0.5f, 2f)
     // the phone's own screen shape (portrait width / height), e.g. 9:20
@@ -301,7 +303,7 @@ fun cardTintKey(): String = when (val k = Settings.npCardTint) {
     "deep", "dark" -> "black"
     "light", "pill" -> "white"
     "cover" -> "dominant"
-    "auto", "black", "white", "accent", "dominant", "neutral" -> k
+    "none", "auto", "black", "white", "accent", "dominant", "neutral" -> k
     else -> "auto"
 }
 
