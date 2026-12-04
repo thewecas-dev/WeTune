@@ -51,6 +51,8 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.compositeOver
+import com.wetune.ui.contrast
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -114,7 +116,7 @@ fun Backdrop(t: Track, style: String = backdrop, live: Boolean = true) {
             else -> Flow(art, live)
         }
     }
-    ReadableVeil(shown.first)
+    ReadableVeil(shown.first, shown.second)
 }
 
 /** Loads what a backdrop needs before it shows: the cover's colours and the small image the blurred styles draw. */
@@ -138,22 +140,141 @@ private suspend fun loadColors(ctx: android.content.Context, art: String): List<
  * Keeps Now Playing's text readable on any artwork: a bright cover (white, grey) makes a bright backdrop, and the text
  * is white. Measures the cover's brightness and lays just enough black over the backdrop to bring it under the level
  * white text needs (light theme: white over a dark cover, for black text). Nothing on covers already dark enough.
+ * Below that, over the controls, the scrim [behindControls] asks for when there is no card (with a card it's in the card).
  */
 @Composable
-private fun ReadableVeil(art: String?) {
+private fun ReadableVeil(art: String?, style: String) {
     val c = WT.c
-    val colors = coverColors(art)
-    val lum = colors?.let { l -> l.sumOf { it.luminance().toDouble() }.toFloat() / l.size } ?: (if (c.dark) 0f else 1f)
-    val target = if (c.dark) {
+    val target = veilFor(coverColors(art), c.dark)
+    val veil by androidx.compose.animation.animateColorAsState(target, tween(Motion.GLOW), label = "veil")
+    // (Seamless lays its own hue field over the cover's foot instead, see the layer)
+    val scrim by androidx.compose.animation.animateColorAsState(behindControls(art, style).scrim.takeIf { !controlsCardOn() && cardMaterial() == "classic" } ?: Color.Transparent, tween(Motion.GLOW), label = "scrim")
+    Box(Modifier.fillMaxSize().drawBehind {
+        if (veil.alpha > 0f) drawRect(veil)
+        // full strength over the whole controls area (from 55 % down), eased in above it: no edge
+        if (scrim.alpha > 0f) drawRect(Brush.verticalGradient(0.4f to scrim.copy(alpha = 0f), CONTROLS_TOP to scrim))
+    })
+}
+
+/** The veil [ReadableVeil] lays over the whole backdrop for a cover sampled as [cs]. */
+internal fun veilFor(cs: List<Color>?, dark: Boolean): Color {
+    val lum = cs?.let { l -> l.sumOf { it.luminance().toDouble() }.toFloat() / l.size } ?: (if (dark) 0f else 1f)
+    return if (dark) {
         // overlaying black at a: brightness → lum·(1 − a); keep it ≤ 0.16
         Color.Black.copy(alpha = if (lum > 0.16f) (1f - 0.16f / lum).coerceIn(0f, 0.8f) else 0f)
     } else {
         // white at a: brightness → lum + (1 − lum)·a; keep it ≥ 0.62
         Color.White.copy(alpha = if (lum < 0.62f) ((0.62f - lum) / (1f - lum)).coerceIn(0f, 0.8f) else 0f)
     }
-    val veil by androidx.compose.animation.animateColorAsState(target, tween(Motion.GLOW), label = "veil")
-    Box(Modifier.fillMaxSize().drawBehind { if (veil.alpha > 0f) drawRect(veil) })
 }
+
+// ---- what the controls read on ------------------------------------------------------------------------------------
+
+/** Where the controls area starts, as a fraction of the screen's height: they take its bottom ~45 %. */
+private const val CONTROLS_TOP = 0.55f
+
+/** Near-black ink for light surfaces (as [readableOn]'s). */
+val INK_DARK = Color(0xFF111114)
+
+/** The faint ink-coloured fill of the controls' tiles, pills and chips (≤ 10 %): ink is checked on it too. */
+private const val INK_FILL = 0.1f
+
+/**
+ * What the controls read on: [bg], the hardest spot of the controls area for the chosen ink ([light] surface = dark
+ * ink), with any [scrim] and a faint ink-coloured tile fill already over it; and [scrim], the least extra shade (black
+ * under white ink, white under dark) that brings that spot to 4.5:1 for plain text, laid over the card's tint (or, with
+ * no card, over the backdrop's lower part).
+ */
+data class Behind(val bg: Color, val light: Boolean, val scrim: Color)
+
+/** [top] at [a] over [under] (an sRGB mix, as a drawn layer blends). */
+private fun over(top: Color, a: Float, under: Color) = top.copy(alpha = a).compositeOver(under)
+
+/** [c] made [s]× more saturated the way [saturation]'s colour matrix does it. */
+private fun saturate(c: Color, s: Float): Color {
+    val l = 0.213f * c.red + 0.715f * c.green + 0.072f * c.blue
+    fun ch(x: Float) = (l + s * (x - l)).coerceIn(0f, 1f)
+    return Color(ch(c.red), ch(c.green), ch(c.blue))
+}
+
+/**
+ * The colours [style] draws across the controls area (the screen's bottom ~45 %), at its top and bottom, from the
+ * cover's sampled colours [cs] on the page background [bg]; before [ReadableVeil]. Busy styles (the blurred cover ones)
+ * give each of the cover's colours, since any of them may sit under the controls. Mirrors the drawing code below.
+ */
+internal fun controlsArea(style: String, cs: List<Color>?, bg: Color): List<Color> {
+    val v = vivid(cs, bg, 0f)
+    val q = cs?.take(4) ?: List(4) { v }
+    val y = CONTROLS_TOP
+    return when (style) {
+        "gradient" -> listOf(over(bg, y / 0.7f, vivid(cs, bg, 0.25f)), bg)
+        "blur" -> (cs?.drop(2) ?: listOf(bg)).map { saturate(it, 1.2f) }.flatMap { listOf(over(bg, 0.34f + 0.3f * y, it), over(bg, 0.64f, it)) }
+        "tone" -> (cs?.get(4) ?: bg).let { listOf(it, lerp(it, bg, 0.55f)) }
+        // the glow's outer ring (≈ 27 %) reaches the top of the area; the shade under the controls is 9 % there, 35 % at the bottom
+        "halo" -> dim(v, 0.1f).let { listOf(over(Color.Black, 0.09f, over(v, 0.27f, it)), over(Color.Black, 0.35f, it)) }
+        // the lowest ribbon's blurred fringe (≈ 30 %) touches the top of the area
+        "aurora" -> over(Color.Black, y / 0.7f, dim(v, 0.14f)).let { base ->
+            listOf(over(Color.Black, 0.45f * (y - 0.3f) / 0.7f, over(q.maxBy { it.luminance() }, 0.3f, base)), over(Color.Black, 0.45f, Color.Black))
+        }
+        "film" -> listOf(dim(cs?.get(3) ?: bg, 0.3f), Color(0xFF050505))
+        // the pool of light under the cover (≈ 28 %) and the cone's last 4 %
+        "spot" -> Color(0xFF050507).let { listOf(over(dim(v, 0.9f), 0.32f, it), it) }
+        "sweep" -> q.map { richer(it) }.flatMap { c -> over(c, 0.9f, Color.Black).let { listOf(over(Color.Black, 0.35f + 0.35f * y, it), over(Color.Black, 0.7f, it)) } }
+        // the glow's middle (≈ 17 %) reaches the top of the area
+        "ember" -> listOf(over(v, 0.17f, bg), bg)
+        // colour flow: the cover's colours turn everywhere, 1.7× saturated, under the wash
+        else -> (cs ?: listOf(vivid(cs, bg, 0.25f))).map { saturate(it, 1.7f) }.flatMap { listOf(over(bg, 0.2f + 0.3f * y, it), over(bg, 0.5f, it)) }
+    }
+}
+
+/**
+ * What the controls read on (see [Behind]) for [style] over a cover sampled as [cs], on the theme ([dark]), under the
+ * card's [card] tint (transparent: no card). Takes the ink (white or near-black) that needs the least scrim, ties going
+ * to the one that reads best.
+ */
+fun behindControls(style: String, cs: List<Color>?, dark: Boolean, card: Color, under: List<Color>? = null): Behind {
+    val veil = veilFor(cs, dark)
+    // [under]: what a material lays its tint over ([underCard]); else the backdrop's controls area under its veil
+    val points = (under ?: controlsArea(style, cs, if (dark) com.wetune.ui.Dark.bg else com.wetune.ui.Light.bg).map { veil.compositeOver(it) }).map { card.compositeOver(it) }
+    fun surfaces(ink: Color, a: Float) = points.map { ink.copy(alpha = INK_FILL).compositeOver(over(if (ink == Color.White) Color.Black else Color.White, a, it)) }
+    fun worst(ink: Color, a: Float) = surfaces(ink, a).minBy { contrast(ink, it) }
+    fun scrimFor(ink: Color): Float {
+        if (contrast(ink, worst(ink, 0f)) >= 4.5f) return 0f
+        var lo = 0f; var hi = 1f
+        repeat(14) { val mid = (lo + hi) / 2f; if (contrast(ink, worst(ink, mid)) >= 4.5f) hi = mid else lo = mid }
+        return hi
+    }
+    val (ink, a) = listOf(Color.White, INK_DARK).map { it to scrimFor(it) }
+        .minWith(compareBy<Pair<Color, Float>> { it.second }.thenByDescending { contrast(it.first, worst(it.first, it.second)) })
+    val light = ink != Color.White
+    return Behind(worst(ink, a), light, (if (light) Color.White else Color.Black).copy(alpha = a))
+}
+
+/** Whether a controls card is drawn (a tint other than None, or the Black card layout). */
+fun controlsCardOn(): Boolean = when (cardMaterial()) {
+    "classic" -> cardTintKey() != "none" || controlLayout == "card"
+    "seamless" -> false
+    else -> true
+}
+
+/** [behindControls] for the current card and theme. */
+@Composable
+fun behindControls(art: String?, style: String = backdrop): Behind {
+    val cs = coverColors(art)
+    val dark = WT.c.dark
+    val material = cardMaterial()
+    val tone = cardTone(art, material, style)
+    if (tone != null) return remember(material, style, cs, dark, tone) { materialBehind(material, style, cs, dark, tone) }
+    val card = when {
+        solidBlackCard() -> Color(0xFF101011)
+        cardTintKey() == "none" -> Color.Transparent
+        else -> cardTint(art)
+    }
+    return remember(style, cs, dark, card) { behindControls(style, cs, dark, card) }
+}
+
+/** What Now Playing's controls read on, for the layer's controls ([seekColors], [sungBrush], the accent). Null outside. */
+val LocalBehind = androidx.compose.runtime.staticCompositionLocalOf<Behind?> { null }
 
 // ---- cover colours ------------------------------------------------------------------------------------------------
 
@@ -205,7 +326,7 @@ private fun saturation(s: Float) = ColorFilter.colorMatrix(ColorMatrix().apply {
 
 /** The cover's most colourful corner (the "vivid" tone), darkened by [dark] (0..1). */
 internal fun vivid(cs: List<Color>?, fallback: Color, dark: Float): Color {
-    val best = cs?.take(4)?.maxByOrNull { c -> val hsv = FloatArray(3); android.graphics.Color.colorToHSV(c.toArgb(), hsv); hsv[1] * hsv[2] } ?: return fallback
+    val best = cs?.take(4)?.maxByOrNull { c -> maxOf(c.red, c.green, c.blue) - minOf(c.red, c.green, c.blue) } ?: return fallback // by HSV saturation × value
     return lerp(best, Color.Black, dark)
 }
 
@@ -391,13 +512,7 @@ private fun Sweep(art: String?, live: Boolean) {
 }
 
 /** A cover tone made livelier for Sweep: 1.3× more saturated and never too dark to show as colour. */
-private fun richer(c: Color): Color {
-    val hsv = FloatArray(3)
-    android.graphics.Color.colorToHSV(c.toArgb(), hsv)
-    hsv[1] = (hsv[1] * 1.3f).coerceAtMost(1f)
-    hsv[2] = hsv[2].coerceIn(0.32f, 0.9f)
-    return Color(android.graphics.Color.HSVToColor(hsv))
-}
+private fun richer(c: Color): Color = com.wetune.ui.reshade(c, { it * 1.3f }, { it.coerceIn(0.32f, 0.9f) })
 
 /** Edge colour (Apple Music style): the colour along the cover's bottom edge fills the screen (a full-width cover fades into it). */
 @Composable

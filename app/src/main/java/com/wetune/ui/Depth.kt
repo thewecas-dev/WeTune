@@ -56,7 +56,7 @@ fun Modifier.depth(shape: Shape, strength: Float = 1f, blur: Dp = 12.dp, drop: D
  * nothing recomposes; the shadow's brushes are rebuilt only when the size or radius actually changes (during a morph),
  * and not at all while it's hidden.
  */
-fun Modifier.depth(dark: Boolean, radius: androidx.compose.ui.unit.Density.() -> Float, show: () -> Float, strength: Float = 1f, blur: Dp = 12.dp, drop: Dp = 4.dp): Modifier =
+fun Modifier.depth(dark: Boolean, radius: androidx.compose.ui.unit.Density.() -> Float, show: () -> Float, strength: Float = 1f, blur: Dp = 12.dp, drop: Dp = 4.dp, tone: Boolean = true): Modifier =
     drawWithCache {
         val path = Path()
         val toneBrush = toneBrush(dark)
@@ -74,7 +74,7 @@ fun Modifier.depth(dark: Boolean, radius: androidx.compose.ui.unit.Density.() ->
                 clipPath(path, ClipOp.Difference) { shadow!!(this, k) }
             }
             drawContent()
-            if (k > 0f) drawPath(path, toneBrush, alpha = k)
+            if (k > 0f && tone) drawPath(path, toneBrush, alpha = k) // [tone] off: the card materials (no invented top light)
         }
     }
 

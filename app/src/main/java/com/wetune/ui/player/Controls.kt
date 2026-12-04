@@ -635,11 +635,36 @@ fun HGap(w: Dp) = Spacer(Modifier.width(w))
 fun seekColors(c: com.wetune.ui.WeColors): com.wetune.ui.WeColors {
     if (Settings.seekColor != "cover") return c
     val accent = coverTones(coverColors(Playback.current?.art))?.first ?: return c
-    val hsv = FloatArray(3)
-    android.graphics.Color.colorToHSV(accent.toArgb(), hsv)
-    val onDark = c.on.luminance() > 0.5f // light text = a dark surface behind the bar
-    hsv[1] = hsv[1].coerceAtLeast(0.45f)
-    hsv[2] = if (onDark) hsv[2].coerceAtLeast(0.9f) else hsv[2].coerceAtMost(0.55f)
-    return c.copy(on = Color(android.graphics.Color.HSVToColor(hsv)))
+    val tone = liftTone(accent, c.on.luminance() > 0.5f) // light text = a dark surface behind the bar
+    // in Now Playing: to 3:1 on what the controls read on
+    return c.copy(on = LocalBehind.current?.let { com.wetune.ui.liftToContrast(tone, it.bg, c.on, 3f) } ?: tone)
 }
 
+/** A cover tone made to stand out: richer, and bright on a dark surface ([onDark]) or deep on a light one. */
+fun liftTone(tone: Color, onDark: Boolean): Color =
+    com.wetune.ui.reshade(tone, { it.coerceAtLeast(0.45f) }, { if (onDark) it.coerceAtLeast(0.9f) else it.coerceAtMost(0.55f) })
+
+/**
+ * The "Thread" text gradient: the cover's three most colourful sampled colours, left to right in the cover's own order,
+ * lifted as [liftTone] does and then to 4.5:1 on [bg] (toward white for light text [onDark], black for dark). Null
+ * until the cover's colours are known.
+ */
+@Composable
+fun coverBrush(bg: Color, onDark: Boolean = true): androidx.compose.ui.graphics.Brush? {
+    val colors = coverColors(Playback.current?.art) ?: return null
+    return remember(colors, bg, onDark) { threadStops(colors, bg, onDark).takeIf { it.size >= 2 }?.let { androidx.compose.ui.graphics.Brush.horizontalGradient(it) } }
+}
+
+/** [coverBrush]'s colours for a cover sampled as [colors]. */
+fun threadStops(colors: List<Color>, bg: Color, onDark: Boolean): List<Color> {
+    val toward = if (onDark) Color.White else Color.Black
+    return colors.withIndex().sortedByDescending { maxOf(it.value.red, it.value.green, it.value.blue) - minOf(it.value.red, it.value.green, it.value.blue) } // HSV saturation × value
+        .take(3).sortedBy { it.index }.map { com.wetune.ui.liftToContrast(liftTone(it.value, onDark), bg, toward) }
+}
+
+
+/** The seek capsule's thickness: 7 dp at rest, 12 dp while touched ([g] 0 → 1, a spring, so it may pass 1 a little). */
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.barHeight(g: Float) = (7f + 5f * g).dp.toPx()
+
+/** The card's inner tiles' corners: 14 dp on the Classic card, 16 dp (the card's 36 − 20 dp padding) on the materials. */
+private val tileR: androidx.compose.ui.unit.Dp get() = if (cardMaterial() == "classic") 14.dp else 16.dp

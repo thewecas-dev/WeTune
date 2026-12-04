@@ -339,14 +339,27 @@ fun cardTint(art: String?): Color {
     }
 }
 
-/** [c] with its text colours set for reading on a [light] or dark surface (keeps everything else, incl. the theme). */
-fun readableOn(c: com.wetune.ui.WeColors, light: Boolean): com.wetune.ui.WeColors = if (light) c.copy(
-    on = Color(0xFF111114), onSecondary = Color(0xFF111114).copy(alpha = 0.64f), onTertiary = Color(0xFF111114).copy(alpha = 0.44f),
-    chip = Color.Black.copy(alpha = 0.08f), primary = Color(0xFF1C1C1E), onPrimary = Color.White,
-) else c.copy(
-    on = Color.White, onSecondary = Color.White.copy(alpha = 0.68f), onTertiary = Color.White.copy(alpha = 0.46f),
-    chip = Color.White.copy(alpha = 0.12f), primary = Color(0xFFF2F2F2), onPrimary = Color.Black,
-)
+/**
+ * [c] with its text colours set for reading on [b] (keeps everything else, incl. the theme): near-black ink on a light
+ * surface, white on a dark one; the quieter text lifted to 4.5:1 and the faintest to 3:1 on the area's hardest spot.
+ */
+fun readableOn(c: com.wetune.ui.WeColors, b: Behind): com.wetune.ui.WeColors {
+    val on = if (b.light) INK_DARK else Color.White
+    fun quiet(alpha: Float, min: Float) = com.wetune.ui.liftToContrast(on.copy(alpha = alpha).compositeOver(b.bg), b.bg, on, min)
+    return if (b.light) c.copy(
+        on = on, onSecondary = quiet(0.64f, 4.5f), onTertiary = quiet(0.44f, 3f),
+        chip = Color.Black.copy(alpha = 0.08f), primary = Color(0xFF1C1C1E), onPrimary = Color.White,
+    ) else c.copy(
+        on = on, onSecondary = quiet(0.68f, 4.5f), onTertiary = quiet(0.46f, 3f),
+        chip = Color.White.copy(alpha = 0.12f), primary = Color(0xFFF2F2F2), onPrimary = Color.Black,
+    )
+}
+
+/** The cover accent ([liftTone]) lifted until it reads at 4.5:1 on [b] (it colours toggles' labels and icons). */
+fun readableAccent(tone: Color, b: Behind): Color {
+    val toward = if (b.light) INK_DARK else Color.White
+    return com.wetune.ui.liftToContrast(liftTone(tone, !b.light), b.bg, toward)
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -446,14 +459,10 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
     // the backdrop + cover as drawn this frame, and its blurred copy for the controls card (a live blur, see the card)
     val under = androidx.compose.ui.graphics.rememberGraphicsLayer()
     val blurred = androidx.compose.ui.graphics.rememberGraphicsLayer()
-    // the card's text stays readable on any tint: dark text on a light card, light text on a dark one
-    val cardColors = remember(c, tint, cardOn) {
-        if (!cardOn) c else {
-            val base = if (c.dark) 0.1f else 0.72f // the backdrop under the card, roughly (its readable veil keeps it near this)
-            val lum = tint.luminance() * tint.alpha + base * (1f - tint.alpha)
-            readableOn(c, light = lum > 0.5f)
-        }
-    }
+    // the controls stay readable on any backdrop and tint: dark text on a light surface, light text on a dark one
+    val cardColors = remember(c, behind) { readableOn(c, behind) }
+    val tone = coverTones(coverColors(t.art))?.first
+    val cardAccent = remember(tone, behind) { tone?.let { readableAccent(it, behind) } ?: Color.Unspecified }
     // inline lyrics (Settings.inlineLyrics lines) reserve their height only once the song turns out to have synced lyrics
     val inlineLines = Settings.inlineLyrics.takeIf { it == 1 || it == 3 } ?: 0
     val inlineVersions = if (inlineLines > 0 && visible) inlineLyricsFor(t) else null
@@ -518,7 +527,7 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
         }
     }
 
-    CompositionLocalProvider(LocalHaze provides haze, LocalColors provides cardColors) {
+    CompositionLocalProvider(LocalHaze provides haze, LocalColors provides cardColors, LocalBehind provides behind, com.wetune.ui.LocalAccent provides cardAccent) {
         Layout(
             content = {
                 // 0: backdrop + cover, the frosted sheet's backdrop. Tapping the cover closes an open Lyrics / Audio sheet.
@@ -600,10 +609,12 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
                         // plain and squircle covers are clipped and shadowed here; the other styles draw (and shadow) their own parts
                         val styled = coverStyle
                         if (coverClips(styled)) { shape = geo.baseRadius.shapeFor(styled); clip = true } else clip = false
-                        val lift = if (Settings.coverShadow && !edge && coverClips(styled)) Settings.coverShadowStrength / 100f * (1f - e.value) * (1f - f.value) * (1f - iv.value) else 0f
+                        val lift = if (!edge && coverClips(styled)) Settings.coverShadowStrength / 100f * (1f - e.value) * (1f - f.value) * (1f - iv.value) else 0f
                         shadowElevation = lift * 36.dp.toPx()
                         spotShadowColor = Color.Black; ambientShadowColor = Color.Black
-                    }.then(if (edge) Modifier.edgeFade { (1f - e.value) * (1f - f.value) * (1f - iv.value) } else Modifier)) {
+                    }.then(if (edge) Modifier.edgeFade { (1f - e.value) * (1f - f.value) * (1f - iv.value) } else Modifier)
+                        // inside the fade: the cover unfaded, kept for Vibrant frost's blur
+                        .then(if (edge && material == "frost") Modifier.drawWithContent { coverRaw.record { this@drawWithContent.drawContent() }; drawLayer(coverRaw) } else Modifier)) {
                         StyledCover(t, coverStyle, geo.baseRadius) {
                             // the usual artwork, with the full-size one laid over it once it arrives (no blank moment)
                             Box(Modifier.fillMaxSize()) {
@@ -698,18 +709,37 @@ private fun Player(t: Track, geo: Geo, appColors: com.wetune.ui.WeColors, appHaz
                     // Android 12+; older phones get the tint alone.
                     // Blurred at a quarter of the size and scaled back up: a moving cover changes [under] every video
                     // frame, and a full-size blur each frame was most of the render thread's time (Now Playing lagged)
-                    if (blur > 0 && android.os.Build.VERSION.SDK_INT >= 31) Box(Modifier.matchParentSize().drawBehind {
+                    if (blur > 0 && !solidBlack && android.os.Build.VERSION.SDK_INT >= 31) Box(Modifier.matchParentSize().drawBehind {
                         val k = 4f
-                        blurred.renderEffect = androidx.compose.ui.graphics.BlurEffect(blur.dp.toPx() / k, blur.dp.toPx() / k, androidx.compose.ui.graphics.TileMode.Clamp)
+                        blurred.renderEffect = (if (material == "frost") vibrant else null) ?: androidx.compose.ui.graphics.BlurEffect(blur.dp.toPx() / k, blur.dp.toPx() / k, androidx.compose.ui.graphics.TileMode.Clamp)
                         blurred.record(androidx.compose.ui.unit.IntSize((geo.screen.width / k).roundToInt().coerceAtLeast(1), (geo.screen.height / k).roundToInt().coerceAtLeast(1))) {
-                            scale(1f / k, 1f / k, pivot = androidx.compose.ui.geometry.Offset.Zero) { drawLayer(under) }
+                            scale(1f / k, 1f / k, pivot = androidx.compose.ui.geometry.Offset.Zero) {
+                                drawLayer(under)
+                                // Vibrant frost: the cover over it as it is before its fade (the blur frosts the artwork)
+                                if (edge && material == "frost") {
+                                    val a = (1f - f.value) * (1f - kotlin.math.abs(coverSwipe.value) / (swipeReach * 2.5f)).coerceIn(0f, 1f)
+                                    val r = geo.base
+                                    if (a > 0f) translate(r.left + coverSwipe.value, r.top) {
+                                        drawContext.canvas.saveLayer(androidx.compose.ui.geometry.Rect(0f, 0f, r.width, r.height), androidx.compose.ui.graphics.Paint().apply { alpha = a })
+                                        drawLayer(coverRaw)
+                                        drawContext.canvas.restore()
+                                    }
+                                }
+                            }
                         }
                         translate(-geo.card.x.toFloat(), -geo.card.y.toFloat()) {
                             scale(k, k, pivot = androidx.compose.ui.geometry.Offset.Zero) { drawLayer(blurred) }
                         }
                     })
                     val noise = remember { androidx.compose.ui.graphics.ShaderBrush(androidx.compose.ui.graphics.ImageShader(com.wetune.ui.grain, androidx.compose.ui.graphics.TileMode.Repeated, androidx.compose.ui.graphics.TileMode.Repeated)) }
-                    Box(Modifier.matchParentSize().drawBehind { drawRect(tint); if (frosted) drawRect(noise, alpha = if (c.dark) 0.5f else 0.3f) }) // frosted: the navbar's grain too
+                    // Black card tiles on the Black tint: its own black card, a gentle top-to-bottom tone
+                    if (solidBlack) Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(Color(0xFF161618), Color(0xFF0A0A0B)))))
+                    // a material: its tint top to bottom (no tone brush, no rim), grain in Overlay (Frost 6 %, Pigment 7 %)
+                    else if (mTone != null) Box(Modifier.matchParentSize().drawBehind {
+                        drawRect(Brush.verticalGradient(listOf(mTop, mBottom)))
+                        drawRect(noise, alpha = materialGrain(if (material == "frost") 0.06f else 0.07f), blendMode = androidx.compose.ui.graphics.BlendMode.Overlay)
+                    })
+                    else Box(Modifier.matchParentSize().drawBehind { drawRect(tint); if (frosted) drawRect(noise, alpha = if (c.dark) 0.5f else 0.3f) }) // frosted: the navbar's grain too
                     }
                 }
                 // 3: the header's like / more (the header's title and thumbnail are the shared nodes 14 and 11)
