@@ -265,6 +265,7 @@ internal fun rankArtists(artists: List<Card>, played: List<Track>): List<Card> {
 
 internal fun isArtist(c: Card) = c.subtitle.startsWith("Artist") || c.browseId.removePrefix("MPLA").startsWith("UC") // MPLAUC…: a library artist
 private val MIX = Regex("mix|for you|radio|new release", RegexOption.IGNORE_CASE)
+private val MIX_CARD = Regex("""\bmix\b|radio""",RegexOption.IGNORE_CASE)
 private val RANKED = Regex("trending|top|chart", RegexOption.IGNORE_CASE)
 private val TOP_PICKS = Regex("quick picks", RegexOption.IGNORE_CASE)
 // YouTube Music's Speed dial: what you play most. The app names it Speed dial; the API still calls it "Listen again"
@@ -303,7 +304,7 @@ internal fun shelfName(title: String, strap: String, fallback: String): Pair<Str
 }
 
 /** How a shelf is laid out (see HomeShelves.kt); each Home section picks one its content fits, at random. */
-internal enum class Look { Fanned, FeatureList, QuickTiles, RecordShelf, NamePosters, Numerals, AlbumCarousel, QuickPicks, ArtistCircles, VideoCarousel, PinnedIntro }
+internal enum class Look { Fanned, FeatureList, QuickTiles, RecordShelf, NamePosters, Numerals, AlbumCarousel, QuickPicks, ArtistCircles, VideoCarousel, PinnedIntro, MixStrips }
 
 /**
  * The layouts a shelf's content fits, by the user's rules: a shelf of only music videos in 16:9 frames (Video carousel);
@@ -311,7 +312,7 @@ internal enum class Look { Fanned, FeatureList, QuickTiles, RecordShelf, NamePos
  * few for anything. A layout listed twice is picked more often. Two or more different ones (but for videos), so a
  * neighbour can be avoided.
  */
-private fun looksFor(s: Section, artists: Boolean = s.tracks.isEmpty() && s.cards.all(::isArtist)): List<Look> {
+internal fun looksFor(s: Section, artists: Boolean = s.tracks.isEmpty() && s.cards.all(::isArtist)): List<Look> {
     val t = s.tracks; val c = s.cards
     return when {
         c.isEmpty() && (s.wide || t.all { com.wetune.youtube.isVideoArt(it.art) }) -> listOf(Look.VideoCarousel)
@@ -322,8 +323,14 @@ private fun looksFor(s: Section, artists: Boolean = s.tracks.isEmpty() && s.card
             if (t.size >= 3) add(Look.RecordShelf)
         }
         t.isEmpty() -> buildList {
-            if (artists) { add(Look.ArtistCircles); add(Look.ArtistCircles) }
-            add(Look.Fanned); add(Look.NamePosters); add(Look.PinnedIntro); add(Look.AlbumCarousel); add(Look.QuickPicks)
+            if (artists) { add(Look.ArtistCircles); add(Look.PinnedIntro) } // artists: the collection rail runs through them, a few top songs each
+            else {
+                // mixes mostly as the mix spotlight (it repeats down the page); other playlists lead Home as posters
+                val mixes = MIX.containsMatchIn(s.title) || c.count { MIX_CARD.containsMatchIn(it.title) } * 2 >= c.size
+                repeat(if (mixes) 3 else 1) { add(Look.MixStrips) }
+                repeat(if (mixes) 1 else 2) { add(Look.NamePosters) }
+            }
+            add(Look.Fanned); add(Look.PinnedIntro); add(Look.AlbumCarousel); add(Look.QuickPicks)
             if (c.size >= 2) add(Look.FeatureList)
             if (c.size >= 3) add(Look.RecordShelf)
         }
@@ -354,20 +361,53 @@ internal fun dedupe(s: Section, seen: MutableSet<String>, min: Int = 4): Section
     return out
 }
 
+/** Every song in [all] once (no music videos), for song pages when the feed has no song shelf of its own; null if none. */
+internal fun songsFrom(all: List<Section>): Section? =
+    all.flatMap { it.tracks }.filterNot { com.wetune.youtube.isVideoArt(it.art) }.distinctBy { it.id }.take(20)
+        .takeIf { it.isNotEmpty() }?.let { Section("Songs for you", it, emptyList()) }
+
+/** Speed dial's last resort: the feed's albums and playlists (else its songs) as tickets; null for an empty feed. */
+internal fun anyPicks(all: List<Section>): Section? {
+    val cards = all.flatMap { it.cards }.filterNot(::isArtist).distinctBy { it.browseId }.take(12)
+    val picks: List<Any> = cards.ifEmpty { all.flatMap { it.tracks }.distinctBy { it.id }.take(12) }
+    return if (picks.isEmpty()) null else Section("Top picks for you", picks.filterIsInstance<Track>(), picks.filterIsInstance<Card>(), ordered = picks)
+}
+
+/** The feed has a shelf song pages take first (songs, not videos): see looksFor. */
+internal fun hasSongShelf(all: List<Section>) = all.any { s -> looksFor(s).count { it == Look.QuickPicks } >= 2 }
+
 /** [blocks] shuffled, each with the layout it takes (null: a block with no layout options, e.g. Moods), and Speed dial's place. */
 internal class HomePlan<T>(val items: List<Pair<T, Look?>>, val speedAt: Int)
 
 /**
- * Home's order and layouts for [seed]: the blocks in a random order, each in a random layout from [looks] that differs
- * from the one above it, and Speed dial (when [speedDial]) at a random place among the first three. Same seed, same page.
+ * Home's top three, in an order from [seed] alone (so the loading placeholders match it): null = Speed dial's tickets,
+ * a song shelf as song pages, a playlist shelf as posters.
+ */
+internal fun topOrder(seed: Long): List<Look?> = listOf(null, Look.QuickPicks, Look.NamePosters).shuffled(kotlin.random.Random(seed))
+/** Fixed shelves right under the top three: the videos rail, playlist posters again, the collection rail. */
+private val NEXT = listOf(Look.VideoCarousel, Look.NamePosters, Look.PinnedIntro)
+
+/** The first block in feed order that fits [l] best (listed most often in [looks]), taken out of [rest]; null if none fits. */
+private fun <T> MutableList<T>.takeFor(l: Look, looks: (T) -> List<Look>): Pair<T, Look>? =
+    maxByOrNull { b -> looks(b).count { it == l } }?.takeIf { b -> l in looks(b) }?.let { remove(it); it to l }
+
+/**
+ * Home's order and layouts for [seed]: the top three in [topOrder] (Speed dial only when [speedDial]; a slot nothing
+ * fits is left out), then one block per [NEXT] layout (skipped when nothing fits it, or when it would sit right under the
+ * same layout), then the rest in a random order, each in a random layout from [looks] that differs from the one above it.
+ * Same seed, same page.
  */
 internal fun <T> planHome(blocks: List<T>, looks: (T) -> List<Look>, speedDial: Boolean, seed: Long): HomePlan<T> {
     val rnd = kotlin.random.Random(seed)
-    // from the seed alone, not the blocks: it stays put while the feed's pages arrive
-    val speedAt = if (speedDial) Math.floorMod(seed, 3L).toInt().coerceAtMost(blocks.size) else -1
-    var prev: Look? = null
-    val items = blocks.shuffled(rnd).mapIndexed { i, b ->
-        if (i == speedAt) prev = null // the tickets sit between: no clash across them
+    val rest = blocks.toMutableList()
+    // taken in a fixed order (songs first), placed in the seed's order
+    val top = listOf(Look.QuickPicks, Look.NamePosters).associateWith { rest.takeFor(it, looks) }
+    val order = topOrder(seed).filter { if (it == null) speedDial else top[it] != null }
+    val lead = order.mapNotNull { it?.let(top::get) }.toMutableList()
+    val speedAt = order.indexOf(null)
+    NEXT.forEach { l -> if (lead.lastOrNull()?.second != l) rest.takeFor(l, looks)?.let(lead::add) }
+    var prev: Look? = lead.lastOrNull()?.second
+    val items = lead + rest.shuffled(rnd).map { b ->
         val opts = looks(b)
         val pick = opts.shuffled(rnd).firstOrNull { it != prev } ?: opts.firstOrNull()
         prev = pick
@@ -420,7 +460,8 @@ fun HomeScreen() {
     // YouTube's order untouched
     val speedRaw = if (mood) null else sections.firstOrNull { SPEED_DIAL.containsMatchIn(it.title) && it.ordered.isNotEmpty() }
     val speed = speedRaw?.copy(title = "Speed dial")
-    val topPicks = if (mood) null else speed ?: if (mine.size >= 5) Section("Top picks for you", mine, emptyList()) else ytPicks
+    // last resort, so Speed dial always has a place up top: the feed's own albums, playlists or songs
+    val topPicks = if (mood) null else speed ?: (if (mine.size >= 5) Section("Top picks for you", mine, emptyList()) else ytPicks) ?: anyPicks(usable.map { it.value })
     // the account's library artists, the ones played most first (empty when signed out)
     val yours = remember(Sync.artists, Settings.recentItems, HomeFeed.history) {
         rankArtists(Sync.artists, HomeFeed.history + Settings.recents().filterIsInstance<Track>()).take(20)
@@ -434,7 +475,8 @@ fun HomeScreen() {
                 // a mood's shelves keep YouTube's own titles ("In the gym", "Cardio"): they say what the mood is
                 usable.forEach { (i, s) -> add(shelf(i, s).let { it.copy(name = s.title.ifEmpty { it.name }, line = "") }) }
             } else {
-                usable.filter { it.value !== ytPicks && !SPEED_DIAL.containsMatchIn(it.value.title) }.forEach { (i, s) ->
+                // YouTube's Quick picks stay a shelf (song pages) unless they are what Speed dial shows
+                usable.filter { it.value !== topPicks && !SPEED_DIAL.containsMatchIn(it.value.title) }.forEach { (i, s) ->
                     // YouTube's own names for Song mixes and Heard in Shorts
                     val own = SONG_MIXES.containsMatchIn(s.title) || SHORTS.containsMatchIn(s.title)
                     add(shelf(i, s).let { if (own) it.copy(name = s.title, line = "") else it })
@@ -445,6 +487,9 @@ fun HomeScreen() {
                     val name = "Trending in " + java.util.Locale("", InnerTube.country).getDisplayCountry(java.util.Locale.ENGLISH).ifEmpty { "your country" }
                     add(Shelf(-2, Section(name, trending, emptyList()), name, ""))
                 }
+                // no song shelf at all: song pages from every song in the feed, so they always have a place up top
+                val shelves = filterIsInstance<Shelf>().map { it.section }
+                if (!hasSongShelf(shelves)) songsFrom(shelves)?.let { add(Shelf(-3, it, "Songs for you", "")) }
             }
         }
         val p = planHome(blocks, { b -> if (b !is Shelf) emptyList() else looksFor(b.section, artists = b.index == -1 || b.section.tracks.isEmpty() && b.section.cards.all(::isArtist)) }, speedDial = topPicks != null, seed = HomeFeed.seed)
@@ -486,15 +531,10 @@ fun HomeScreen() {
                         if (Playback.restored && Playback.current != null && Playback.clock.pos > 5_000) item("resume", "resume") { ResumeCard() }
                     }
                     if (!done || sections.isEmpty()) {
-                        // while the feed loads: Speed dial when it leads the page, placeholders for the rest
-                        // (a feed without songs has no Top picks, never an endless skeleton)
-                        if (!mood && Math.floorMod(HomeFeed.seed, 3L) == 0L) {
-                            if (topPicks != null) picksItem()
-                            else if (sections.isEmpty() && HomeFeed.error == null) item("picks-wait", "picks") { TopPicksSkeleton() }
-                        }
+                        // while the feed loads: placeholders shaped like the top three it opens with
                         item("state", "state") {
                             Crossfade(HomeFeed.error, label = "home") { e ->
-                                if (e != null) Failed(e) { HomeFeed.retry() } else Column { SectionHeader("…"); repeat(3) { SkeletonRow() }; SectionHeader("…"); SkeletonTiles() }
+                                if (e != null) Failed(e) { HomeFeed.retry() } else HomeSkeleton(speedDial = !mood)
                             }
                         }
                     } else {
@@ -543,6 +583,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.shelfItems(x: Shelf, 
                 Look.NamePosters -> NamePosters(cards)
                 Look.Fanned -> Fanned(cards)
                 Look.PinnedIntro -> PinnedIntro(cards)
+                Look.MixStrips -> MixStrips(cards)
             } }
         }
     }
@@ -608,8 +649,8 @@ private fun TopPicks(s: Section, onFocus: (String?) -> Unit) {
     }
 }
 
-private val TICKET_W = 280.dp
-private val TICKET_H = 92.dp
+private val TICKET_W = 244.dp
+private val TICKET_H = 80.dp // 244 × 80: ref 7's 3:1, shorter for the 501dp phone
 private val STUB_HIDDEN = 56.dp // how much of the play-all ticket sits off the left edge
 private val STUB_SHOWN = 148.dp // how much of it shows: room for the button and "Play all"
 
@@ -667,11 +708,11 @@ private fun Ticket(x: Any, no: Int, width: androidx.compose.ui.unit.Dp, modifier
         })
         Column(Modifier.weight(1f).fillMaxHeight().padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.SpaceBetween) {
             Column {
-                Txt(title, type(16.sp, 800, family = Outfit), color = Color.White)
+                Txt(title, type(16.sp, 700, family = Outfit), color = Color.White)
                 if (by.isNotEmpty()) Txt(by, type(12.sp, 400), color = Color.White.copy(alpha = 0.7f))
             }
             // just a mark of what a tap does: play a song, open an album or playlist
-            Icon(if (t != null) (if (playing) Icons.Pause else Icons.Play) else Icons.Chevron, Color.White.copy(alpha = 0.85f), 14.dp, Modifier.align(Alignment.End))
+            if (t != null) PlayPauseIcon(playing, Color.White.copy(alpha = 0.85f), 14.dp, Modifier.align(Alignment.End)) else Icon(Icons.Chevron, Color.White.copy(alpha = 0.85f), 14.dp, Modifier.align(Alignment.End))
         }
     }
     }
@@ -699,15 +740,31 @@ private fun readable(c: Color): Color {
     return x
 }
 
-/** Top picks while the feed loads: the same two rows of tickets, so nothing moves when they arrive. */
+/**
+ * Home while the feed loads: the top three's shapes at their final sizes, in this deal's order (see [topOrder]), so the
+ * top doesn't jump when they arrive. [speedDial]: Speed dial's tickets have a place (not in a mood's feed).
+ */
 @Composable
-private fun TopPicksSkeleton() = Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 8.dp)) {
-    SectionHeader("…")
-    Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        listOf(0, 1, 2).forEach { row ->
-            Row(Modifier.offset(x = if (row == 1) -STUB_HIDDEN else 0.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (row == 1) Box(Modifier.size(STUB_HIDDEN + STUB_SHOWN, TICKET_H).shimmer(14.dp))
-                repeat(2) { Box(Modifier.size(TICKET_W, TICKET_H).shimmer(14.dp)) }
+private fun HomeSkeleton(speedDial: Boolean) = Column {
+    topOrder(HomeFeed.seed).forEach { look ->
+        when (look) {
+            null -> if (speedDial) Column(Modifier.padding(top = 6.dp, bottom = 8.dp)) {
+                SectionHeader("…")
+                Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    repeat(3) { row ->
+                        Row(Modifier.offset(x = if (row == 1) -STUB_HIDDEN else 0.dp).horizontalScroll(rememberScrollState(), enabled = false), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            if (row == 1) Box(Modifier.size(STUB_HIDDEN + STUB_SHOWN, TICKET_H).shimmer(14.dp))
+                            repeat(2) { Box(Modifier.size(TICKET_W, TICKET_H).shimmer(14.dp)) }
+                        }
+                    }
+                }
+            }
+            Look.QuickPicks -> { SectionHeader("…"); repeat(4) { SkeletonRow() } }
+            else -> {
+                SectionHeader("…")
+                Row(Modifier.horizontalScroll(rememberScrollState(), enabled = false).padding(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    repeat(3) { Box(Modifier.size(180.dp, 226.dp).shimmer(14.dp)) }
+                }
             }
         }
     }

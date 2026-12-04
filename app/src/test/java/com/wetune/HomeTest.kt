@@ -10,6 +10,7 @@ import com.wetune.ui.listRows
 import com.wetune.ui.withoutSongs
 import com.wetune.ui.rankArtists
 import com.wetune.ui.shelfName
+import com.wetune.youtube.Section
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -26,18 +27,77 @@ class HomeTest {
 
     @Test fun homePlanKeepsSpeedDialUpTopAndNoTwoLooksInARow() {
         val blocks = (1..9).map { "s$it" } + "moods"
-        val looks = { b: String -> if (b == "moods") emptyList() else if (b.last().code % 2 == 0) listOf(Look.QuickPicks, Look.QuickTiles) else listOf(Look.Fanned, Look.AlbumCarousel, Look.NamePosters) }
+        // s9: videos only; other even: song shelves (Quick picks twice); odd: playlist shelves (posters twice)
+        val looks = { b: String ->
+            when {
+                b == "moods" -> emptyList()
+                b == "s9" -> listOf(Look.VideoCarousel)
+                b.last().code % 2 == 0 -> listOf(Look.QuickPicks, Look.QuickPicks, Look.QuickTiles)
+                else -> listOf(Look.NamePosters, Look.NamePosters, Look.MixStrips, Look.PinnedIntro, Look.QuickPicks)
+            }
+        }
+        val tops = HashSet<List<Any?>>()
         repeat(200) { seed ->
             val p = planHome(blocks, looks, speedDial = true, seed = seed.toLong())
+            // the top three: Speed dial, the first song shelf as song pages, the first playlist shelf as posters, in the seed's order
             assertTrue(p.speedAt in 0..2)
+            assertEquals(setOf("s2" to Look.QuickPicks, "s1" to Look.NamePosters), p.items.take(2).toSet())
+            tops += p.items.take(2).toMutableList<Any?>().apply { add(p.speedAt, "speed dial") }
+            // then the videos rail, posters again, the collection rail
+            assertEquals(listOf("s9" to Look.VideoCarousel, "s3" to Look.NamePosters, "s5" to Look.PinnedIntro), p.items.subList(2, 5))
             assertEquals(blocks.toSet(), p.items.map { it.first }.toSet())
-            p.items.zipWithNext().forEachIndexed { i, (a, b) -> if (i + 1 != p.speedAt && a.second != null) assertTrue(a.second != b.second) }
+            p.items.zipWithNext().forEach { (a, b) -> if (a.second != null) assertTrue(a.second != b.second) }
             val again = planHome(blocks, looks, speedDial = true, seed = seed.toLong())
             assertEquals(p.items, again.items) // same seed, same page
         }
-        assertEquals(-1, planHome(blocks, looks, speedDial = false, seed = 1).speedAt)
+        assertEquals(6, tops.size) // every order of the top three comes up
+        // no Speed dial: the other two still lead
+        val noSpeed = planHome(blocks, looks, speedDial = false, seed = 1)
+        assertEquals(-1, noSpeed.speedAt)
+        assertEquals(setOf(Look.QuickPicks, Look.NamePosters), noSpeed.items.take(2).map { it.second }.toSet())
+        // no video shelf: posters never twice in a row, the collection rail still follows the top
+        repeat(50) { seed ->
+            val noVideo = planHome(blocks - "s9", looks, speedDial = true, seed = seed.toLong())
+            noVideo.items.zipWithNext().forEach { (a, b) -> if (a.second != null) assertTrue(a.second != b.second) }
+            assertTrue(noVideo.items.subList(2, 4).any { it.second == Look.PinnedIntro })
+        }
         // a new seed deals another page
         assertTrue((0L..20L).map { planHome(blocks, looks, true, it).items }.toSet().size > 1)
+    }
+
+    @Test fun speedDialAndSongPagesAlwaysLeadEvenWithoutTheUsualShelves() {
+        fun t(n: Int) = Track("yt", "v$n", "song $n", "someone")
+        fun p(n: Int) = Card("VLPL$n", "playlist $n", "Playlist", null)
+        fun a(n: Int) = Card("UC$n", "artist $n", "Artist", null)
+        // no Speed dial, no Quick picks, no song shelf: playlists, artists, and songs only inside a mixed shelf
+        val feeds = listOf(
+            listOf(Section("Albums for you", emptyList(), (1..6).map(::p)), Section("Artists", emptyList(), (1..6).map(::a)), Section("Mixed", (1..5).map(::t), listOf(p(9)))),
+            listOf(Section("Playlists", emptyList(), (1..6).map(::p))), // no songs anywhere
+        )
+        feeds.forEach { feed ->
+            val speed = com.wetune.ui.anyPicks(feed)
+            assertTrue(speed != null)
+            val blocks = if (com.wetune.ui.hasSongShelf(feed)) feed else feed + listOfNotNull(com.wetune.ui.songsFrom(feed))
+            repeat(30) { seed ->
+                val plan = planHome(blocks, { com.wetune.ui.looksFor(it) }, speedDial = speed != null, seed = seed.toLong())
+                assertTrue(plan.speedAt in 0..2)
+                // song pages within the top three, beside Speed dial; songs when the feed has any
+                val top = plan.items.take(2)
+                val pages = top.firstOrNull { it.second == Look.QuickPicks }
+                assertTrue(pages != null)
+                if (feed.any { it.tracks.isNotEmpty() }) assertTrue(pages!!.first.tracks.isNotEmpty() && pages.first.cards.isEmpty())
+            }
+        }
+    }
+
+    @Test fun everyShelfShapeCanTakeTheSpotlight() {
+        fun t(n: Int) = Track("yt", "v$n", "song $n", "someone")
+        fun p(n: Int) = Card("VLPL$n", "playlist $n", "Playlist", null)
+        // RecordShelf and MixStrips share one scroll-driven spotlight: all playlists, all songs and a mix of both reach it
+        val playlists = com.wetune.ui.looksFor(Section("Mixed for you", emptyList(), (1..6).map(::p)))
+        assertTrue(Look.MixStrips in playlists && Look.RecordShelf in playlists)
+        assertTrue(Look.RecordShelf in com.wetune.ui.looksFor(Section("Songs", (1..6).map(::t), emptyList())))
+        assertTrue(Look.RecordShelf in com.wetune.ui.looksFor(Section("Mixed", (1..3).map(::t), listOf(p(1)))))
     }
 
     @Test fun homeShowsEachSongOnceWhereItCan() {

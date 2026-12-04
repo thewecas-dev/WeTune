@@ -57,21 +57,35 @@ val Light = WeColors(
     primary = Color(0xFF1C1C1E), onPrimary = Color.White, liked = Color(0xFFFF3B30), success = Color(0xFF34C759),
 )
 
+/**
+ * One weight of a variable font in assets, built with its own wght axis by Typeface.Builder. Not a res/font Font:
+ * Compose applies a resource font's variation through one shared Paint, whose setFontVariationSettings() skips a text
+ * equal to the last one it applied, so the same weight loaded twice in a row (a weight like 650 matched to 700 again,
+ * or a typeface cache eviction) came back as the font's default, thinnest instance.
+ */
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
-private fun variable(res: Int) = FontFamily(
-    listOf(400, 500, 600, 700, 800).map { w ->
-        // "WTUN" (an axis no font has, so it is ignored) makes each family's settings text its own: Compose applies them
-        // through one shared Paint, whose setFontVariationSettings() skips a text equal to the one it last applied, so
-        // Outfit 800 loaded right after Inter 800 kept its default (thinnest) instance
-        Font(res, FontWeight(w), variationSettings = FontVariation.Settings(FontVariation.weight(w), FontVariation.Setting("WTUN", res.toFloat())))
+private class AxisFont(val path: String, override val weight: FontWeight) :
+    androidx.compose.ui.text.font.AndroidFont(androidx.compose.ui.text.font.FontLoadingStrategy.Blocking, Loader, FontVariation.Settings(FontVariation.weight(weight.weight))) {
+    override val style = androidx.compose.ui.text.font.FontStyle.Normal
+
+    object Loader : TypefaceLoader {
+        override fun loadBlocking(context: android.content.Context, font: androidx.compose.ui.text.font.AndroidFont): android.graphics.Typeface =
+            (font as AxisFont).let { f ->
+                android.graphics.Typeface.Builder(context.assets, f.path).setFontVariationSettings("'wght' ${f.weight.weight}").build()
+            }
+        override suspend fun awaitLoad(context: android.content.Context, font: androidx.compose.ui.text.font.AndroidFont) = loadBlocking(context, font)
     }
-)
+}
+
+private fun variable(path: String) = FontFamily(listOf(200, 300, 400, 500, 600, 700, 800).map { AxisFont(path, FontWeight(it)) })
 
 /** Inter everywhere; Outfit for a few Home headings. */
-val Inter = variable(R.font.inter)
-val Outfit = variable(R.font.outfit)
+val Inter = variable("fonts/inter.ttf")
+val Outfit = variable("fonts/outfit.ttf")
 
 val LocalColors = staticCompositionLocalOf { Dark }
+/** The cover tone inside Now Playing (press washes, toggles, play ring); Unspecified elsewhere, meaning WT.c.on. */
+val LocalAccent = androidx.compose.runtime.compositionLocalOf { Color.Unspecified }
 
 object WT {
     val c: WeColors @Composable get() = LocalColors.current
@@ -84,7 +98,7 @@ fun type(size: TextUnit, weight: Int, color: Color = Color.Unspecified, family: 
 
 /** Spec §3, Apple-like column. */
 object Type {
-    val largeTitle = type(34.sp, 800, tracking = (-0.02).em)
+    val largeTitle = type(34.sp, 700, tracking = (-0.02).em)
     val title = type(21.sp, 700)
     val section = type(21.sp, 700)
     val row = type(15.sp, 500)
