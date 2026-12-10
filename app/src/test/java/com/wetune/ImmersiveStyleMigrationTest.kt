@@ -4,13 +4,13 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class ImmersiveStyleMigrationTest {
-    @Test fun oldStylesBecomeTheirNewOnes() {
+    @Test fun floatingPillAndCornerStackStay() {
+        assertEquals("pill", immersiveStyleMigration("pill"))
         assertEquals("pill", immersiveStyleMigration("capsule"))
-        assertEquals("title", immersiveStyleMigration("type"))
+        assertEquals("corner", immersiveStyleMigration("corner"))
     }
 
-    @Test fun newStylesStayAndUnknownOnesGetTheDefault() {
-        listOf("corner", "edge", "pill", "title", "seek", "island").forEach { assertEquals(it, immersiveStyleMigration(it)) }
-        assertEquals("corner", immersiveStyleMigration("whatever"))
+    @Test fun cutStylesBecomeCornerStack() {
+        listOf("edge", "title", "type", "seek", "island", "whatever").forEach { assertEquals("corner", immersiveStyleMigration(it)) }
     }
 }

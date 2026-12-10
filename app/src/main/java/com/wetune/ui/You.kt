@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
@@ -40,6 +40,7 @@ import com.wetune.Settings
 import com.wetune.io
 import com.wetune.sources.Addons
 import com.wetune.toast
+import com.wetune.ui.player.Note
 import com.wetune.youtube.InnerTube
 import com.wetune.youtube.Sync
 
@@ -50,7 +51,7 @@ fun YouScreen() {
     ReselectToTop(state)
     val signedIn = InnerTube.signedIn
     Box(Modifier.fillMaxSize()) {
-        LazyColumn(state = state, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(top = statusTop(), bottom = Dock.bottomPadding(Playback.current != null))) {
+        LazyColumn(state = state, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(start = com.wetune.ui.player.wideGutter(), end = com.wetune.ui.player.wideGutter(), top = statusTop(), bottom = Dock.bottomPadding(Playback.current != null))) {
             item("title", "title") { PageTitle("You") }
             item("account", "account") {
                 if (!signedIn) SignInCard()
@@ -58,15 +59,15 @@ fun YouScreen() {
                     // the account; tapping it opens Account & sync (sync status, history, sign out)
                     val a = Sync.account
                     Row(
-                        Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp).fillMaxWidth().glass(RoundedCornerShape(12.dp))
-                            .press("Account and sync", shape = RoundedCornerShape(12.dp)) { Nav.open(Route.Settings("account")) }.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        Modifier.padding(start = Space.l, end = Space.l, top = Space.m).fillMaxWidth().glass(Radius.Container)
+                            .press("Account and sync", shape = Radius.Container) { Nav.open(Route.Settings("account")) }.padding(Space.l),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m),
                     ) {
                         if (a?.photo != null) Cover(a.photo, 56.dp, 28.dp, description = "Profile photo")
                         else Box(Modifier.size(56.dp).background(c.surfaceHigh, androidx.compose.foundation.shape.CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.You, c.onSecondary, 28.dp) }
                         Column(Modifier.weight(1f)) {
-                            Txt(a?.name ?: "YouTube Music", Type.title.copy(fontSize = Type.title.fontSize * 0.9f))
-                            Spacer(Modifier.height(2.dp))
+                            Txt(a?.name ?: "YouTube Music", Type.headline)
+                            Spacer(Modifier.height(Space.xs))
                             SyncStatus()
                         }
                         Icon(Icons.Chevron, c.onTertiary, 14.dp)
@@ -80,7 +81,14 @@ fun YouScreen() {
                         Caption(caption)
                         Group {
                             pages.forEachIndexed { i, (key, title, ic) ->
-                                GroupRow(title, ic = ic, last = i == pages.lastIndex) { Nav.open(Route.Settings(key)) }
+                                GroupRow(title, ic = ic, last = i == pages.lastIndex) {
+                                    when (key) {
+                                        "look" -> com.wetune.ui.player.Customize.open(com.wetune.ui.player.CustomizeSurface.NowPlaying)
+                                        "lyrics" -> com.wetune.ui.player.Customize.open(com.wetune.ui.player.CustomizeSurface.Lyrics)
+                                        "standby" -> com.wetune.ui.player.Customize.open(com.wetune.ui.player.CustomizeSurface.Standby)
+                                        else -> Nav.open(Route.Settings(key))
+                                    }
+                                }
                             }
                         }
                     }
@@ -93,18 +101,19 @@ fun YouScreen() {
 
 /** The settings pages, as listed on the You page in two groups (one level deep: no page links to another). */
 private val LOOK = listOf(
-    Triple("appearance", "Appearance", Icons.Gear),
-    Triple("nowplaying", "Now Playing", Icons.Play),
-    Triple("canvas", "Canvas & immersive", Icons.Video),
+    Triple("appearance", "Appearance", Icons.Appearance),
+    // Now Playing, Lyrics and Standby: Customize, one screen with a live preview over the app, opened at that screen
+    Triple("look", "Look", Icons.Customize),
     Triple("lyrics", "Lyrics", Icons.Lyrics),
     Triple("standby", "Standby", Icons.Standby),
-    Triple("songmenu", "Song menu", Icons.More),
 )
 private val APP = listOf(
-    Triple("playback", "Playback", Icons.Audio),
-    Triple("sources", "Sources", Icons.Radio),
-    Triple("storage", "Storage & backup", Icons.Download),
-    Triple("about", "About", Icons.Sparkle),
+    Triple("playback", "Playback", Icons.Playback),
+    Triple("sources", "Sources", Icons.Sources),
+    Triple("storage", "Storage & backup", Icons.Storage),
+    // the rarely changed options, together
+    Triple("more", "More", Icons.More),
+    Triple("about", "About", Icons.Info),
 )
 private val TITLES = (LOOK + APP).associate { it.first to it.second } + ("account" to "Account & sync") + ("general" to "Appearance")
 
@@ -119,17 +128,13 @@ private val LEVELS = listOf(
 @Composable
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 fun SettingsScreen(page: String) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(top = statusTop(), bottom = Dock.bottomPadding(Playback.current != null) + 16.dp)) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = com.wetune.ui.player.wideGutter(), end = com.wetune.ui.player.wideGutter(), top = statusTop(), bottom = Dock.bottomPadding(Playback.current != null) + Space.l)) {
         item("back", "back") { BackTitle(TITLES[page] ?: page) }
         item("body", "body") {
             Column {
                 when (page) {
                     "appearance", "general" -> com.wetune.ui.player.AppearanceSettingsBody()
-                    "nowplaying" -> com.wetune.ui.player.NowPlayingSettingsBody()
-                    "canvas" -> com.wetune.ui.player.CanvasSettingsBody()
-                    "lyrics" -> com.wetune.ui.player.LyricsSettingsBody()
-                    "standby" -> com.wetune.ui.player.StandbySettingsBody()
-                    "songmenu" -> SongMenuSettingsBody()
+                    "more" -> MoreSettings()
                     "playback" -> PlaybackSettings()
                     "sources" -> Sources()
                     "storage" -> Storage()
@@ -161,19 +166,16 @@ private fun PlaybackSettings() {
     Group {
         ToggleRow("Even out loudness", Settings.normalize) { Settings.normalize = it }
         ToggleRow("Skip silence", Settings.skipSilence) { Settings.skipSilence = it }
-        d.drop("Crossfade", "crossfade", listOf("0" to "Off", "3" to "3 s", "6" to "6 s", "9" to "9 s", "12" to "12 s"), Settings.crossfade) { Settings.crossfade = it }
-        ToggleRow("Crossfade when you switch songs", Settings.crossfadeOnSkip) { Settings.crossfadeOnSkip = it }
-        ToggleRow("Start songs at their best part", Settings.startAtBestPart, last = true) { Settings.startAtBestPart = it }
+        d.drop("Crossfade", "crossfade", listOf("0" to "Off", "3" to "3 s", "6" to "6 s", "9" to "9 s", "12" to "12 s"), Settings.crossfade, last = true) { Settings.crossfade = it }
     }
+    Note("With crossfade on, picking or skipping a song fades too.")
     Caption("When the queue ends")
     Group {
-        ToggleRow("Keep playing similar songs", Settings.autoplay, last = !Settings.autoplay) { Settings.autoplay = it }
-        if (Settings.autoplay) d.drop("Play", "autoplay_mix", listOf("radio" to "Songs like it", "artist" to "More by the artist"), Settings.autoplayMix, last = true) { Settings.autoplayMix = it }
+        ToggleRow("Keep playing similar songs", Settings.autoplay, last = true) { Settings.autoplay = it }
     }
     Caption("Headphones & the app")
     Group {
-        ToggleRow("Pause when headphones disconnect", Settings.pauseOnUnplug) { Settings.pauseOnUnplug = it }
-        ToggleRow("Stop when swiped from recent apps", Settings.stopOnSwipe, last = true) { Settings.stopOnSwipe = it }
+        ToggleRow("Pause when headphones disconnect", Settings.pauseOnUnplug, last = true) { Settings.pauseOnUnplug = it }
     }
 }
 
@@ -181,17 +183,17 @@ private fun PlaybackSettings() {
 private fun Account() {
     Caption("Sync")
     Group {
-        GroupRow("Sync now", ic = Icons.Synced, value = if (Sync.pulling) "Syncing…" else null, chevron = false) { Sync.pull(force = true) }
-        GroupRow("Waiting to sync", ic = Icons.Offline, value = if (Sync.pending == 0) "Nothing" else "${Sync.pending}", chevron = false)
+        GroupRow("Sync now", ic = Icons.SyncNow, value = if (Sync.pulling) "Syncing…" else null, chevron = false) { Sync.pull(force = true) }
+        GroupRow("Waiting to sync", ic = Icons.SyncPending, value = if (Sync.pending == 0) "Nothing" else "${Sync.pending}", chevron = false)
         GroupRow(
-            "Last synced", ic = Icons.Check, chevron = false, last = true,
+            "Last synced", ic = Icons.Synced, chevron = false, last = true,
             value = if (Sync.lastPull == 0L) "Never" else DateUtils.getRelativeTimeSpanString(Sync.lastPull, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS).toString(),
         )
     }
     Caption("Privacy")
     Group { ToggleRow("Add plays to YouTube Music history", Settings.sendHistory, last = true) { Settings.sendHistory = it } }
     Note("Your history shapes YouTube Music's recommendations, here and everywhere you use it.")
-    Group(Modifier.padding(top = 22.dp)) {
+    Group(Modifier.padding(top = Space.xl)) {
         GroupRow("Sign out", ic = Icons.SignOut, chevron = false, last = true) {
             Settings.cookie = ""
             android.webkit.CookieManager.getInstance().removeAllCookies(null)
@@ -209,7 +211,7 @@ private fun Sources() {
     Group {
         Addons.list.forEach { a ->
             GroupRow(a.name, value = a.version, chevron = false, trailing = {
-                Spacer(Modifier.size(8.dp))
+                Spacer(Modifier.size(Space.s))
                 Toggle(a.enabled, "Use ${a.name}") { Addons.setEnabled(a, it) }
             }) { Sheet.show { SheetTitle(a.name); MenuRow(Icons.Trash, "Remove add-on") { Addons.remove(a) } } }
         }
@@ -219,15 +221,86 @@ private fun Sources() {
     Group {
         GroupRow("Subsonic / Navidrome", value = Settings.subsonicUrl.ifBlank { "Not set" }, last = true) { Sheet.show { SubsonicSheet() } }
     }
+    Caption("Canvas")
+    Group {
+        // Spotify Canvas needs the user's Spotify login; without it, Apple Music's animated covers are used
+        val spotify = Settings.spotifyDc.isNotBlank()
+        GroupRow("Spotify Canvas", value = if (spotify) "Signed in" else "Sign in", chevron = !spotify, last = true) {
+            if (!spotify) Nav.open(Route.SpotifyLogin)
+            else Sheet.show {
+                SheetTitle("Spotify Canvas")
+                MenuRow(Icons.SignOut, "Sign out of Spotify") { com.wetune.SpotifyCanvas.signOut() }
+            }
+        }
+    }
+}
+
+/** The options few people change, in one place (You › More). */
+@Composable
+private fun MoreSettings() {
+    val d = remember { Drops() }
+    Caption("Now Playing")
+    Group {
+        ToggleRow("Hide status bar", Settings.npHideStatus) { Settings.npHideStatus = it }
+        ToggleRow("Mark the best part on the seek bar", Settings.bestPartMarker) { Settings.bestPartMarker = it }
+        ToggleRow("Start songs at their best part", Settings.startAtBestPart, last = true) { Settings.startAtBestPart = it }
+    }
+    Note("The best part is the stretch people replay most. Double-tap the seek bar to play from it.")
+    Caption("Canvas")
+    Group {
+        ToggleRow("Go immersive when a song has a Canvas", Settings.npImmersiveAuto) { Settings.npImmersiveAuto = it }
+        ToggleRow("Canvas only on Wi-Fi", Settings.npVideoWifiOnly, last = true) { Settings.npVideoWifiOnly = it }
+    }
+    Caption("Standby")
+    Group { ToggleRow("Always open in landscape", Settings.aodLandscape, last = true) { Settings.aodLandscape = it } }
+    Caption("Lyrics")
+    Group {
+        d.drop("Alignment", "lyrics_align", listOf("start" to "Left", "center" to "Centre"), Settings.lyricsAlign) { Settings.lyricsAlign = it }
+        // languages the user reads: never romanized
+        val keep = Settings.romanKeep.split(',').filter { it.isNotBlank() }.toSet()
+        val scripts = com.wetune.ui.player.RomanScripts
+        com.wetune.ui.player.Dropdown(
+            "Never romanize", scripts, "", d.open == "roman_keep", last = true, onToggle = { d.open = if (d.open == "roman_keep") null else "roman_keep" }, isOn = { it in keep },
+            summary = if (keep.isEmpty()) "None" else scripts.filter { it.first in keep }.joinToString { it.second.substringBefore(" (").substringBefore(",") },
+        ) { k -> Settings.romanKeep = (if (k in keep) keep - k else keep + k).joinToString(",") }
+    }
+    // which source's lyrics load first: automatic (the best match for title, artist and length) or the user's order
+    Caption("Lyrics sources")
+    Group {
+        val order = Settings.lyricsOrder.split(',').filter { it.isNotBlank() }
+        val auto = order.isEmpty()
+        fun save(list: List<String>) { Settings.lyricsOrder = list.joinToString(","); com.wetune.Lyrics.clearCache() }
+        ToggleRow("Automatic order", auto, last = auto) { on -> if (on) save(emptyList()) else save(com.wetune.Lyrics.Sources) }
+        if (!auto) {
+            // every source, in the chosen order (sources added later join at the end)
+            val list = order.filter { it in com.wetune.Lyrics.Sources } + com.wetune.Lyrics.Sources.filter { it !in order }
+            list.forEachIndexed { i, s ->
+                GroupRow("${i + 1}. $s", chevron = false, last = i == list.lastIndex, trailing = {
+                    Row {
+                        com.wetune.ui.player.OrderButton(Icons.MoveUp, "Move $s up", i > 0) { save(list.toMutableList().apply { add(i - 1, removeAt(i)) }) }
+                        com.wetune.ui.player.OrderButton(Icons.MoveDown, "Move $s down", i < list.lastIndex) { save(list.toMutableList().apply { add(i + 1, removeAt(i)) }) }
+                    }
+                })
+            }
+        }
+    }
+    Note(if (Settings.lyricsOrder.isBlank()) "Automatic loads the version that best matches the song's title, artist and length, word by word and timed lyrics first."
+        else "The first source with lyrics that match the song is used; you can still pick another in the lyrics view.")
+    Caption("Playback")
+    Group {
+        ToggleRow("Keep playing similar songs", Settings.autoplay, last = !Settings.autoplay) { Settings.autoplay = it }
+        if (Settings.autoplay) d.drop("Play", "autoplay_mix", listOf("radio" to "Songs like it", "artist" to "More by the artist"), Settings.autoplayMix, last = true) { Settings.autoplayMix = it }
+    }
+    Group(Modifier.padding(top = Space.xl)) { ToggleRow("Stop when swiped from recent apps", Settings.stopOnSwipe, last = true) { Settings.stopOnSwipe = it } }
 }
 
 @Composable
 private fun AddAddon() {
     var link by remember { mutableStateOf("") }
-    Column(Modifier.imePadding().padding(horizontal = 20.dp)) {
+    Column(Modifier.imePadding().padding(horizontal = Space.l)) {
         SheetTitle("Add an add-on")
         Field(link, { link = it }, "Add-on link (…/manifest.json)")
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(Space.m))
         BigButton("Add", null, primary = true, modifier = Modifier.fillMaxWidth()) {
             val l = link.trim()
             if (l.isNotEmpty()) { Sheet.hide(); io(success = "Add-on added") { Addons.add(l) } }
@@ -240,7 +313,7 @@ private fun SubsonicSheet() {
     var url by remember { mutableStateOf(Settings.subsonicUrl) }
     var user by remember { mutableStateOf(Settings.subsonicUser) }
     var pass by remember { mutableStateOf(Settings.subsonicPass) }
-    Column(Modifier.imePadding().padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.imePadding().padding(horizontal = Space.l), verticalArrangement = Arrangement.spacedBy(Space.m)) {
         SheetTitle("Subsonic / Navidrome")
         Field(url, { url = it }, "Server address (https://…)")
         Field(user, { user = it }, "Username")
@@ -282,7 +355,7 @@ private fun Storage() {
 private fun About() {
     val ctx = LocalContext.current
     val version = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "?" }
-    Spacer(Modifier.height(16.dp))
+    Spacer(Modifier.height(Space.l))
     Group {
         GroupRow("Version", value = version, chevron = false)
         GroupRow("Check for updates", value = if (com.wetune.Updates.progress != null) "Downloading…" else null) { com.wetune.Updates.check(auto = false) }
@@ -324,7 +397,7 @@ private fun RecentVersions(installed: String) {
                     enter = androidx.compose.animation.expandVertically(Motion.fold()) + androidx.compose.animation.fadeIn(Motion.small()),
                     exit = androidx.compose.animation.shrinkVertically(Motion.fold()) + androidx.compose.animation.fadeOut(Motion.small()),
                 ) {
-                    Column(Modifier.padding(start = 16.dp, end = 20.dp, top = 14.dp, bottom = 18.dp)) {
+                    Column(Modifier.padding(start = Space.l, end = Space.l, top = Space.m, bottom = Space.l)) {
                         if (v.notes.isBlank()) Txt("No notes for this version.", Type.sub, color = c.onSecondary) else ReleaseNotes(v.notes, scroll = false)
                     }
                 }
@@ -333,10 +406,8 @@ private fun RecentVersions(installed: String) {
     }
 }
 
+/** A switch row: a tap anywhere on it flips the switch. */
 @Composable
 private fun ToggleRow(title: String, on: Boolean, last: Boolean = false, onChange: (Boolean) -> Unit) =
-    GroupRow(title, chevron = false, last = last, trailing = { Spacer(Modifier.size(8.dp)); Toggle(on, title, onChange) })
-
-@Composable
-private fun Note(text: String) = Txt(text, Type.sub, Modifier.padding(start = 32.dp, end = 32.dp, top = 8.dp), color = WT.c.onSecondary, lines = 3)
+    GroupRow(title, chevron = false, last = last, trailing = { Spacer(Modifier.size(Space.s)); Toggle(on, title, onChange) }) { onChange(!on) }
 

@@ -9,8 +9,6 @@ import kotlin.properties.ReadWriteProperty
 import kotlin.reflect.KProperty
 
 /** SharedPreferences exposed as Compose state, so the UI updates when a setting changes. */
-const val COVER_AUTO = Int.MIN_VALUE
-
 object Settings {
     private val prefs by lazy { App.ctx.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     // every setting by key (filled as the delegates below are created), so a settings file can be applied
@@ -24,73 +22,42 @@ object Settings {
     var spotifyDc by Str("spotify_dc", "") // the Spotify login cookie (sp_dc), only for Canvas; only ever sent to Spotify
     var theme by Str("theme", "system") // system | light | dark
     var libraryLayout by Str("library_layout", "list") // list | grid (2 across) | grid3 (3 across)
-    var glassTint by IntPref("glass_tint", 62) // frosted surfaces: how much tint over the blur, 0..100 %
-    var glassBlur by IntPref("glass_blur", 40) // frosted surfaces: blur radius in dp, 0..60
-    var glassNoise by IntPref("glass_noise", 20) // every surface's grain, 0..100 % (50 = the original look)
-    var bgNoise by IntPref("bg_noise", 50) // the app background's grain, 0..100 % (50 = the original look)
-    var bgColor by IntPref("bg_color", 50) // how much of the app background's colour wash shows, 0..100 % (50 = the original look)
-    var bgBlur by IntPref("bg_blur", 50) // the app background's colour wash: how soft and spread, 0..100 % (50 = the original look)
+    var bgWash by Bool("bg_wash", true) // the cover's colour wash at the top of every page (bg_color folded in, see migrate)
     var lyricsRoman by Bool("lyrics_roman", false) // lyrics in Latin letters on every screen (full lyrics: a reading under each line)
     var romanKeep by Str("roman_keep", "") // scripts the reader knows, left as written (comma-separated, see lyricScript): TAMIL,DEVANAGARI,…
     var lyricsWords by Bool("lyrics_words", true) // prefer word-by-word lyrics and light them up letter by letter
     var lyricsOrder by Str("lyrics_order", "") // lyric sources in the order to prefer, comma-separated; "" = automatic (best match)
-    var songMenuPills by Str("song_menu_pills", "next,like,playlist") // the song menu's top buttons (≤3 action ids, see SongActions)
-    var songMenuOrder by Str("song_menu_order", "") // its rows in the user's order (action ids); "" = the default order
     var cacheV2 by Bool("cache_v2", false) // audio cache re-keyed by stream (see PlaybackService)
     var cacheMb by IntPref("cache_mb", 512) // audio cache limit; read when the cache opens (the next start)
     var radioSeed by Str("radio_seed", "") // YouTube id the current radio started from, so auto-added songs stay related
     var lastFrom by Str("last_from", "") // what the current queue was started from, kind + NUL + name
     // Now Playing look (np2_ keys: the 0.x app left differently typed np_* keys on devices)
     var npHideStatus by Bool("np2_hide_status", true)
-    var npGrabber by Bool("np2_grabber", true) // the drag handle at the top of Now Playing
     var npPlayingFrom by Bool("np2_playing_from", true) // "Playing from" (album, playlist, radio…) at the top of Now Playing
-    var npShuffleRepeat by Bool("np2_shuffle_repeat", true) // Shuffle and Repeat beside the play controls (they stay in the queue either way)
-    var npVideoCover by Bool("np2_video_cover", true) // the song's music video plays in place of the cover (muted, looping)
+    var npVideoCover by Bool("np2_video_cover", true) // the song's Canvas plays in place of the cover (muted, looping)
     var npVideoWifiOnly by Bool("np2_video_wifi_only", true) // ...only on Wi-Fi (saves mobile data)
     var canvasSource by Str("canvas_source", "spotify") // spotify | apple: whose Canvas plays when a song has both
     var npImmersiveAuto by Bool("np2_immersive_auto", false) // ...going in by itself when a song has a Canvas
-    var npImmersiveStyle by Str("np2_immersive_style", "corner") // corner | edge | pill | title | seek | island (see immersiveStyleMigration)
-    var immersiveLyrics by IntPref("immersive_lyrics", 0) // lyric lines over the Canvas in immersive view: 0 | 1 | 3
-    var npBackground by Str("np2_background", "gradient") // flow | gradient | blur | tone | … (older choices map to the nearest; see backdrop)
-    var coverSize by IntPref("np2_cover_size", 80) // % of the screen width, 55..120 (past 100 bleeds off the edges)
-    var coverRadius by IntPref("np2_cover_radius", 10) // % of half the cover: 0 sharp .. 100 circle
-    // each corner on its own (top left, top right, bottom right, bottom left; same % as coverRadius) instead of coverRadius
-    var coverCornersSplit by Bool("np2_cover_corners_split", false)
-    var coverCornerTL by IntPref("np2_cover_corner_tl", 10)
-    var coverCornerTR by IntPref("np2_cover_corner_tr", 10)
-    var coverCornerBR by IntPref("np2_cover_corner_br", 10)
-    var coverCornerBL by IntPref("np2_cover_corner_bl", 10)
-    var coverShadowStrength by IntPref("np2_cover_shadow_strength", 0) // Plain cover's shadow, 0 (off)..100 (np2_cover_shadow folded in, see migrate)
-    var coverSmooth by Bool("np2_cover_smooth", false) // Plain cover with continuous (squircle) corners
-    var recordVariant by Str("np2_record_variant", "centre") // the Record cover: centre (disc) | edge (off the left edge) | sleeve
-    // where the cover sits between the screen's edges, 0..100: 0 = its top on the screen's top edge, 100 = its bottom on the
-    // bottom edge. COVER_AUTO = halfway between the top of the screen and the controls card. (np2_cover_pos was dp from
-    // the centre, left behind.)
-    var coverPlace by IntPref("np2_cover_place", COVER_AUTO)
-    // the Full width cover's own size and place (its own keys: the boxed cover's values would move it on update): its
-    // height as % of its shape's (or of the space, for Fill the space), and where it sits like coverPlace (COVER_AUTO = the top)
-    var edgeSize by IntPref("np2_edge_size", 100)
-    var edgePlace by IntPref("np2_edge_place", COVER_AUTO)
-    var coverAspect by Str("np2_cover_aspect", "9:16") // 1:1 | 4:5 | 3:4 | 9:16 | 16:9 | device (the phone screen's shape) | original (the artwork's own shape, uncropped)
-    var coverStyle by Str("np2_cover_style", "edge") // plain | glow | tilt | polaroid | stack | record | cue | edge | reflect (see CoverStyles, coverStyleMigration)
-    var sheetRadius by IntPref("np2_sheet_radius", -1) // controls sheet corners in dp, 0..48; -1 = match the screen's own corners
-    var npCardInset by IntPref("np2_card_inset", 15) // dp from the screen edges, 0..24
-    var npCardTint by Str("np2_card_tint", "black") // none (no card) | auto (frosted, as the navbar) | black | white | accent | dominant | neutral (cover tones)
-    var npCardStrength by IntPref("np2_card_strength", 10) // tint strength for the non-frosted tints, 0..100 %
-    var npCardBlur by IntPref("np2_card_blur", 25) // dp, 0 (no blur)..80
-    var npCardShadowStrength by IntPref("np2_card_shadow_strength", 50) // Appearance › Depth: the logo's depth under the Now Playing surface, 0 (off)..100
-    var inlineLyrics by IntPref("np2_inline_lyrics", 1) // lines of lyrics in the normal sheet: 0 (off) | 1 | 3
-    var seekStyle by Str("np2_seek", "auto") // auto (Thick) | thin (Line) | thick | wave | waves | capsule (time inside) | bars (waveform)
-    var npControls by Str("np2_controls", "default") // Now Playing control layout: default | tiles | capsule | card | pale (see ControlLayouts)
+    var npImmersiveStyle by Str("np2_immersive_style", "corner") // corner | pill (see immersiveStyleMigration)
+    // Customize's Look (see LOOKS): picking one sets the keys below it; the fine-tunes change them one by one afterwards
+    var npLook by Str("np2_look", "poster")
+    var npBackground by Str("np2_background", "gradient") // flow | gradient | blur (older choices map to the nearest; see backgroundMigration)
+    var recordVariant by Str("np2_record_variant", "centre") // the Record cover: centre (disc) | sleeve
+    var coverAspect by Str("np2_cover_aspect", "9:16") // 1:1 | 3:4 | 9:16 | fill (down to the controls) (see aspectMigration)
+    var coverStyle by Str("np2_cover_style", "edge") // plain | record | edge (Full width) (see CoverStyles, coverCutMigration)
+    var npCardOn by Bool("np2_card_on", true) // the controls card in Vibrant frost; off: no card (np2_card_material / _tint folded in, see migrate)
+    var npFrostTint by IntPref("np2_frost_tint", 0) // Vibrant frost's tint, 0 (the clearest that still reads) .. 100 (solid)
+    var npFrostBlur by IntPref("np2_frost_blur", 58) // Vibrant frost's blur, dp, 0 (none) .. 80
+    var inlineLyrics by IntPref("np2_inline_lyrics", 1) // lines of lyrics under the title, and over the Canvas: 0 (off) | 1 | 3
+    var seekStyle by Str("np2_seek", "thick") // thin (Line) | thick | wave | waves (Layered waves) (see seekStyleMigration)
+    var npControls by Str("np2_controls", "default") // Now Playing control layout: default (Classic) | tiles | capsule | pale (see ControlLayouts)
     var seekColor by Str("np2_seek_color", "theme") // theme (white / black) | cover (the cover's accent tone)
+    var titleColor by Str("np2_title_color", "cover") // the Now Playing title: the same choices as the sung line (see titleColorMigration)
     // the lyrics' look (full lyrics and the lines under the title)
-    var lyricsAlign by Str("lyrics_align", "start") // start | center | end
+    var lyricsAlign by Str("lyrics_align", "start") // start | center
     var lyricsSize by IntPref("lyrics_size", 30) // full lyrics, sp: 24 | 30 | 36
-    // the Now Playing title and the sung lyric line: cover (the cover's gradient) | accent | dominant | vibrant | muted | white
-    // (the old Sung line's "cover" and "white" kept their keys: nothing to migrate; see SungColors)
-    var lyricsSung by Str("lyrics_sung", "cover")
-    var lyricsAnim by Str("lyrics_anim", "focus") // the sung line's animation: focus | bloom | wipe | breath | classic (see LyricAnims)
-    var npCardMaterial by Str("np2_card_material", "frost") // the controls card: frost (Vibrant frost) | pigment | seamless | classic (the tint settings below)
+    var lyricsSung by Str("lyrics_sung", "cover") // the sung line: cover (gradient) | accent | dominant | white (see SungColors)
+    var lyricsAnim by Str("lyrics_anim", "focus") // the sung line's animation: focus | wipe | bloom (see LyricAnims)
     // the best quality to reach per network: data (≈70 kbps) | high (best YouTube, ≈160 kbps) | max (JioSaavn 320 kbps when found)
     // | lossless (FLAC from the user's add-ons when found).
     // Defaults carry over the older "Play songs from" (play_from) + high-quality switches (wifi_high, mobile_high).
@@ -102,16 +69,16 @@ object Settings {
     var skipSilence by Bool("skip_silence", true)
     var seenVersion by Str("seen_version", "") // the version whose "What's new" was shown (or skipped)
     var updateCheckedDay by Str("update_checked_day", "") // the day (epoch days) GitHub was last asked for a new release
-    // the screen while Now Playing is open: sleeps (as the phone does) | on (stays on) | 15 | 30 | 60 | 120 (seconds, then Standby)
+    // the screen while Now Playing is open: sleeps (as the phone does) | on (stays on) | 30 (seconds, then Standby)
     var npScreen by Str("np_screen", "sleeps")
-    var aodStyle by Str("aod_style", "record") // tiles | tiles2 | tiles_cover | disc | disc_rising | record | poster | stack (see standbyStyleMigration)
+    var aodStyle by Str("aod_style", "record") // record | disc_rising | tiles | poster (see standbyStyleMigration)
     var aodClock by Bool("aod_clock", true)
     var aodLyrics by Bool("aod_lyrics", true) // the line being sung, as still text
-    var aodSystemBrightness by Bool("aod_system_brightness", true) // standby keeps the phone's brightness (off: dims to 8 % and greys)
+    var aodLowPower by Bool("aod_low_power", false) // standby at 10 % brightness, dimmer greys, nothing moves, no lyrics, the time every 5 s (aod_system_brightness off folded in, see migrate)
+    var aodLandscape by Bool("aod_landscape", false) // standby always opens sideways
     var autoDownloadLiked by Bool("auto_download_liked", false) // liked songs download by themselves on Wi-Fi
     var bestPartMarker by Bool("best_part_marker", true) // the most replayed stretch drawn brighter on the seek bar
     var startAtBestPart by Bool("start_at_best_part", false) // every song (with one) starts at its best part
-    var crossfadeOnSkip by Bool("crossfade_on_skip", true) // next / previous / picking a song crossfades too, as quickly as a seek fades
     var crossfade by Str("crossfade", "6") // seconds the end of a song overlaps the next one: 0 (off) | 3 | 6 | 9 | 12
     var autoplay by Bool("autoplay", true)
     var autoplayMix by Str("autoplay_mix", "radio") // what autoplay adds: radio (songs like the seed) | artist (more by this artist)
@@ -142,6 +109,14 @@ object Settings {
     /** The value [key] has when the user never changed it (null for an unknown key). */
     fun defaultOf(key: String): Any? = all[key]?.default
 
+    /** Puts [keys] back to their defaults, written rather than removed: migrate() reads some keys' absence as an older install. */
+    fun reset(keys: Collection<String>) {
+        val e = prefs.edit()
+        keys.forEach { k -> when (val d = all[k]?.default) { is String -> e.putString(k, d); is Boolean -> e.putBoolean(k, d); is Int -> e.putInt(k, d) } }
+        e.apply()
+        keys.forEach { all[it]?.reload() }
+    }
+
     // never written to a settings file: sign-in secrets and what's playing / was searched
     private val PRIVATE = setOf("seen_version", "update_checked_day", "cookie", "subsonic_pass", "spotify_dc", "radio_seed", "last_from", "recent_searches", "recent_items", "search_picks", "cache_v2")
 
@@ -156,6 +131,8 @@ object Settings {
         values.forEach { (k, v) -> when (v) { is String -> e.putString(k, v); is Boolean -> e.putBoolean(k, v); is Int -> e.putInt(k, v) } }
         // a file from before the Record merge: its cover style ("record" = the old sleeve) must be read the old way
         if ("np2_record_variant" !in values) e.remove("np2_record_variant")
+        // a file from before the Looks: its Look is worked out again from its cover style
+        if ("np2_look" !in values) e.remove("np2_look")
         e.apply()
         values.keys.forEach { all[it]?.reload() }
         migrate()
@@ -164,35 +141,64 @@ object Settings {
 
     // keys older versions saved that were merged into others: read once by migrate(), then removed (kinds for importJson)
     private val LEGACY = mapOf(
-        "np2_card" to 'b', "np2_card_shadow" to 'b', "np2_cover_shadow" to 'b', "np_keep_on" to 'b', "aod_after" to 's', "roman_inline" to 'b',
+        "np2_card" to 'b', "np_keep_on" to 'b', "aod_after" to 's', "roman_inline" to 'b', "aod_system_brightness" to 'b',
+        "bg_color" to 'i', "np2_card_material" to 's', "np2_card_tint" to 's',
     )
-    // keys nothing reads any more: removed
-    private val DEAD = listOf("inline_words", "lyrics_motion", "lyrics_leading", "text_scale", "start_tab", "player_style")
+    // keys nothing reads any more: removed. The option cuts' settings are fixed at the value their users get (see the cut functions below)
+    private val DEAD = listOf(
+        "inline_words", "lyrics_motion", "lyrics_leading", "text_scale", "start_tab", "player_style", "song_menu_order",
+        "song_menu_pills", "song_menu_tiles", "np2_card_shadow", "np2_cover_shadow", "crossfade_on_skip",
+        "glass_tint", "glass_blur", "glass_noise", "bg_blur", "bg_noise",
+        "np2_cover_size", "np2_cover_place", "np2_edge_size", "np2_edge_place", "np2_cover_radius", "np2_cover_corners_split",
+        "np2_cover_corner_tl", "np2_cover_corner_tr", "np2_cover_corner_br", "np2_cover_corner_bl", "np2_cover_smooth", "np2_cover_shadow_strength",
+        "np2_card_strength", "np2_card_blur", "np2_card_inset", "np2_sheet_radius", "np2_card_shadow_strength",
+        "np2_shuffle_repeat", "np2_grabber", "immersive_lyrics",
+    )
 
     /** Brings settings saved by older versions up to date (at start, and after a settings file is applied). */
     fun migrate() {
+        val p = prefs
         val (b, s) = fullWidthMigration(npBackground, coverStyle)
         if (b != npBackground) { npBackground = b; coverStyle = s }
-        standbyStyleMigration(aodStyle).let { if (it != aodStyle) aodStyle = it }
-        immersiveStyleMigration(npImmersiveStyle).let { if (it != npImmersiveStyle) npImmersiveStyle = it }
-        seekStyleMigration(seekStyle).let { if (it != seekStyle) seekStyle = it }
-        listOf(24, 30, 36).minBy { kotlin.math.abs(it - lyricsSize) }.let { if (it != lyricsSize) lyricsSize = it } // the size slider became Small · Medium · Large
         // the Record merge runs once: the variant is always written, so a later "record" is never read as the old sleeve
-        if (!prefs.contains("np2_record_variant")) {
-            val (style, variant, smooth) = coverStyleMigration(coverStyle)
+        if (!p.contains("np2_record_variant")) {
+            val (style, variant) = coverStyleMigration(coverStyle)
             if (style != coverStyle) coverStyle = style
             recordVariant = variant
-            if (smooth) coverSmooth = true
         }
-        val p = prefs
-        if (p.contains("np2_card")) npCardTint = cardTintMigration(p.getBoolean("np2_card", true), npCardTint)
-        // the shadow switches fold into their sliders (0 = off); a strength never set was the old default, 50
-        if (p.contains("np2_card_shadow")) npCardShadowStrength = shadowMigration(p.getBoolean("np2_card_shadow", true), p.getInt("np2_card_shadow_strength", 50))
-        if (p.contains("np2_cover_shadow")) coverShadowStrength = shadowMigration(p.getBoolean("np2_cover_shadow", false), p.getInt("np2_cover_shadow_strength", 50))
         if (p.contains("np_keep_on") || p.contains("aod_after")) npScreen = screenMigration(p.getBoolean("np_keep_on", false), p.getString("aod_after", "30") ?: "30")
+        // the option cuts: a removed choice becomes the nearest kept one, a kept one stays
+        fun cut(get: () -> String, set: (String) -> Unit, f: (String) -> String) = f(get()).let { if (it != get()) set(it) }
+        cut({ coverStyle }, { coverStyle = it }, ::coverCutMigration)
+        cut({ recordVariant }, { recordVariant = it }, ::recordVariantMigration)
+        cut({ coverAspect }, { coverAspect = it }, ::aspectMigration)
+        cut({ npBackground }, { npBackground = it }, ::backgroundMigration)
+        cut({ npControls }, { npControls = it }, ::controlsMigration)
+        cut({ seekStyle }, { seekStyle = it }, ::seekStyleMigration)
+        cut({ npImmersiveStyle }, { npImmersiveStyle = it }, ::immersiveStyleMigration)
+        cut({ aodStyle }, { aodStyle = it }, ::standbyStyleMigration)
+        cut({ npScreen }, { npScreen = it }, ::screenCutMigration)
+        cut({ lyricsAlign }, { lyricsAlign = it }, ::alignMigration)
+        cut({ lyricsSung }, { lyricsSung = it }, ::sungMigration)
+        // the title colour, once split from the sung line again: seeded from it; an old saved value is cut like the sung line
+        titleColorMigration(p.getString("np2_title_color", null), lyricsSung).let { if (!p.contains("np2_title_color") || it != titleColor) titleColor = it }
+        cut({ lyricsAnim }, { lyricsAnim = it }, ::lyricAnimMigration)
+        listOf(24, 30, 36).minBy { kotlin.math.abs(it - lyricsSize) }.let { if (it != lyricsSize) lyricsSize = it } // the size slider became Small · Medium · Large
+        // the Look, once: from the cover style; every other setting stays as the user had it
+        if (!p.contains("np2_look")) npLook = lookMigration(coverStyle)
+        if (p.contains("np2_card_material") || p.contains("np2_card_tint") || p.contains("np2_card"))
+            npCardOn = cardOnMigration(p.getString("np2_card_material", null), p.getString("np2_card_tint", null), if (p.contains("np2_card")) p.getBoolean("np2_card", true) else null)
+        if (p.contains("bg_color")) bgWash = p.getInt("bg_color", 50) > 0 // the wash's strength became on / off
         if (p.getBoolean("roman_inline", false)) lyricsRoman = true
+        if (!p.getBoolean("aod_system_brightness", true)) aodLowPower = true // the dimmed standby became Low power
         val gone = (LEGACY.keys + DEAD).filter { p.contains(it) }
         if (gone.isNotEmpty()) p.edit().apply { gone.forEach(::remove) }.apply()
+    }
+
+    /** Customize's Look [l]: its cover, background, card, controls, seek bar and lyric alignment (the fine-tunes start from these). */
+    fun applyLook(l: Look) {
+        npLook = l.key; coverStyle = l.cover; coverAspect = l.aspect; recordVariant = "centre"; npBackground = l.background
+        npCardOn = l.card; npControls = l.controls; seekStyle = l.seek; lyricsAlign = l.align
     }
 
     private abstract class Pref(val key: String, val kind: Char) {
@@ -259,13 +265,78 @@ fun recentOf(line: String): Any? = runCatching {
 fun fullWidthMigration(background: String, coverStyle: String): Pair<String, String> =
     if (background == "edge") "tone" to "edge" else background to coverStyle
 
-/** Standby's looks before the round-2 redesign, read as the nearest new one; unknown keys become the default, Record. */
-fun standbyStyleMigration(style: String): String = when (style) {
-    "split", "strip" -> "stack"
-    "frame" -> "tiles_cover"
-    "lyric" -> "poster"
-    "tiles", "tiles2", "tiles_cover", "disc", "disc_rising", "record", "poster", "stack" -> style
-    else -> "record"
+/** [v] if it is still a choice ([kept]), else the choice it was merged or cut into ([into]), else [default]. */
+private fun cutTo(v: String, kept: Set<String>, into: Map<String, String>, default: String) = if (v in kept) v else into[v] ?: default
+
+/** Standby's looks: 4 kept; Disc → Record, the Tiles variants → Tiles, Stack (and the older looks) → Poster; unknown → Record. */
+fun standbyStyleMigration(style: String): String = cutTo(
+    style, setOf("record", "disc_rising", "tiles", "poster"),
+    mapOf("disc" to "record", "tiles2" to "tiles", "tiles_cover" to "tiles", "frame" to "tiles", "stack" to "poster", "split" to "poster", "strip" to "poster", "lyric" to "poster"),
+    "record",
+)
+
+/** Customize's Looks, each a tested set the fine-tunes start from (see [Settings.applyLook]). Poster is today's default. */
+data class Look(val key: String, val label: String, val cover: String, val aspect: String, val background: String, val card: Boolean, val controls: String, val seek: String, val align: String)
+
+val LOOKS = listOf(
+    Look("poster", "Poster", "edge", "9:16", "gradient", true, "default", "thick", "start"),
+    Look("studio", "Studio", "plain", "1:1", "gradient", true, "default", "thick", "start"),
+    Look("vinyl", "Vinyl", "record", "1:1", "blur", true, "default", "wave", "center"),
+    Look("ambient", "Ambient", "plain", "1:1", "flow", false, "pale", "wave", "start"),
+    Look("minimal", "Minimal", "plain", "1:1", "gradient", false, "capsule", "thin", "start"),
+)
+
+/** The Look an update starts on, from the (already cut) cover style: Record → Vinyl, Full width → Poster, anything else → Studio. */
+fun lookMigration(coverStyle: String): String = when (coverStyle) { "record" -> "vinyl"; "edge" -> "poster"; else -> "studio" }
+
+/** Cover styles: Plain, Record and Full width stay; the WeTune mark (round) → Record; Glow, Tilt, Polaroid, Stack, Reflection → Plain. */
+fun coverCutMigration(style: String): String = cutTo(style, setOf("plain", "record", "edge"), mapOf("cue" to "record"), "plain")
+
+/** Record's ways: Centre and In a sleeve stay; Off the edge → Centre. */
+fun recordVariantMigration(v: String): String = cutTo(v, setOf("centre", "sleeve"), emptyMap(), "centre")
+
+/** Cover shapes: Square, 3:4, Tall 9:16 and Fill the space stay; Phone → 9:16; 4:5, Wide 16:9 and Uncropped → Square. */
+fun aspectMigration(a: String): String = cutTo(a, setOf("1:1", "3:4", "9:16", "fill"), mapOf("device" to "9:16"), "1:1")
+
+/** Backgrounds: Colour flow, Gradient, Blurred art stay; the moving washes → Colour flow, Film → Blurred art, the rest → Gradient. */
+fun backgroundMigration(b: String): String = cutTo(
+    b, setOf("flow", "gradient", "blur"),
+    mapOf("aurora" to "flow", "sweep" to "flow", "ember" to "flow", "glow" to "flow", "mesh" to "flow", "film" to "blur", "frost" to "blur", "blurdark" to "blur", "stripes" to "blur", "video" to "blur"),
+    "gradient",
+)
+
+/** Control layouts: Classic, Tiles, Capsule, Pale stay; Black card → Classic. */
+fun controlsMigration(c: String): String = cutTo(c, setOf("default", "tiles", "capsule", "pale"), emptyMap(), "default")
+
+/** Seek bars: Line, Thick, Wave, Layered waves stay; Automatic, Bars and Capsule → Thick (Wavy and Squiggly were one Wave). */
+fun seekStyleMigration(style: String): String = cutTo(style, setOf("thin", "thick", "wave", "waves"), mapOf("wavy" to "wave", "squiggly" to "wave"), "thick")
+
+/** Immersive's overlay: Corner stack and Floating pill stay (the old Floating capsule is the pill); the others → Corner stack. */
+fun immersiveStyleMigration(style: String): String = cutTo(style, setOf("corner", "pill"), mapOf("capsule" to "pill"), "corner")
+
+/** While Now Playing is open: Screen sleeps, Stays on and Standby after 30 s stay; the other Standby delays → 30 s. */
+fun screenCutMigration(s: String): String = cutTo(s, setOf("sleeps", "on", "30"), emptyMap(), "30")
+
+/** Lyrics alignment: Left and Centre stay; Right → Left. */
+fun alignMigration(a: String): String = cutTo(a, setOf("start", "center"), emptyMap(), "start")
+
+/** The sung line (and title): Gradient, two cover colours (Accent, Dominant) and White; Vibrant → Accent, Muted → White. */
+fun sungMigration(k: String): String = cutTo(k, setOf("cover", "accent", "dominant", "white"), mapOf("vibrant" to "accent", "muted" to "white"), "cover")
+
+/** The title colour: its own saved choice (cut like the sung line), or, when it was never saved, the sung line's. */
+fun titleColorMigration(saved: String?, sung: String): String = sungMigration(saved ?: sung)
+
+/** Lyric animations: Focus, Wipe and Word bloom stay; Breath and Classic → Focus. */
+fun lyricAnimMigration(k: String): String = cutTo(k, setOf("focus", "wipe", "bloom"), emptyMap(), "focus")
+
+/**
+ * The card's material and tint became one on / off switch (on = Vibrant frost): Seamless and Classic's None tint (or the
+ * older card switch off) → off; everything else → on.
+ */
+fun cardOnMigration(material: String?, tint: String?, oldCard: Boolean?): Boolean = when {
+    material == "seamless" -> false
+    material == "classic" -> oldCard != false && tint != "none"
+    else -> oldCard != false
 }
 
 /** The settings file: {"wetune_settings": 1, "values": {key: value}}. */
@@ -288,38 +359,17 @@ fun parseSettingsJson(text: String, kinds: Map<String, Char>): Map<String, Any> 
     }.toMap()
 }
 
-/** Immersive Canvas's overlay: the old Floating capsule is now the Floating pill, Title on the Canvas stays; unknown keys get the default, Corner stack. */
-fun immersiveStyleMigration(style: String): String = when (style) {
-    "capsule" -> "pill"
-    "type" -> "title"
-    "corner", "edge", "pill", "title", "seek", "island" -> style
-    else -> "corner"
-}
-
-/** Wavy and Squiggly became one "wave" (Wavy's wider amplitude); unknown looks get Automatic. */
-fun seekStyleMigration(style: String): String = when (style) {
-    "wavy", "squiggly" -> "wave"
-    "auto", "thin", "thick", "wave", "waves", "capsule", "bars" -> style
-    else -> "auto"
-}
-
 /**
- * The cover style before the merge → (style, Record variant, smooth corners): Disc, Vinyl and Sleeve and record are one
- * Record (centre / edge / sleeve); Squircle is Plain with smooth corners. Run once (see [Settings.migrate]).
+ * The cover style before the Record merge → (style, Record variant): Disc, Vinyl and Sleeve and record are one Record
+ * (centre / edge / sleeve); Squircle is Plain. Run once (see [Settings.migrate]); the cuts after it fold edge into centre.
  */
-fun coverStyleMigration(style: String): Triple<String, String, Boolean> = when (style) {
-    "disc" -> Triple("record", "centre", false)
-    "vinyl" -> Triple("record", "edge", false)
-    "record" -> Triple("record", "sleeve", false)
-    "squircle" -> Triple("plain", "centre", true)
-    else -> Triple(style, "centre", false)
+fun coverStyleMigration(style: String): Pair<String, String> = when (style) {
+    "disc" -> "record" to "centre"
+    "vinyl" -> "record" to "edge"
+    "record" -> "record" to "sleeve"
+    "squircle" -> "plain" to "centre"
+    else -> style to "centre"
 }
-
-/** The card's on / off switch became the "None" tint: off → none, on keeps the tint. */
-fun cardTintMigration(card: Boolean, tint: String): String = if (card) tint else "none"
-
-/** A shadow switch and its strength became one slider where 0 is off. */
-fun shadowMigration(on: Boolean, strength: Int): Int = if (on) strength.coerceIn(0, 100) else 0
 
 /** Keep the screen on + Standby after became one choice: sleeps | on | 15 | 30 | 60 | 120. */
 fun screenMigration(keepOn: Boolean, after: String): String = when {

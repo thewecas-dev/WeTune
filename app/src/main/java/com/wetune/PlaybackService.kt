@@ -25,6 +25,7 @@ import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.session.CommandButton
+import androidx.media3.session.DefaultMediaNotificationProvider
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
@@ -103,7 +104,7 @@ class PlaybackService : MediaSessionService() {
      * the caller switches as usual.
      */
     fun switchWithFade(index: Int, list: List<MediaItem>? = null): Boolean {
-        if (!Settings.crossfadeOnSkip || !player.isPlaying) return false
+        if (Settings.crossfade == "0" || !player.isPlaying) return false // switches fade whenever crossfade is on
         val count = list?.size ?: player.mediaItemCount
         if (index !in 0 until count) return false
         endCrossfade(cancel = true) // a switch during a fade: the older song stops, the newer one fades out
@@ -258,6 +259,7 @@ class PlaybackService : MediaSessionService() {
             .setCallback(callback)
             .setSessionActivity(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
             .build()
+        setMediaNotificationProvider(NotificationIcons(this))
         restoring = true; restoreQueue(); restoring = false
         watchNetwork()
         scope.launch { while (true) { delay(200); crossfadeTick() } }
@@ -435,13 +437,22 @@ class PlaybackService : MediaSessionService() {
         val seed = Settings.radioSeed.ifBlank { null }
         scope.launch {
             val have = (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId }.toSet()
-            suspend fun radio(id: String) = withContext(Dispatchers.IO) { runCatching { YouTube.radio(id) }.getOrDefault(emptyList()) }.filter { it.id !in have }
+            // the next page of the same radio (YouTube's continuation), not its first page again
+            suspend fun radio(id: String): List<Track> {
+                val token = Playback.radioNext?.takeIf { it.first == id }?.second
+                val r = withContext(Dispatchers.IO) { runCatching { YouTube.radio(id, token) }.getOrNull() } ?: return emptyList()
+                Playback.radioNext = r.next?.let { id to it }
+                return r.tracks.filter { it.id !in have }
+            }
             // a song from another source has no YouTube radio: more by its artist instead
             val more = if (Settings.autoplayMix == "artist" || t.source != "yt") withContext(Dispatchers.IO) { runCatching { YouTube.byArtist(t.artist) }.getOrDefault(emptyList()) }.filter { it.id !in have }
-                else seed?.let { radio(it) }.orEmpty().ifEmpty { radio(t.ref) }
+                // no seed (an album or playlist ran out): the song playing now starts the radio later top-ups continue
+                else seed?.let { radio(it) }.orEmpty().ifEmpty { radio(t.ref).also { if (it.isNotEmpty() && Settings.radioSeed.isBlank()) Settings.radioSeed = t.ref } }
             if (more.isEmpty()) { radioFor = null; return@launch } // nothing found (offline?): try again on the next chance
+            // Start radio fetches the same songs alongside this: skip what it added meanwhile, or every song comes twice
+            val now = (0 until player.mediaItemCount).mapTo(HashSet()) { player.getMediaItemAt(it).mediaId }
             val ended = player.playbackState == Player.STATE_ENDED
-            player.addMediaItems(more.map { it.toMediaItem() })
+            player.addMediaItems(more.filter { it.id !in now }.map { it.toMediaItem() })
             // Automix turned on after the last song finished: carry on into the songs just added
             if (ended) { player.seekToNextMediaItem(); player.prepare(); player.play() }
         }
@@ -556,7 +567,7 @@ class PlaybackService : MediaSessionService() {
             listOf(
                 CommandButton.Builder()
                     .setDisplayName(if (liked) "Remove from Liked" else "Like")
-                    .setIconResId(if (liked) R.drawable.ic_heart else R.drawable.ic_heart_outline)
+                    .setIconResId(if (liked) R.drawable.ic_heart_on else R.drawable.ic_heart)
                     .setSessionCommand(SessionCommand(CMD_LIKE, Bundle.EMPTY))
                     .build()
             )
@@ -581,4 +592,25 @@ class PlaybackService : MediaSessionService() {
             if (items.isNotEmpty()) player.setMediaItems(items, o.optInt("index").coerceIn(0, items.size - 1), o.optLong("pos"))
         }
     }
+}
+
+/** The media notification in WeTune's own glyphs (res/drawable, same paths as ui/Icons.kt) instead of Media3's. */
+@OptIn(UnstableApi::class)
+private class NotificationIcons(context: android.content.Context) : DefaultMediaNotificationProvider(context) {
+    init { setSmallIcon(R.drawable.ic_launcher_monochrome) }
+
+    override fun getMediaButtons(
+        session: MediaSession, playerCommands: Player.Commands, customLayout: com.google.common.collect.ImmutableList<CommandButton>, showPauseButton: Boolean,
+    ): com.google.common.collect.ImmutableList<CommandButton> = com.google.common.collect.ImmutableList.copyOf(
+        super.getMediaButtons(session, playerCommands, customLayout, showPauseButton).map { b ->
+            val res = when (b.playerCommand) {
+                Player.COMMAND_PLAY_PAUSE -> if (showPauseButton) R.drawable.ic_pause else R.drawable.ic_play
+                Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> R.drawable.ic_prev
+                Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> R.drawable.ic_next
+                else -> return@map b // the custom layout (the heart) already carries its own drawable
+            }
+            CommandButton.Builder(b.icon).setPlayerCommand(b.playerCommand).setDisplayName(b.displayName).setExtras(b.extras)
+                .setEnabled(b.isEnabled).setCustomIconResId(res).build()
+        },
+    )
 }

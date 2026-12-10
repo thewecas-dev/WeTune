@@ -165,9 +165,10 @@ object Playback {
 
     fun play(list: List<Track>, start: Int = 0, from: Pair<String, String>? = null) {
         if (list.isEmpty()) return
+        // a new queue; startRadio sets its own seed right after (cleared here, not in cmd: a queued cmd would wipe that seed)
+        Settings.radioSeed = ""
         cmd { c ->
             this.from = from
-            Settings.radioSeed = "" // a new queue; startRadio sets its own seed right after
             Settings.lastFrom = from?.let { "${it.first}0000${it.second}" }.orEmpty()
             val items = list.map { it.toMediaItem() }; val at = start.coerceIn(0, list.size - 1)
             // playing already: the new list fades in over the old song (Settings › Crossfade when you switch)
@@ -179,10 +180,17 @@ object Playback {
     }
 
     /**
-     * Plays [t] followed by its YouTube radio (songs similar to it). Later auto-added songs keep using [t] as the
-     * seed so they stay related, instead of drifting with whatever plays last.
+     * The radio seed (see [Settings.radioSeed]) and the token for its next page, so automix continues the same radio.
+     * shortcut: kept in memory only, so after a restart automix asks for the seed's radio afresh (minus songs already queued).
      */
-    fun startRadio(t: Track) {
+    @Volatile var radioNext: Pair<String, String>? = null
+
+    /**
+     * Plays [t] followed by its YouTube radio (songs similar to it), or by [radio] (an album's, playlist's or artist's
+     * own radio playlist id) when given. Later auto-added songs keep using that seed so they stay related, instead of
+     * drifting with whatever plays last.
+     */
+    fun startRadio(t: Track, radio: String? = null) {
         if (t.source != "yt") return play(listOf(t), from = "Radio" to t.title)
         val c0 = c
         if (c0 != null && c0.currentMediaItem?.mediaId == t.id) {
@@ -196,13 +204,34 @@ object Playback {
             // start the song at once; the similar songs join the queue behind it when they arrive
             play(listOf(t), from = "Radio" to t.title)
         }
-        Settings.radioSeed = t.ref
+        val seed = radio ?: t.ref
+        Settings.radioSeed = seed
         appScope.launch {
-            val more = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { com.wetune.youtube.YouTube.radio(t.ref) }.getOrDefault(emptyList()) }
+            val r = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { com.wetune.youtube.YouTube.radio(seed) }.getOrNull() } ?: return@launch
             val c = c ?: return@launch
-            if (c.currentMediaItem?.mediaId != t.id || Settings.radioSeed != t.ref) return@launch // user moved on
-            c.addMediaItems(more.filter { it.id != t.id }.map { it.toMediaItem() })
+            if (c.currentMediaItem?.mediaId != t.id || Settings.radioSeed != seed) return@launch // user moved on
+            radioNext = r.next?.let { seed to it }
+            // automix fetches the same radio when the song starts: skip what it already added, or every song comes twice
+            val have = (0 until c.mediaItemCount).mapTo(HashSet()) { c.getMediaItemAt(it).mediaId }
+            c.addMediaItems(r.tracks.filter { it.id !in have }.map { it.toMediaItem() })
         }
+    }
+
+    /**
+     * A mix tile (VL + a radio id: RDAMVM…, RDEM…, RDTMAK…) plays its radio from `next` at once, as YouTube Music does:
+     * those ids have no playlist page. False for any other card (RDCLAK… are real playlists), which opens its page.
+     */
+    fun playMix(card: com.wetune.sources.Card): Boolean {
+        val id = card.browseId.removePrefix("VL")
+        if (id == card.browseId || !id.startsWith("RD") || id.startsWith("RDCLAK")) return false
+        appScope.launch {
+            val r = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { com.wetune.youtube.YouTube.radio(id) }.getOrNull() }
+            if (r == null || r.tracks.isEmpty()) return@launch toast("Couldn't load ${card.title}")
+            play(r.tracks, from = "Radio" to card.title)
+            Settings.radioSeed = id // after play(), which clears it: automix continues this mix
+            radioNext = r.next?.let { id to it }
+        }
+        return true
     }
 
     fun playNext(t: Track) = cmd { c ->

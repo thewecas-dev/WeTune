@@ -18,10 +18,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -85,6 +87,13 @@ fun Root() = WeTheme {
     CompositionLocalProvider(LocalHaze provides haze) {
         // every touch (seen, never taken) restarts the always-on idle timer
         Box(Modifier.fillMaxSize().background(c.bg).pointerInput(Unit) { awaitPointerEventScope { while (true) { awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial); com.wetune.ui.player.AlwaysOn.lastTouch = android.os.SystemClock.uptimeMillis() } } }) {
+            // the tabs' row (pages and navbar), one group. Upright, Now Playing is the room below it: opening, the row
+            // drifts up at 0.3× and its pages dim (the navbar rides the lid, Dock.kt). Moved by its layer only
+            val upright = com.wetune.Playback.current != null && !com.wetune.ui.player.isWide()
+            val navBottom = androidx.compose.foundation.layout.WindowInsets.navigationBars.getBottom(androidx.compose.ui.platform.LocalDensity.current)
+            Box(Modifier.fillMaxSize().graphicsLayer {
+                translationY = if (upright) com.wetune.ui.player.Parallax.row(Dock.lidTop(size.height, navBottom, this), NowPlaying.roomP) else 0f
+            }) {
             Box(Modifier.fillMaxSize().hazeSource(haze).nestedScroll(Dock.scroll)) {
                 Aura() // the light, grainy colour wash at the top of every page
                 AnimatedContent(
@@ -93,7 +102,8 @@ fun Root() = WeTheme {
                     transitionSpec = {
                         val px = 24
                         when (Nav.move) {
-                            Nav.Move.Tab -> fadeIn(tween(Motion.SMALL, easing = Motion.Standard)) togetherWith fadeOut(tween(Motion.SMALL, easing = Motion.Standard))
+                            // the tabs are one row side by side: the next one slides in from its side
+                            Nav.Move.Tab -> slideInHorizontally(Motion.push()) { it * Nav.tabStep } togetherWith slideOutHorizontally(Motion.push()) { -it * Nav.tabStep }
                             Nav.Move.Push -> (fadeIn(Motion.push()) + slideInHorizontally(Motion.push()) { px * 3 }) togetherWith
                                 (fadeOut(tween(Motion.PUSH / 2)) + slideOutHorizontally(Motion.push()) { -px * 3 })
                             Nav.Move.Pop -> (fadeIn(Motion.push()) + slideInHorizontally(Motion.push()) { -px * 3 }) togetherWith
@@ -103,8 +113,11 @@ fun Root() = WeTheme {
                     label = "pages",
                 ) { r -> pages.SaveableStateProvider(r.key) { Screen(r) } }
             }
+            if (upright) Box(Modifier.fillMaxSize().graphicsLayer { alpha = com.wetune.ui.player.Parallax.DIM * NowPlaying.roomP }.background(Color.Black))
             DockHost()
+            }
             NowPlayingLayer()
+            com.wetune.ui.player.CustomizeHost() // over the dock and mini player, under the app's sheet
             SheetHost()
             com.wetune.ui.player.AlwaysOnHost()
         }
@@ -167,23 +180,30 @@ private fun SheetHost() {
             if (content != null) shown.value = content
             val hue = LocalAccent.current.takeOrElse { c.on }
             val rest = c.onTertiary.copy(alpha = 0.5f)
+            // the screen's own corners, less the sheet's inset (concentric); flat frost: no shadow, no rim
+            val shape = RoundedCornerShape(with(androidx.compose.ui.platform.LocalDensity.current) { com.wetune.ui.player.sheetRadiusPx(Space.s).toDp() })
             Column(
-                Modifier.onSizeChanged { drag.height = it.height.toFloat() }.fillMaxWidth().padding(8.dp).navigationBarsPadding()
+                Modifier.onSizeChanged { drag.height = it.height.toFloat() }.fillMaxWidth().widthIn(max = 560.dp).padding(Space.s).navigationBarsPadding()
                     .graphicsLayer { translationY = drag.offset; scaleY = drag.stretch; transformOrigin = TransformOrigin(0.5f, 1f) }
                     .nestedScroll(drag.nested)
                     .draggable(drag.state, Orientation.Vertical, onDragStarted = { drag.hold() }, onDragStopped = { drag.release(it) })
-                    .depth(RoundedCornerShape(30.dp)).frost(RoundedCornerShape(30.dp), overPlayer = true)
+                    .frost(shape, overPlayer = true)
                     .clickable(remember { MutableInteractionSource() }, null) {}
-                    .padding(top = 8.dp, bottom = 12.dp),
+                    .padding(top = Space.s, bottom = Space.m),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 // the handle: 36 dp at rest, 56 dp in the cover hue while held (drawn only: the layout keeps its 56 dp box)
-                Box(Modifier.padding(bottom = 6.dp).size(56.dp, 5.dp).drawBehind {
+                Box(Modifier.padding(bottom = Space.s).size(56.dp, 5.dp).drawBehind {
                     val k = drag.held.value.coerceIn(0f, 1f)
                     val w = (36f + 20f * k).dp.toPx()
                     drawRoundRect(lerp(rest, hue, k), Offset((size.width - w) / 2, 0f), Size(w, size.height), CornerRadius(size.height / 2))
                 })
-                shown.value?.invoke()
+                // sideways a long menu outgrows the screen's height: it scrolls (pulled down at its top, the sheet follows)
+                // tiles and buttons in the sheet step off the sheet's frost, not the page
+                androidx.compose.runtime.CompositionLocalProvider(LocalSurfaceBase provides frostBase()) {
+                    if (com.wetune.ui.player.isWide()) Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) { shown.value?.invoke() }
+                    else shown.value?.invoke()
+                }
             }
         }
     }

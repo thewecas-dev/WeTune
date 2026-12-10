@@ -227,22 +227,26 @@ object Sync {
             val a = r.getOrNull()
             if (a == null) { expired = true; return@launch }
             account = a; expired = false
-            val l = async { YouTube.page(Card("VLLM", "Liked music", "", null)).tracks }
-            val p = async { library("FEmusic_liked_playlists").cards.filter { it.browseId != "VLLM" && it.browseId != "VLSE" } }
-            val al = async { library("FEmusic_liked_albums").cards }
-            val ar = async { library("FEmusic_library_corpus_track_artists").cards }
-            val server = runCatching { listOf(l.await(), p.await(), al.await(), ar.await()) }.getOrNull() ?: return@launch
+            // a failing async child cancels this launch and goes to the uncaught handler (crash), so each catches its own
+            // network error; a list that failed keeps its mirror copy and lastPull stays old, so the next pull retries
+            fun <T> fetch(read: () -> T) = async { try { read() } catch (e: IOException) { null } }
+            val l = fetch { YouTube.page(Card("VLLM", "Liked music", "", null)).tracks }
+            val p = fetch { library("FEmusic_liked_playlists").cards.filter { it.browseId != "VLLM" && it.browseId != "VLSE" } }
+            val al = fetch { library("FEmusic_liked_albums").cards }
+            val ar = fetch { library("FEmusic_library_corpus_track_artists").cards }
+            val server = listOf(l.await(), p.await(), al.await(), ar.await())
+            if (server.all { it == null }) return@launch
             withContext(Dispatchers.Main) {
                 @Suppress("UNCHECKED_CAST")
-                liked = server[0] as List<Track>
+                (server[0] as List<Track>?)?.let { liked = it }
                 @Suppress("UNCHECKED_CAST")
-                playlists = server[1] as List<Card>
+                (server[1] as List<Card>?)?.let { playlists = it }
                 @Suppress("UNCHECKED_CAST")
-                albums = server[2] as List<Card>
+                (server[2] as List<Card>?)?.let { albums = it }
                 @Suppress("UNCHECKED_CAST")
-                artists = server[3] as List<Card>
+                (server[3] as List<Card>?)?.let { artists = it }
                 synchronized(ops) { ops.forEach { it.apply() } }
-                lastPull = System.currentTimeMillis()
+                if (server.none { it == null }) lastPull = System.currentTimeMillis()
             }
             save()
         } finally {

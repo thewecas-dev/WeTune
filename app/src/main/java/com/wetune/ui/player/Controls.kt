@@ -23,8 +23,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.graphics.luminance
@@ -61,7 +59,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.media3.common.Player
 import com.wetune.AudioInfo
 import com.wetune.Library
@@ -74,6 +71,9 @@ import com.wetune.ui.Ic
 import androidx.compose.ui.graphics.takeOrElse
 import com.wetune.ui.Icon
 import com.wetune.ui.Icons
+import com.wetune.ui.Radius
+import com.wetune.ui.Rows
+import com.wetune.ui.Space
 import com.wetune.ui.Txt
 import com.wetune.ui.Type
 import com.wetune.ui.WT
@@ -84,44 +84,29 @@ import com.wetune.ui.barGesture
 import com.wetune.ui.frost
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
-import com.wetune.ui.type
 import kotlin.math.PI
 import kotlin.math.sin
 
 fun fmt(ms: Long): String { val s = (ms / 1000).coerceAtLeast(0); return "%d:%02d".format(s / 60, s % 60) }
 
 @Composable
-fun TitleBlock(t: Track, modifier: Modifier = Modifier, small: Boolean = false, center: Boolean = false, onArtist: (() -> Unit)? = null) {
-    val c = WT.c
-    // [center]: both lines centred, as the Capsule layout centres Now Playing's title (MorphTitle's center)
-    Column(if (center) modifier.fillMaxWidth() else modifier, horizontalAlignment = if (center) Alignment.CenterHorizontally else Alignment.Start) {
-        Txt(t.title, if (small) Type.row.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold) else Type.title)
-        Txt(
-            t.artist, Type.body,
-            if (onArtist != null) Modifier.press("Go to ${t.artist}", onClick = onArtist) else Modifier,
-            color = c.onSecondary,
-        )
-    }
-}
-
-@Composable
 fun LikeButton(t: Track) {
     val c = WT.c
     val liked = Library.isLiked(t)
     val label = if (liked) "Liked. Remove from liked songs" else "Like"
-    Box(Modifier.size(44.dp).likePop(liked, c.liked, 32.dp, t.id).press(label, scale = 0.88f) { Library.toggleLike(t) }, contentAlignment = Alignment.Center) {
-        Box(Modifier.size(32.dp).background(c.chip, CircleShape), contentAlignment = Alignment.Center) {
-            Icon(if (liked) Icons.Heart else Icons.HeartOutline, if (liked) c.liked else c.on, 17.dp)
+    Box(Modifier.size(Rows.target).likePop(liked, c.liked, 32.dp, t.id).press(label, scale = 0.88f) { Library.toggleLike(t) }, contentAlignment = Alignment.Center) {
+        Box(Modifier.size(32.dp).background(c.chip, Radius.Small), contentAlignment = Alignment.Center) {
+            Icon(if (liked) Icons.HeartOn else Icons.Heart, if (liked) c.liked else c.on, 17.dp)
         }
     }
 }
 
-/** Small round header button (full screen / exit / more). */
+/** Small squircle header button (full screen / exit / more). */
 @Composable
 fun RoundBtn(ic: Ic, label: String, onClick: () -> Unit) {
     val c = WT.c
-    Box(Modifier.size(44.dp).press(label, onClick = onClick), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(32.dp).background(c.chip, CircleShape), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(Rows.target).press(label, onClick = onClick), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(32.dp).background(c.chip, Radius.Small), contentAlignment = Alignment.Center) {
             Icon(ic, c.on, 14.dp)
         }
     }
@@ -143,7 +128,7 @@ internal class Seek(
 
 /** Owns the position polling, so only the seek look redraws 4×/s. [map]: a touch at x px on a bar width px wide → 0..1. */
 @Composable
-internal fun rememberSeek(previewFrac: Float? = null, map: (x: Float, w: Int) -> Float = { x, w -> x / w }): Seek {
+internal fun rememberSeek(map: (x: Float, w: Int) -> Float = { x, w -> x / w }): Seek {
     val pos = rememberPosition()
     // [fill] shows instead of the playhead from touch-down until a seek lands: it glides to a tap, follows a drag
     val fill = remember { androidx.compose.animation.core.Animatable(0f) }
@@ -173,7 +158,7 @@ internal fun rememberSeek(previewFrac: Float? = null, map: (x: Float, w: Int) ->
         value = if (t?.source != "yt") null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { com.wetune.youtube.BestPart.of(t.ref) }.getOrNull() }
     }
     // the position moves every frame: only the draw phase reads fracState; composition reads whole seconds
-    val fracState = remember(previewFrac) { derivedStateOf { previewFrac ?: if (holding) fill.value else playhead() } }
+    val fracState = remember { derivedStateOf { if (holding) fill.value else playhead() } }
     val shownMs by remember(fracState) { derivedStateOf { (fracState.value * Playback.knownDuration).toLong() / 1000 * 1000 } } // recompose once a second
     val d = Playback.knownDuration
     val input = Modifier
@@ -206,19 +191,17 @@ internal fun rememberSeek(previewFrac: Float? = null, map: (x: Float, w: Int) ->
  * fill is drawn in the draw phase. Drag scrubs locally and seeks on release.
  */
 @Composable
-fun SeekBar(badge: Boolean, modifier: Modifier = Modifier, previewFrac: Float? = null, style: String = seekStyle()) {
-    // Capsule: the time lives inside the bar, so it takes the bar + times' room (46 dp) on its own
-    if (style == "capsule") { CapsuleSeekBar(badge, modifier, previewFrac); return }
+fun SeekBar(badge: Boolean, modifier: Modifier = Modifier, style: String = seekStyle()) {
     val c = WT.c
-    val s = rememberSeek(previewFrac)
+    val s = rememberSeek()
     Column(modifier) {
         Box(Modifier.fillMaxWidth().height(24.dp).then(s.input), contentAlignment = Alignment.Center) {
             BestMark(s)
             // the bar in the cover's colour when chosen (Settings › Now Playing › Seek bar colour); its times stay neutral
             CompositionLocalProvider(com.wetune.ui.LocalColors provides seekColors(c)) { SeekLine(style, s) }
-            if (previewFrac == null) SeekBubble(s)
+            SeekBubble(s)
         }
-        SeekTimes(s, badge, Modifier.padding(top = 8.dp))
+        SeekTimes(s, badge, Modifier.padding(top = Space.s))
     }
 }
 
@@ -239,30 +222,7 @@ internal fun BestMark(s: Seek) {
     })
 }
 
-/** Capsule seek in a bar's place: the capsule is the bar (the whole of it takes the drag), the times inside it. */
-@Composable
-private fun CapsuleSeekBar(badge: Boolean, modifier: Modifier, previewFrac: Float?) {
-    val s = rememberSeek(previewFrac)
-    Box(modifier.fillMaxWidth().height(46.dp).then(s.input)) {
-        TimeCapsule(s, badge, Modifier.fillMaxSize())
-        if (previewFrac == null) SeekBubble(s)
-    }
-}
-
-/** The Capsule seek look: a capsule in the cover's tone that fills with the song, elapsed · quality · −remaining inside. */
-@Composable
-internal fun TimeCapsule(s: Seek, badge: Boolean, modifier: Modifier) {
-    val c = WT.c
-    ProgressCapsule(s, c.on.copy(alpha = 0.075f), coverFill(), modifier) {
-        Row(Modifier.fillMaxSize().padding(horizontal = 22.dp), verticalAlignment = Alignment.CenterVertically) {
-            Txt(fmt(s.shownMs), type(15.sp, 600).copy(fontFeatureSettings = "tnum"))
-            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { if (badge) AudioInfo.label?.let { Txt(qualityBadge(it), type(13.sp, 500), color = c.onSecondary) } }
-            Txt("−" + fmt((Playback.knownDuration - s.shownMs).coerceAtLeast(0)), type(15.sp, 600).copy(fontFeatureSettings = "tnum"), color = c.onSecondary)
-        }
-    }
-}
-
-/** The seek look [style] as a line (Capsule is no line: [SeekBar] and the tile deck draw [TimeCapsule] for it instead). */
+/** The seek look [style] as a line: Line, Wave, Layered waves, or Thick (anything else). */
 @Composable
 internal fun SeekLine(style: String, s: Seek) {
     val c = WT.c
@@ -270,7 +230,6 @@ internal fun SeekLine(style: String, s: Seek) {
         "thin" -> ThinSeek(s.frac, s.dragging)
         "wave" ->WavySeek(s.frac, s.dragging, wavelength = 56.dp, amplitude = 4.dp)
         "waves" -> WavesSeek(s.frac, s.dragging)
-        "bars" -> BarsSeek(s.frac)
         else -> Box(
             Modifier.fillMaxWidth().height(12.dp).drawBehind {
                 val h = barHeight(s.grow.value); val top = (size.height - h) / 2
@@ -292,7 +251,7 @@ internal fun SeekBubble(s: Seek, light: Boolean = false) {
                 val p = m.measure(cs.copy(minWidth = 0, minHeight = 0))
                 layout(cs.maxWidth, cs.maxHeight) {
                     val cx = cs.maxWidth * s.frac.value.coerceIn(0.1f, 0.9f)
-                    p.place((cx - p.width / 2f).roundToInt(), -p.height - 6.dp.roundToPx())
+                    p.place((cx - p.width / 2f).roundToInt(), -p.height - Space.s.roundToPx())
                 }
             }
             .graphicsLayer {
@@ -301,7 +260,7 @@ internal fun SeekBubble(s: Seek, light: Boolean = false) {
                 transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
             }
             // [light]: the Progress capsule board's solid white bubble with dark text
-            .then(if (light) Modifier.background(Color.White, RoundedCornerShape(10.dp)).padding(horizontal = 10.dp, vertical = 5.dp) else Modifier.frost(RoundedCornerShape(14.dp), overPlayer = true).padding(horizontal = 10.dp, vertical = 6.dp)),
+            .then(if (light) Modifier.background(Color.White, Radius.Small) else Modifier.frost(Radius.Small, overPlayer = true)).padding(horizontal = Space.m, vertical = Space.xs),
     ) { Txt(fmt(s.shownMs), Type.sub.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"), color = if (light) Color(0xFF0B1520) else WT.c.on) }
 }
 
@@ -313,11 +272,11 @@ internal fun SeekTimes(s: Seek, badge: Boolean, modifier: Modifier = Modifier) {
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
         val cap = Type.caption.copy(fontFeatureSettings = "tnum")
         Txt(fmt(s.shownMs), cap, color = c.onSecondary)
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
             val label = AudioInfo.label
             if (badge && label != null) Txt(
-                qualityBadge(label), cap.copy(fontSize = 10.sp),
-                Modifier.clip(RoundedCornerShape(4.dp)).background(c.chip).padding(horizontal = 6.dp, vertical = 1.dp),
+                qualityBadge(label), cap,
+                Modifier.clip(Radius.Tag).background(c.chip).padding(horizontal = Space.s),
                 color = c.onSecondary,
             )
         }
@@ -325,29 +284,14 @@ internal fun SeekTimes(s: Seek, badge: Boolean, modifier: Modifier = Modifier) {
     }
 }
 
-/** Bars: a still waveform of 48 bars, the played ones solid. */
-@Composable
-internal fun BarsSeek(frac: androidx.compose.runtime.State<Float>, height: Dp = 24.dp) {
-    val c = WT.c
-    Box(Modifier.fillMaxWidth().height(height).drawBehind {
-        val n = 48; val bw = 4.dp.toPx(); val step = (size.width - bw) / (n - 1)
-        for (i in 0 until n) {
-            // the canvas's pseudo-waveform: 6..28 of 30
-            val h = size.height * (6f + 22f * kotlin.math.abs(sin(i * 1.7) * kotlin.math.cos(i * 0.43)).toFloat()) / 30f
-            val played = (i + 0.5f) / n <= frac.value
-            drawRoundRect(if (played) c.on else c.on.copy(alpha = 0.2f), Offset(i * step, (size.height - h) / 2), Size(bw, h), CornerRadius(bw / 2))
-        }
-    })
-}
-
 /**
- * A capsule that is the seek bar: [track] under a [fill] that grows with the song from [lead] (the part a button
+ * A 22 dp squircle that is the seek bar: [track] under a [fill] that grows with the song from [lead] (the part a button
  * covers), [content] (the times) inside. Swells a little while touched. Put [Seek.input] on it or around it.
  */
 @Composable
 internal fun ProgressCapsule(s: Seek, track: Color, fill: Color, modifier: Modifier = Modifier, lead: Dp = 0.dp, content: @Composable androidx.compose.foundation.layout.BoxScope.() -> Unit) =
     Box(
-        modifier.graphicsLayer { scaleY = 1f + 0.06f * s.grow.value.coerceIn(0f, 1.2f) }.clip(CircleShape).drawBehind {
+        modifier.graphicsLayer { scaleY = 1f + 0.06f * s.grow.value.coerceIn(0f, 1.2f) }.clip(Radius.Container).drawBehind {
             drawRect(track)
             val l = lead.toPx()
             drawRect(fill, size = Size(l + (size.width - l) * s.frac.value, size.height))
@@ -364,8 +308,8 @@ fun qualityBadge(label: String): String {
     return if (kbps >= 256) "HQ" else "SQ"
 }
 
-/** The seek bar look: the user's choice, or Thick for Automatic. */
-fun seekStyle(): String = Settings.seekStyle.takeIf { it != "auto" } ?: "thick"
+/** The seek bar look: the user's choice (a retired one read as the nearest kept). */
+fun seekStyle(): String = com.wetune.seekStyleMigration(Settings.seekStyle)
 
 /** 0→1 repeating while [running]; a still 0 otherwise, so nothing ticks while paused. */
 @Composable
@@ -444,78 +388,40 @@ private fun WavySeek(frac: androidx.compose.runtime.State<Float>, dragging: Bool
 }
 
 /**
- * Shuffle · prev · play · next · repeat. In full screen ([sides] → 1) shuffle and repeat fade out and the Lyrics and
- * Queue buttons fly into their places (NowPlayingLayer positions them), so the row itself never changes shape.
+ * Prev · play · next, with room either side where the Lyrics and Queue buttons fly in full screen (NowPlayingLayer
+ * positions them), so the row itself never changes shape. Shuffle and Repeat live in the queue.
  */
 @Composable
-fun Transport(modifier: Modifier = Modifier, sides: () -> Float = { 0f }, play: Boolean = true) {
-    val c = WT.c
+fun Transport(modifier: Modifier = Modifier, play: Boolean = true) {
     val playing = Playback.playing
-    // gone in the first 40 %, before the Lyrics / Queue buttons fly into their spots (no two buttons at once)
-    val fadeSides = Modifier.graphicsLayer { alpha = (1f - sides() * 2.5f).coerceIn(0f, 1f) }
     // one fixed 66dp height (the 64dp glyph centres in it), so the seek bar above and the row below never move
     Row(
         modifier.fillMaxWidth().height(66.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        // Shuffle and Repeat can be hidden (Settings › Now Playing); their space stays, so play keeps its place and the
-        // Lyrics / Queue buttons still land there in full screen. They remain in the queue's pills either way.
-        val sides = Settings.npShuffleRepeat
         val (sw, sh) = sideButtonSize
-        if (sides) Box(fadeSides) { ModeButton(Icons.Shuffle, "Shuffle", Playback.shuffle) { Playback.toggleShuffle() } }
-        else Spacer(Modifier.size(sw, sh))
+        Spacer(Modifier.size(sw, sh))
         Glyph(Icons.Prev, "Previous", 60.dp, 38.dp) { Playback.prev() }
         if (!play) Spacer(Modifier.size(64.dp)) else Box(
-            Modifier.size(64.dp).press(if (playing) "Pause" else "Play", feel = com.wetune.ui.Feel.Toggle, shape = CircleShape) { Playback.toggle() },
+            Modifier.size(64.dp).press(if (playing) "Pause" else "Play", feel = com.wetune.ui.Feel.Toggle, shape = Radius.Container) { Playback.toggle() },
             contentAlignment = Alignment.Center,
         ) { GlyphDepth(42.dp) { com.wetune.ui.PlayPauseIcon(playing, it, 42.dp) }; com.wetune.ui.PlayPauseIcon(playing, WT.c.on, 42.dp) }
         Glyph(Icons.Next, "Next", 60.dp, 38.dp) { Playback.next() }
-        val mode = Playback.repeat
-        val ic = Icons.Repeat
-        if (sides) Box(fadeSides) {
-            ModeButton(ic, when (mode) { Player.REPEAT_MODE_ONE -> "Repeat one"; Player.REPEAT_MODE_ALL -> "Repeat all"; else -> "Repeat" }, mode != Player.REPEAT_MODE_OFF, one = mode == Player.REPEAT_MODE_ONE) { Playback.cycleRepeat() }
-        } else Spacer(Modifier.size(sw, sh))
+        Spacer(Modifier.size(sw, sh))
     }
 }
 
-/** Width × height of shuffle / repeat: where Lyrics and Queue land in full screen. */
-val sideButtonSize: Pair<Dp, Dp> get() = 40.dp to 44.dp
+/** Width × height of the room either side of the transport: where Lyrics and Queue land in full screen. */
+val sideButtonSize: Pair<Dp, Dp> get() = Rows.target to Rows.target
 /** Width × height of a Lyrics · Audio · Queue button. */
-val actionButtonSize: Pair<Dp, Dp> get() = 56.dp to 44.dp
+val actionButtonSize: Pair<Dp, Dp> get() = 56.dp to Rows.target
 
 @Composable
 private fun Glyph(ic: Ic, label: String, box: Dp, size: Dp, onClick: () -> Unit) =
     Box(Modifier.size(box).press(label, onClick = onClick), contentAlignment = Alignment.Center) {
         Icon(ic, WT.c.on, size)
     }
-
-/**
- * Shuffle / repeat, "soft chip": the icon never moves. A press shrinks it to 0.94 under a 10 % hue wash; turned on, an
- * 18 % cover-hue chip fades in behind it and the icon eases to the cover hue over 220 ms. [one] (repeat one) fades its
- * "1" in over the plain repeat icon, no pop.
- */
-@Composable
-private fun ModeButton(ic: Ic, label: String, on: Boolean, one: Boolean = false, onClick: () -> Unit) {
-    val c = WT.c
-    val hue = accent()
-    val chip = remember { androidx.compose.animation.core.Animatable(if (on) 1f else 0f) }
-    LaunchedEffect(on) { chip.animateTo(if (on) 1f else 0f, com.wetune.ui.Motion.chip) }
-    val ink by androidx.compose.animation.animateColorAsState(if (on) hue else c.onSecondary, tween(220), label = "mode")
-    val oneA by androidx.compose.animation.core.animateFloatAsState(if (one) 1f else 0f, tween(220), label = "one")
-    val size = 21.dp
-    Box(
-        Modifier.size(40.dp, 44.dp)
-            .drawBehind { if (chip.value > 0f) drawRoundRect(hue.copy(alpha = 0.18f * chip.value), cornerRadius = CornerRadius(tileR.toPx())) }
-            .press(label, feel = com.wetune.ui.Feel.Toggle, shape = RoundedCornerShape(tileR), onClick = onClick)
-            .semantics { stateDescription = if (on) "On" else "Off" },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(ic, ink, size)
-        // the repeat-one glyph over the plain one: their arrows coincide, so only the "1" fades
-        if (oneA > 0f) Icon(Icons.RepeatOne, ink, size, Modifier.graphicsLayer { alpha = oneA })
-    }
-}
 
 /** The cover hue inside Now Playing ([LocalAccent]), else the content colour. */
 @Composable
@@ -528,29 +434,30 @@ internal fun accent(): Color = com.wetune.ui.LocalAccent.current.takeOrElse { WT
 @Composable
 fun ActionRow(modifier: Modifier = Modifier) {
     val c = WT.c
-    val on = NowPlaying.panel == NowPlaying.Panel.Audio
+    val on = shownPanel == NowPlaying.Panel.Audio
     val label = "Audio: volume, output and quality" + if (on) ", open" else ""
     // icon buttons, no pills
+    val (aw, ah) = actionButtonSize
     Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
-        Spacer(Modifier.size(56.dp, 44.dp))
+        Spacer(Modifier.size(aw, ah))
         Box(
-            Modifier.size(56.dp, 44.dp).clip(RoundedCornerShape(tileR)).background(if (on) c.on.copy(alpha = 0.14f) else Color.Transparent)
-                .press(label, shape = RoundedCornerShape(tileR)) { NowPlaying.tapAudio() },
+            Modifier.size(aw, ah).clip(Radius.Control).background(if (on) c.on.copy(alpha = 0.14f) else Color.Transparent)
+                .press(label, shape = Radius.Control) { NowPlaying.tapAudio() },
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.Audio, if (on) c.on else c.onSecondary, 23.dp) }
-        Spacer(Modifier.size(56.dp, 44.dp))
+        Spacer(Modifier.size(aw, ah))
     }
 }
 
 /**
  * The Lyrics or Queue button. The layer sizes and places it: in the Lyrics · Audio · Queue row normally, beside
- * prev / play / next in full screen ([full] = how far along). [lyrics] = which one.
+ * prev / play / next in full screen. [lyrics] = which one.
  */
 @Composable
-fun PanelButton(lyrics: Boolean, full: () -> Float) {
+fun PanelButton(lyrics: Boolean) {
     val c = WT.c
     val panel = if (lyrics) NowPlaying.Panel.Lyrics else NowPlaying.Panel.Queue
-    val on = NowPlaying.panel == panel
+    val on = shownPanel == panel
     val label = when {
         lyrics && on -> "Lyrics, open. Close lyrics"
         lyrics -> "Lyrics"
@@ -561,13 +468,9 @@ fun PanelButton(lyrics: Boolean, full: () -> Float) {
     val bg = if (on) c.on.copy(alpha = 0.14f) else Color.Transparent // a soft fill while open
     Box(
         Modifier.fillMaxSize()
-            .graphicsLayer {
-                val f = full()
-                shape = RoundedCornerShape(tileR)
-                clip = true
-            }
+            .clip(Radius.Control)
             .drawBehind { drawRect(bg) }
-            .press(label, shape = RoundedCornerShape(tileR)) { if (lyrics) NowPlaying.tapLyrics() else NowPlaying.tapQueue() },
+            .press(label, shape = Radius.Control) { if (lyrics) NowPlaying.tapLyrics() else NowPlaying.tapQueue() },
         contentAlignment = Alignment.Center,
     ) { Icon(ic, if (on) c.on else c.onSecondary, 23.dp) }
 }
@@ -583,21 +486,21 @@ fun QueuePills(modifier: Modifier = Modifier) {
     )
     val actions = listOf({ Playback.toggleShuffle() }, { Playback.cycleRepeat() }, { Settings.autoplay = !Settings.autoplay })
     val c = WT.c
-    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
         items.forEachIndexed { i, (ic, text, on) ->
             val (offBg, fgTo) = pillColors(on, c)
             // on / off eases instead of snapping (220 ms, as shuffle / repeat's icon)
             val bg by androidx.compose.animation.animateColorAsState(if (on) Color.White else offBg, tween(220), label = "pill")
             val fg by androidx.compose.animation.animateColorAsState(fgTo, tween(220), label = "pillInk")
-            val shape = RoundedCornerShape(10.dp)
+            val shape = Radius.Control
             Row(
                 // equal thirds, filled
-                Modifier.weight(1f).height(36.dp).clip(shape)
+                Modifier.weight(1f).height(Rows.target).clip(shape)
                     .drawBehind { drawRect(bg) }
                     .press(text, shape = shape, onClick = { actions[i]() })
                     .semantics { stateDescription = if (on) "On" else "Off" },
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
+                horizontalArrangement = Arrangement.spacedBy(Space.s, Alignment.CenterHorizontally),
             ) {
                 Icon(ic, fg, 16.dp)
                 Txt(text, Type.sub.copy(fontWeight = FontWeight.SemiBold), color = fg)
@@ -610,16 +513,16 @@ fun QueuePills(modifier: Modifier = Modifier) {
 @Composable
 fun PanelGroup(rows: List<@Composable () -> Unit>, modifier: Modifier = Modifier) {
     val c = WT.c
-    Column(modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.chip)) {
+    Column(modifier.fillMaxWidth().clip(Radius.Container).background(c.chip)) {
         rows.forEachIndexed { i, row ->
             row()
-            if (i < rows.lastIndex) Box(Modifier.padding(start = 16.dp).fillMaxWidth().height(0.5.dp).background(c.separator))
+            if (i < rows.lastIndex) Box(Modifier.padding(start = Space.l).fillMaxWidth().height(0.5.dp).background(c.separator))
         }
     }
 }
 
 @Composable
-fun PanelLabel(text: String) = Txt(text.uppercase(), Type.caption, Modifier.padding(start = 4.dp, top = 16.dp, bottom = 6.dp), color = WT.c.onSecondary)
+fun PanelLabel(text: String) = Txt(text.uppercase(), Type.caption, Modifier.padding(start = Space.xs, top = Space.l, bottom = Space.s), color = WT.c.onSecondary)
 
 @Composable
 fun Gap(h: Dp) = Spacer(Modifier.height(h))
@@ -665,6 +568,3 @@ fun threadStops(colors: List<Color>, bg: Color, onDark: Boolean): List<Color> {
 
 /** The seek capsule's thickness: 7 dp at rest, 12 dp while touched ([g] 0 → 1, a spring, so it may pass 1 a little). */
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.barHeight(g: Float) = (7f + 5f * g).dp.toPx()
-
-/** The card's inner tiles' corners: 14 dp on the Classic card, 16 dp (the card's 36 − 20 dp padding) on the materials. */
-private val tileR: androidx.compose.ui.unit.Dp get() = if (cardMaterial() == "classic") 14.dp else 16.dp

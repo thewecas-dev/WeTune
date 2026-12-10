@@ -1,6 +1,9 @@
 package com.wetune
 
+import com.wetune.sources.Artist
+import com.wetune.sources.Track
 import com.wetune.youtube.artistOf
+import com.wetune.youtube.artistsOf
 import com.wetune.youtube.homeChips
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -20,6 +23,25 @@ class ParseTest {
             run("KING", "MUSIC_PAGE_TYPE_ALBUM"), run(" • "), run("2026"),
         )
         assertEquals("Sachin-Jigar, Ed Sheeran, Arijit Singh, Madhubanti Bagchi", artistOf(runs))
+    }
+
+    @Test fun keepsEveryArtistInOrderWithPages() {
+        fun linked(text: String, id: String) = run(text, "MUSIC_PAGE_TYPE_ARTIST").apply { getJSONObject("navigationEndpoint").getJSONObject("browseEndpoint").put("browseId", id) }
+        // a label segment first, a linked duo with "&" in its name, an unlinked name, a "feat." guest
+        val runs = listOf(
+            run("Song"), run(" • "), linked("Simon & Garfunkel", "UC1"), run(", "), run("Ed Sheeran"), run(" & "),
+            linked("Arijit Singh", "UC2"), run(" feat. "), run("Guest"), run(" • "), run("Album", "MUSIC_PAGE_TYPE_ALBUM"),
+        )
+        assertEquals(
+            listOf(Artist("Simon & Garfunkel", "UC1"), Artist("Ed Sheeran"), Artist("Arijit Singh", "UC2"), Artist("Guest")),
+            artistsOf(runs),
+        )
+        assertEquals("Simon & Garfunkel, Ed Sheeran, Arijit Singh, Guest", artistOf(runs))
+        // kept when the song is saved, and the menu's line
+        val t = Track("yt", "v", "Song", artistOf(runs), artists = artistsOf(runs))
+        assertEquals(t, Track.fromJson(t.toJson()))
+        assertEquals("Simon & Garfunkel, Ed Sheeran, Arijit Singh & Guest", t.artistLine)
+        assertEquals(listOf(Artist("A"), Artist("B")), Track("yt", "v", "Song", "A, B").artistList)
     }
 
     @Test fun singleLinkedArtist() {

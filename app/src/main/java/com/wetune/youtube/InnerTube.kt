@@ -82,7 +82,8 @@ object InnerTube {
         }.getOrNull() ?: "IN"
     }
 
-    fun post(endpoint: String, body: JSONObject = JSONObject(), client: String = "WEB_REMIX", version: String = clientVersion): JSONObject {
+    /** [continuation]: the next page's token, sent as YouTube's ctoken / continuation URL parameters (a radio's next songs). */
+    fun post(endpoint: String, body: JSONObject = JSONObject(), client: String = "WEB_REMIX", version: String = clientVersion, continuation: String? = null): JSONObject {
         val v = visitor
         body.put(
             "context", JSONObject().put(
@@ -93,7 +94,7 @@ object InnerTube {
             )
         )
         val b = Request.Builder()
-            .url("$ORIGIN/youtubei/v1/$endpoint?prettyPrint=false")
+            .url("$ORIGIN/youtubei/v1/$endpoint?prettyPrint=false" + continuation?.let { "&ctoken=$it&continuation=$it&type=next" }.orEmpty()) // tokens come URL-encoded already
             .header("User-Agent", UA)
             .post(body.toString().toRequestBody("application/json".toMediaType()))
         headers().forEach { (k, v) -> b.header(k, v) }

@@ -1,6 +1,7 @@
 package com.wetune.youtube
 
 import com.wetune.objects
+import com.wetune.sources.Artist
 import com.wetune.sources.Card
 import com.wetune.sources.Track
 import org.json.JSONArray
@@ -73,17 +74,35 @@ fun subtitleArtist(subtitle: String): String = subtitle.split(" • ").map { it.
     it.isNotEmpty() && it !in LABELS && !YEAR.matches(it) && !DURATION.matches(it) && !STAT.matches(it)
 }.orEmpty()
 
+private val ARTIST_SEPARATORS = arrayOf(", ", " & ", " feat. ", " ft. ")
+
 /**
- * All of a song's artists. YouTube links only some of them to artist pages ("Sachin-Jigar, Ed Sheeran, Arijit Singh
- * & Madhubanti Bagchi" links two), so the whole artist part of the line is used — the " • " segment holding the first
- * linked artist — with "&" turned into a comma.
+ * All of a song's artists, in order, each with its page when YouTube links it. YouTube links only some of them
+ * ("Sachin-Jigar, Ed Sheeran, Arijit Singh & Madhubanti Bagchi" links two), so the whole artist part of the line is
+ * used — the " • " segment holding the first linked artist. A linked run is one artist even with "&" in its name.
  */
-fun artistOf(runs: List<JSONObject>, segs: List<String> = segments(runs)): String {
-    val linked = runs.filter { pageType(it) == "MUSIC_PAGE_TYPE_ARTIST" }.map { it.optString("text") }
-    if (linked.isEmpty()) return subtitleArtist(segs.joinToString(" • "))
-    val segment = segs.firstOrNull { linked.first() in it } ?: return linked.joinToString(", ")
-    return segment.split(", ", " & ").map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString(", ")
+fun artistsOf(runs: List<JSONObject>, segs: List<String> = segments(runs)): List<Artist> {
+    fun linked(r: JSONObject) = pageType(r) == "MUSIC_PAGE_TYPE_ARTIST"
+    if (runs.none(::linked)) return subtitleArtist(segs.joinToString(" • ")).nonEmpty()?.let { listOf(Artist(it)) }.orEmpty()
+    val out = mutableListOf<Artist>()
+    var plain = "" // unlinked text since the last linked run: names and separators
+    var found = false
+    fun flush() { plain.split(*ARTIST_SEPARATORS).map { it.trim() }.filter { it.isNotEmpty() }.forEach { out += Artist(it) }; plain = "" }
+    for (r in runs) {
+        val text = r.optString("text")
+        if (linked(r)) { flush(); found = true; out += Artist(text.trim(), r.obj("navigationEndpoint", "browseEndpoint")?.optString("browseId").nonEmpty()); continue }
+        val pieces = text.split(" • ")
+        plain += pieces.first()
+        if (pieces.size > 1) { if (found) break; out.clear(); plain = pieces.last() } // a new segment: drop the one before
+    }
+    flush()
+    return out.distinctBy { it.name }
 }
+
+/** [artistsOf]'s names joined ("A, B, C"): the single-string artist every caller uses. */
+fun artistOf(runs: List<JSONObject>, segs: List<String> = segments(runs)): String = artistsOf(runs, segs).names()
+
+private fun List<Artist>.names() = joinToString(", ") { it.name }
 
 private fun albumOf(runs: List<JSONObject>) =
     runs.firstOrNull { pageType(it) == "MUSIC_PAGE_TYPE_ALBUM" }?.optString("text").orEmpty()
@@ -105,11 +124,13 @@ fun parseRow(r: JSONObject): Any? {
     val fixed = r.optJSONArray("fixedColumns").objects()
         .flatMap { it.obj("musicResponsiveListItemFixedColumnRenderer", "text").runs() }.map { it.optString("text").trim() }
     val duration = (fixed + segs).firstOrNull { DURATION.matches(it) }
+    val by = artistsOf(rest, segs)
     return Track(
-        "yt", videoId, title, artistOf(rest, segs), albumOf(rest), art,
+        "yt", videoId, title, by.names(), albumOf(rest), art,
         duration?.let(::parseDuration) ?: 0,
         r.obj("playlistItemData")?.optString("playlistSetVideoId").nonEmpty(),
         segs.firstOrNull { it.endsWith(" views", ignoreCase = true) }.orEmpty(),
+        by,
     )
 }
 
@@ -122,7 +143,8 @@ fun topResult(root: Any?): Any? {
     val art = thumbnail(c.optJSONObject("thumbnail"))
     title.obj("navigationEndpoint", "watchEndpoint")?.optString("videoId").nonEmpty()?.let {
         val duration = segs.firstOrNull { s -> DURATION.matches(s) }?.let(::parseDuration) ?: 0
-        return Track("yt", it, title.optString("text"), artistOf(sub, segs), albumOf(sub), art, duration, views = segs.firstOrNull { s -> s.endsWith(" views") }.orEmpty())
+        val by = artistsOf(sub, segs)
+        return Track("yt", it, title.optString("text"), by.names(), albumOf(sub), art, duration, views = segs.firstOrNull { s -> s.endsWith(" views") }.orEmpty(), artists = by)
     }
     return title.obj("navigationEndpoint", "browseEndpoint")?.optString("browseId").nonEmpty()?.let { Card(it, title.optString("text"), segs.joinToString(" • "), art) }
 }
@@ -131,13 +153,26 @@ fun topResult(root: Any?): Any? {
 fun correctedQuery(root: Any?): String? =
     (findFirst(root, "showingResultsForRenderer") as? JSONObject)?.obj("correctedQueryEndpoint", "searchEndpoint")?.optString("query").nonEmpty()
 
+private val ENDPOINTS = listOf("watchEndpoint", "browseEndpoint", "watchPlaylistEndpoint")
+
 fun parseCard(c: JSONObject): Any? {
     val title = c.optJSONObject("title").text().nonEmpty() ?: return null
     val sub = c.optJSONObject("subtitle").runs()
-    val art = thumbnail(c.optJSONObject("thumbnailRenderer"))
-    val nav = c.optJSONObject("navigationEndpoint") ?: return null
-    nav.obj("watchEndpoint")?.optString("videoId").nonEmpty()?.let { return Track("yt", it, title, artistOf(sub), "", art) }
+    val art = thumbnail(c.optJSONObject("thumbnailRenderer") ?: c.optJSONObject("thumbnail"))
+    // the tile's own link, else its overlay's play button or its thumbnail's (some Speed dial tiles carry only those)
+    val nav = listOf(c.opt("navigationEndpoint"), findFirst(c.opt("thumbnailOverlay") ?: c.opt("overlay"), "playNavigationEndpoint"),
+        findFirst(c.opt("thumbnailRenderer") ?: c.opt("thumbnail"), "navigationEndpoint"))
+        .filterIsInstance<JSONObject>().firstOrNull { n -> ENDPOINTS.any(n::has) } ?: return null
+    nav.obj("watchEndpoint")?.optString("videoId").nonEmpty()?.let {
+        // a length only when the subtitle carries one (Speed dial's tiles mostly don't)
+        val len = segments(sub).firstOrNull { s -> DURATION.matches(s) }?.let(::parseDuration) ?: 0
+        val by = artistsOf(sub)
+        return Track("yt", it, title, by.names(), "", art, len, artists = by)
+    }
     nav.obj("browseEndpoint")?.optString("browseId").nonEmpty()?.let { return Card(it, title, segments(sub).joinToString(" • "), art) }
+    // a mix or playlist tile that plays straight away: a playlist card; radio ids (RDAMVM…, RDEM…) have no page, so
+    // opening one plays it through `next` instead (Playback.playMix)
+    nav.obj("watchPlaylistEndpoint")?.optString("playlistId").nonEmpty()?.let { return Card("VL$it", title, segments(sub).joinToString(" • "), art) }
     return null
 }
 
@@ -145,9 +180,11 @@ fun parsePanel(p: JSONObject): Track? {
     val id = p.optString("videoId").nonEmpty() ?: return null
     val byline = p.optJSONObject("longBylineText").runs()
     val len = p.optJSONObject("lengthText").text()
+    val by = artistsOf(byline)
     return Track(
-        "yt", id, p.optJSONObject("title").text(), artistOf(byline), albumOf(byline),
+        "yt", id, p.optJSONObject("title").text(), by.names(), albumOf(byline),
         thumbnail(p.optJSONObject("thumbnail")), if (DURATION.matches(len)) parseDuration(len) else 0,
+        artists = by,
     )
 }
 
@@ -180,9 +217,14 @@ fun sections(root: Any?): List<Section> = findAll(root, setOf(CAROUSEL, SHELF, G
     val it = items(contents)
     val strap = (s.optJSONObject("header")?.let { findFirst(it, "strapline") } as? JSONObject).text()
     val wide = findFirst(contents, "aspectRatio") == "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_RECTANGLE_16_9"
-    val ordered = findAll(contents, setOf(ROW, CARD, PANEL)).mapNotNull { (k, o) -> when (k) { ROW -> parseRow(o); CARD -> parseCard(o); PANEL -> parsePanel(o); else -> null } }
+    // each tile in order; a tile in a renderer we don't know by name is read like a two-row card
+    val ordered = contents.objects().flatMap { e ->
+        findAll(e, setOf(ROW, CARD, PANEL)).ifEmpty { e.keys().asSequence().mapNotNull { k -> (e.opt(k) as? JSONObject)?.let { k to it } }.toList() }
+    }.mapNotNull { (k, o) -> when (k) { ROW -> parseRow(o); PANEL -> parsePanel(o); else -> parseCard(o) } }
         .distinctBy { x -> if (x is Track) "t:" + x.id else "c:" + (x as Card).browseId }
-    if (it.tracks.isEmpty() && it.cards.isEmpty()) null else Section(title, it.tracks, it.cards, strap, wide, ordered)
+    val tracks = it.tracks.ifEmpty { ordered.filterIsInstance<Track>() }
+    val cards = it.cards.ifEmpty { ordered.filterIsInstance<Card>() }
+    if (tracks.isEmpty() && cards.isEmpty()) null else Section(title, tracks, cards, strap, wide, ordered)
 }
 
 fun continuation(node: Any?): String? =

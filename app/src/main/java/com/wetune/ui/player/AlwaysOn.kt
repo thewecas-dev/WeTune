@@ -5,13 +5,18 @@ import android.os.SystemClock
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
@@ -84,6 +89,9 @@ import com.wetune.ui.Ic
 import com.wetune.ui.Icon
 import com.wetune.ui.Icons
 import com.wetune.ui.Txt
+import com.wetune.ui.Radius
+import com.wetune.ui.Space
+import com.wetune.ui.TextSize
 import com.wetune.ui.Type
 import com.wetune.ui.press
 import kotlinx.coroutines.Dispatchers
@@ -91,11 +99,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
- * Standby mode: a small, still song card on pure black for leaving the phone playing (low power: nothing moves; it
- * redraws only when the minute or the lyric line changes, and shifts a few dp each minute against burn-in). Portrait
- * and landscape: while it shows, the phone may turn (following its rotation lock).
- * Settings › Now Playing › Standby mode: keep the screen on while Now Playing is open, standby after a while without a
- * touch, its look, clock, lyrics, controls and brightness. Or straight away from the Standby segment on the artwork.
+ * Standby mode: a small, still song card on pure black for leaving the phone playing (the progress glides, the lyric
+ * line crossfades, the disc turns; it shifts a few dp each minute against burn-in). Low power: 10 % brightness, nothing
+ * moves, no lyrics, the progress steps every 5 s. Portrait and landscape: while it shows, the phone may turn
+ * (following its rotation lock), or it's held sideways (Always open in landscape).
+ * Settings › Standby: keep the screen on while Now Playing is open, standby after a while without a
+ * touch, its look, clock, lyrics, landscape and low power. Or straight away from the Standby segment on the artwork.
  * No buttons: double tap left / middle / right for previous / play-pause / next, triple tap to leave. No swipes.
  */
 object AlwaysOn {
@@ -106,14 +115,10 @@ object AlwaysOn {
     fun enter() { on = true }
     fun exit() { on = false; lastTouch = SystemClock.uptimeMillis() }
 
-    /** The looks from the round-2 design board (stable keys: they're saved). Record is the default. */
-    val Styles = listOf(
-        "record" to "Record", "disc" to "Disc", "disc_rising" to "Disc, rising",
-        "tiles" to "Tiles", "tiles2" to "Tiles, two up", "tiles_cover" to "Tiles, cover",
-        "poster" to "Poster", "stack" to "Stack",
-    )
+    /** The looks (stable keys: they're saved). Record is the default. */
+    val Styles = listOf("record" to "Record", "disc_rising" to "Disc, rising", "tiles" to "Tiles", "poster" to "Poster")
     /** The screen while Now Playing is open (Settings › Standby): sleeps, stays on, or stays on and goes to standby after a while. */
-    val Screens = listOf("sleeps" to "Screen sleeps", "on" to "Stays on", "15" to "Standby after 15 s", "30" to "30 s", "60" to "1 min", "120" to "2 min")
+    val Screens = listOf("sleeps" to "Screen sleeps", "on" to "Stays on", "30" to "Standby after 30 s")
     /** The chosen look; looks from before the redesign read as the nearest new one. */
     val style: String get() = com.wetune.standbyStyleMigration(Settings.aodStyle)
 }
@@ -142,25 +147,31 @@ fun AlwaysOnHost() {
     }
     // Now Playing closed or the song gone: standby goes too
     LaunchedEffect(open, Playback.current == null) { if (on && (!open || Playback.current == null)) AlwaysOn.exit() }
-    // the phone's brightness (or dimmed), no system bars, free to turn sideways while it shows; back to normal after
+    // the phone's brightness (Low power: 10 %), no system bars, free to turn sideways (or held sideways) while it shows;
+    // the window's brightness and orientation as they were after
     DisposableEffect(on) {
         val a = view.context as? android.app.Activity
         val w = a?.window
+        val brightness = w?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        val orientation = a?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         if (on && w != null) {
-            if (!Settings.aodSystemBrightness) w.attributes = w.attributes.apply { screenBrightness = 0.08f }
+            if (Settings.aodLowPower) w.attributes = w.attributes.apply { screenBrightness = 0.1f }
             WindowCompat.getInsetsController(w, view).hide(WindowInsetsCompat.Type.systemBars())
-            a.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER // follows the phone's rotation lock
+            a.requestedOrientation = if (Settings.aodLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                else ActivityInfo.SCREEN_ORIENTATION_USER // follows the phone's rotation lock
         }
         onDispose {
             if (on && w != null) {
-                w.attributes = w.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+                w.attributes = w.attributes.apply { screenBrightness = brightness }
                 WindowCompat.getInsetsController(w, view).show(WindowInsetsCompat.Type.systemBars())
-                a.requestedOrientation = if (Settings.autoRotate) ActivityInfo.SCREEN_ORIENTATION_USER else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                a.requestedOrientation = orientation
             }
         }
     }
     BackHandler(on) { AlwaysOn.exit() }
-    AnimatedVisibility(on, enter = fadeIn(tween(600)), exit = fadeOut(tween(250))) {
+    // Low power: no fade either
+    val fade = !Settings.aodLowPower
+    AnimatedVisibility(on, enter = if (fade) fadeIn(tween(600)) else EnterTransition.None, exit = if (fade) fadeOut(tween(250)) else ExitTransition.None) {
         val t = Playback.current
         // no buttons on screen: double tap the left third for previous, the middle for play / pause, the right third
         // for next; triple tap anywhere to leave. A short buzz says it was taken. Screen readers get the same as actions.
@@ -182,10 +193,10 @@ fun AlwaysOnHost() {
     }
 }
 
-// bright with the phone's own brightness; dimmer greys when standby dims the screen itself
-private val Grey1 get() = if (Settings.aodSystemBrightness) Color(0xFFEDEDED) else Color(0xFFD8D8D8)
-private val Grey2 get() = if (Settings.aodSystemBrightness) Color(0xFFD1D1D6) else Color(0xFF9A9A9A)
-private val Grey3 get() = if (Settings.aodSystemBrightness) Color(0xFF8E8E93) else Color(0xFF6E6E6E)
+// bright with the phone's own brightness; dimmer greys in Low power (the screen at 10 %)
+private val Grey1 get() = if (!Settings.aodLowPower) Color(0xFFEDEDED) else Color(0xFFD8D8D8)
+private val Grey2 get() = if (!Settings.aodLowPower) Color(0xFFD1D1D6) else Color(0xFF9A9A9A)
+private val Grey3 get() = if (!Settings.aodLowPower) Color(0xFF8E8E93) else Color(0xFF6E6E6E)
 private val Outline = Color(0xFF2C2C2E)
 private val Track2 = Color(0xFF3A3A3C)
 
@@ -193,16 +204,18 @@ private val Track2 = Color(0xFF3A3A3C)
 @Composable
 internal fun AlwaysOnScreen(t: Track, style: String = AlwaysOn.style) {
     val ctx = LocalContext.current
-    // the minute: the clock, the burn-in shift and the progress move on only then (the disc spins on its own)
+    // the minute: the clock and the burn-in shift move on only then (the disc spins on its own)
     val minute by produceState(System.currentTimeMillis() / 60_000) {
         while (true) { delay(60_000 - System.currentTimeMillis() % 60_000 + 50); value = System.currentTimeMillis() / 60_000 }
     }
     val now = remember(minute) { java.util.Date(minute * 60_000) }
     val cal = remember(minute) { java.util.Calendar.getInstance().apply { time = now } }
     val time = remember(minute) { clockParts(android.text.format.DateFormat.getTimeFormat(ctx).format(now)).first }
-    // as of this minute (it doesn't creep: nothing redraws in between); a play / pause / seek re-reads it
-    val pos = remember(minute, t.id, Playback.clock) { Playback.position() }
-    val dur = remember(minute, t.id, Playback.clock) { Playback.duration() }
+    // the position glides every frame (read only while drawing the progress); Low power: re-read every 5 s
+    val low = Settings.aodLowPower
+    val pos = if (low) steppedPosition() else com.wetune.rememberPosition()
+    val sec by remember(pos) { derivedStateOf { pos.value / 1000 } } // the time played recomposes once a second, not per frame
+    val dur = remember(t.id, Playback.clock) { Playback.duration() }
     // the cover's main hue (its dominant colour) and its sharpest one (the most colourful sample)
     val main by produceState(CoverTone.cached(t.art), t.art) { value = CoverTone.of(ctx, t.art) }
     val sharp = coverTones(coverColors(t.art))?.first?.toArgb()
@@ -215,9 +228,10 @@ internal fun AlwaysOnScreen(t: Track, style: String = AlwaysOn.style) {
         dnum = cal.get(java.util.Calendar.DAY_OF_MONTH).toString(),
         h = cal.get(java.util.Calendar.HOUR_OF_DAY), m = cal.get(java.util.Calendar.MINUTE),
         clock = Settings.aodClock,
-        line = if (Settings.aodLyrics) lyricLine(t) else null,
-        progress = if (dur > 0) (pos.toFloat() / dur).coerceIn(0f, 1f) else 0f,
-        el = mmss(pos), len = mmss(dur),
+        lyrics = Settings.aodLyrics && !low,
+        line = if (Settings.aodLyrics && !low) lyricLine(t) else null,
+        progress = { if (dur > 0) (pos.value.toFloat() / dur).coerceIn(0f, 1f) else 0f },
+        el = mmss(sec * 1000), len = mmss(dur),
         swap = (minute / 60) % 2 == 1L, // burn-in: the tiles trade places every hour
         main = hue(main), sharp = hue(sharp),
     )
@@ -235,13 +249,9 @@ internal fun AlwaysOnScreen(t: Track, style: String = AlwaysOn.style) {
             Box(Modifier.align(Alignment.Center).requiredSize(fw, fh)) {
                 when (style) {
                     "tiles" -> Tiles(s, wide)
-                    "tiles2" -> TilesTwo(s, wide)
-                    "tiles_cover" -> TilesCover(s, wide)
-                    "disc" -> DiscLook(s, wide, record = false)
                     "disc_rising" -> DiscRising(s, wide)
                     "poster" -> Poster(s, wide)
-                    "stack" -> Stack(s, wide)
-                    else -> DiscLook(s, wide, record = true)
+                    else -> RecordLook(s, wide)
                 }
             }
         }
@@ -251,7 +261,7 @@ internal fun AlwaysOnScreen(t: Track, style: String = AlwaysOn.style) {
 /** What every look shows. [main] and [sharp] are the cover's hues (null for a colourless cover: greys). */
 private class Standby(
     val t: Track, val time: String, val hh: String, val mm: String, val date: String, val dow: String, val dnum: String,
-    val h: Int, val m: Int, val clock: Boolean, val line: String?, val progress: Float, val el: String, val len: String,
+    val h: Int, val m: Int, val clock: Boolean, val lyrics: Boolean, val line: String?, val progress: () -> Float, val el: String, val len: String,
     val swap: Boolean, val main: Float?, val sharp: Float?,
 ) {
     // (the disc no longer steps 6° a minute: it spins as a record does, see [recordSpin])
@@ -276,80 +286,133 @@ private fun ink(h: Float?) = hsl(h, 0.35f, 0.24f) // quieter text on a fill
 
 private fun Modifier.at(x: Int, y: Int) = offset(x.dp, y.dp)
 
+// one spacing scale for every look (the frame's dp): the screen's margin; between blocks (clock · lyric · disc · song);
+// between tiles, or things side by side; between the lines of one block; inside a tile
+// (the app's Space scale, as the frame's Int dp)
+private val EDGE = Space.xxxl.value.toInt()
+private val BLOCK = Space.xxl.value.toInt()
+private val GAP = Space.l.value.toInt()
+private val LINE = Space.s.value.toInt()
+private val PAD = Space.xl.value.toInt()
+// the app's text sizes (TextSize) as the frame's Int sizes. The clock, the big title, the day and the time played stay
+// display sizes: they are the look, laid out on the frame and scaled with it to the screen
+private val BODY = TextSize.body.value.toInt()
+private val HEADLINE = TextSize.headline.value.toInt()
+private val TITLE = TextSize.title.value.toInt()
+private val DISPLAY = TextSize.display.value.toInt()
+private const val LYRIC_LH = 1.3f // the lyric's line height (em): its kept room is this tall per line
+
 /** A tile at the board's spot; every other hour mirrored across [span] (sideways when wide, up / down when tall). */
 private fun Modifier.tile(s: Standby, wide: Boolean, x: Int, y: Int, w: Int, h: Int, span: IntRange) = offset(
     (if (s.swap && wide) span.first + span.last - x - w else x).dp,
     (if (s.swap && !wide) span.first + span.last - y - h else y).dp,
 ).size(w.dp, h.dp)
 
-private val TileShape = RoundedCornerShape(32.dp)
+private val TileShape = Radius.Container
 private fun Modifier.outlined(color: Color = Outline) = border(2.dp, color, TileShape)
 
-/** Text at the board's size (dp) and weight. */
+/**
+ * Text at the board's size (dp) and weight. [lh] only tightens the gaps between lines: the first line keeps the font's
+ * full ascent and the last its descent (Trim.Both), so a clipped or ellipsized line never cuts a glyph. [digits] (the
+ * clock: no descenders, nothing above the caps) makes even one line [lh] tall, as the board's line-height.
+ */
 @Composable
 private fun T(
     text: String, size: Int, modifier: Modifier = Modifier, color: Color = Grey1, weight: Int = 400, track: Float = 0f,
-    lh: Float = 0f, align: TextAlign = TextAlign.Start, lines: Int = 1,
+    lh: Float = 0f, align: TextAlign = TextAlign.Start, lines: Int = 1, digits: Boolean = false,
 ) = Txt(
     text,
     Type.body.copy(
         fontSize = size.sp, fontWeight = FontWeight(weight), letterSpacing = track.em, textAlign = align, fontFeatureSettings = "tnum",
         lineHeight = if (lh > 0) (size * lh).sp else androidx.compose.ui.unit.TextUnit.Unspecified,
+        lineHeightStyle = if (digits) androidx.compose.ui.text.style.LineHeightStyle(androidx.compose.ui.text.style.LineHeightStyle.Alignment.Center, androidx.compose.ui.text.style.LineHeightStyle.Trim.None)
+            else Type.body.lineHeightStyle,
     ),
     modifier, color, lines,
 )
 
 /** The clock's digits, big and light (no am / pm: the board's clocks are digits only); with [maxW] (dp) the size steps down so the whole time fits that width. */
 @Composable
-private fun Clock(s: Standby, size: Int, modifier: Modifier = Modifier, weight: Int = 200, color: Color = Grey1, track: Float = -0.05f, lh: Float = 1f, align: TextAlign = TextAlign.Start, maxW: Int = Int.MAX_VALUE) =
-    T(s.time, clockFit(s.time, size, maxW), modifier, color, weight, track, lh, align)
-
-/** The sung line, small; nothing without one. */
-@Composable
-private fun Lyric(s: Standby, modifier: Modifier, size: Int = 17, color: Color = Grey2, lines: Int = 1, align: TextAlign = TextAlign.Start) {
-    s.line?.let { T(it, size, modifier, color, align = align, lines = lines) }
+private fun Clock(s: Standby, size: Int, modifier: Modifier = Modifier, weight: Int = 200, color: Color = Grey1, track: Float = -0.05f, lh: Float = 1f, align: TextAlign = TextAlign.Start, maxW: Int = Int.MAX_VALUE) {
+    val px = clockFit(s.time, size, maxW)
+    T(s.time, px, if (align == TextAlign.Start) modifier.optical(px) else modifier, color, weight, track, lh, align, digits = true)
 }
 
+/** Big digits start with their side bearing: nudged left so their ink lines up with the text under them. */
+private fun Modifier.optical(size: Int) = offset(x = (-0.045f * size).dp)
+
+/** The clock and the date under it; nothing with the clock off. */
 @Composable
-private fun Progress(f: Float, fill: Color, modifier: Modifier = Modifier, track: Color = Track2, h: Int = 2) =
-    Box(modifier.fillMaxWidth().height(h.dp).clip(RoundedCornerShape(h.dp)).background(track)) {
-        Box(Modifier.fillMaxWidth(f).fillMaxHeight().clip(RoundedCornerShape(h.dp)).background(fill))
+private fun ClockDate(s: Standby, size: Int, align: TextAlign = TextAlign.Start, weight: Int = 200, track: Float = -0.05f, maxW: Int = Int.MAX_VALUE) {
+    if (s.clock) Column(Modifier.fillMaxWidth()) {
+        Clock(s, size, Modifier.fillMaxWidth(), weight, track = track, align = align, maxW = maxW)
+        T(s.date, HEADLINE, Modifier.fillMaxWidth().padding(top = LINE.dp), Grey3, align = align)
     }
+}
+
+/** The title, the artist and the time played, stacked. */
+@Composable
+private fun SongLines(s: Standby, c: Color, title: Int, artist: Int, align: TextAlign = TextAlign.Start) = Column(Modifier.fillMaxWidth()) {
+    T(s.t.title, title, Modifier.fillMaxWidth(), weight = 600, align = align)
+    T(s.t.artist, artist, Modifier.fillMaxWidth().padding(top = LINE.dp), Grey3, align = align)
+    T("${s.el} of ${s.len}", BODY, Modifier.fillMaxWidth().padding(top = LINE.dp), c, align = align)
+}
+
+/**
+ * The sung line, small, crossfading into the next. Its room is kept while there's no line, so nothing around it moves
+ * when one comes; with lyrics off (or Low power) it takes no room at all.
+ */
+@Composable
+private fun Lyric(s: Standby, modifier: Modifier = Modifier, size: Int = HEADLINE, color: Color = Grey2, lines: Int = 1, align: TextAlign = TextAlign.Start) {
+    if (!s.lyrics) return
+    Crossfade(s.line, modifier.fillMaxWidth().height((size * LYRIC_LH * lines).dp), tween(450), label = "standby lyric") { line ->
+        line?.let { T(it, size, Modifier.fillMaxWidth(), color, lh = LYRIC_LH, align = align, lines = lines) }
+    }
+}
+
+/** A bar filled to [f], read while drawing (it moves every frame without recomposing). */
+@Composable
+private fun Progress(f: () -> Float, fill: Color, modifier: Modifier = Modifier, track: Color = Track2, h: Int = 2) =
+    Box(modifier.fillMaxWidth().height(h.dp).clip(CircleShape).background(track).drawBehind {
+        drawRoundRect(fill, size = size.copy(width = size.width * f()), cornerRadius = CornerRadius(size.height / 2))
+    })
 
 @Composable
-private fun Times(s: Standby, x: Int, y: Int, w: Int, color: Color = Grey3, size: Int = 15) =
-    Row(Modifier.at(x, y).width(w.dp), horizontalArrangement = Arrangement.SpaceBetween) { T(s.el, size, color = color); T(s.len, size, color = color) }
+private fun Times(s: Standby, color: Color = Grey3, size: Int = BODY) =
+    Row(Modifier.fillMaxWidth().padding(top = LINE.dp), horizontalArrangement = Arrangement.SpaceBetween) { T(s.el, size, color = color); T(s.len, size, color = color) }
 
 /** A 56 dp cover with the title and artist beside it. */
 @Composable
-private fun SongRow(s: Standby, x: Int, y: Int, w: Int, title: Int = 22) {
-    Cover(s.t.art, 56.dp, 8.dp, Modifier.at(x, y).alpha(0.85f))
-    T(s.t.title, title, Modifier.at(x + 72, y + 2).width((w - 72).dp), weight = 600)
-    T(s.t.artist, 17, Modifier.at(x + 72, y + 10 + title).width((w - 72).dp), Grey3)
+private fun SongRow(s: Standby, modifier: Modifier = Modifier, title: Int = TITLE) = Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+    Cover(s.t.art, 56.dp, Radius.small, Modifier.alpha(0.85f))
+    Column(Modifier.padding(start = GAP.dp)) {
+        T(s.t.title, title, Modifier.fillMaxWidth(), weight = 600)
+        T(s.t.artist, HEADLINE, Modifier.fillMaxWidth(), Grey3)
+    }
 }
 
 // ---- B1 · Tiles: the song tile in the cover colour, a dial, the date, time played ----
 
 @Composable
 private fun Tiles(s: Standby, wide: Boolean) {
-    val solid = Settings.aodSystemBrightness // off: the lit tile becomes an outline in the cover colour
+    val solid = !Settings.aodLowPower // Low power: the lit tile becomes an outline in the cover colour
     val c = fill(s.main)
     val on = if (solid) dark(s.main) else Grey1
     val sub = if (solid) ink(s.main) else Grey3
     val span = if (wide) 48..1065 else 155..957
     val song = if (wide) intArrayOf(48, 48, 470, 405) else intArrayOf(48, 155, 405, 405)
     Column(
-        Modifier.tile(s, wide, song[0], song[1], song[2], song[3], span).then(if (solid) Modifier.background(c, TileShape) else Modifier.outlined(c)).padding(if (wide) 32.dp else 30.dp),
+        Modifier.tile(s, wide, song[0], song[1], song[2], song[3], span).then(if (solid) Modifier.background(c, TileShape) else Modifier.outlined(c)).padding(PAD.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Cover(s.t.art, 52.dp, 10.dp)
-            T(s.t.artist, 20, Modifier.padding(start = 14.dp), on, 600)
+            Cover(s.t.art, 52.dp, Radius.small)
+            T(s.t.artist, TITLE, Modifier.padding(start = GAP.dp), on, 600)
         }
         Column {
             T(s.t.title, if (wide) 64 else 60, color = on, weight = 600, track = -0.03f, lh = 1f, lines = 3)
-            if (s.t.album.isNotBlank()) T(s.t.album, 20, Modifier.padding(top = 12.dp), sub)
-            Lyric(s, Modifier.padding(top = 10.dp), color = sub, lines = 2)
+            if (s.t.album.isNotBlank()) T(s.t.album, TITLE, Modifier.padding(top = LINE.dp), sub)
+            Lyric(s, Modifier.padding(top = LINE.dp), color = sub, lines = 2)
         }
     }
     // the dial and the date; with the clock off the date takes the dial's place too
@@ -361,19 +424,19 @@ private fun Tiles(s: Standby, wide: Boolean) {
     if (s.clock) Box(Modifier.tile(s, wide, if (wide) 534 else 48, if (wide) 48 else 576, 195, 195, span).outlined(), contentAlignment = Alignment.Center) {
         Dial(s, bright(s.sharp))
     }
-    Column(Modifier.tile(s, wide, dateTile[0], dateTile[1], dateTile[2], dateTile[3], span).outlined().padding(horizontal = if (wide) 30.dp else 24.dp, vertical = if (wide) 26.dp else 24.dp)) {
+    Column(Modifier.tile(s, wide, dateTile[0], dateTile[1], dateTile[2], dateTile[3], span).outlined().padding(PAD.dp)) {
         val size = if (wide) 56 else 52
         T(s.dow, size, weight = 500, track = -0.02f, lh = 1.05f)
         T(s.dnum, size, color = Grey3, weight = 500, track = -0.02f, lh = 1.05f)
     }
     val played = if (wide) intArrayOf(534, 259, 531, 194) else intArrayOf(48, 787, 405, 170)
     Column(
-        Modifier.tile(s, wide, played[0], played[1], played[2], played[3], span).outlined().padding(horizontal = if (wide) 32.dp else 28.dp, vertical = if (wide) 24.dp else 22.dp),
+        Modifier.tile(s, wide, played[0], played[1], played[2], played[3], span).outlined().padding(PAD.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Row {
             T(s.el, if (wide) 104 else 84, Modifier.alignByBaseline(), Grey2, 300, -0.04f, 1f)
-            T("of ${s.len}", 18, Modifier.alignByBaseline().padding(start = if (wide) 14.dp else 12.dp), Grey3)
+            T("of ${s.len}", HEADLINE, Modifier.alignByBaseline().padding(start = GAP.dp), Grey3)
         }
         Progress(s.progress, c, track = Outline, h = 3)
     }
@@ -396,116 +459,48 @@ private fun Dial(s: Standby, hand: Color) {
     }
 }
 
-// ---- B2 · Tiles, two up: the song tile (cover, title, progress) in the cover colour, an outlined clock tile ----
+// ---- C3 · Record: a black grooved record, the cover as its label, in a progress ring ----
 
 @Composable
-private fun TilesTwo(s: Standby, wide: Boolean) {
-    val solid = Settings.aodSystemBrightness
-    val c = fill(s.sharp)
-    val on = if (solid) dark(s.sharp) else Grey1
-    val sub = if (solid) ink(s.sharp) else Grey3
-    val span = if (wide) 48..1065 else 170..942
-    // wide: the clock tile is 501 dp so the time fits it at 145 dp+ (it was 441 and clipped the digits)
-    val song = if (wide) intArrayOf(48, 48, 500, 405) else intArrayOf(48, 170, 405, 520)
-    Column(
-        Modifier.tile(s, wide, song[0], song[1], song[2], song[3], span).then(if (solid) Modifier.background(c, TileShape) else Modifier.outlined(c)).padding(if (wide) 32.dp else 30.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Cover(s.t.art, 72.dp, 12.dp)
-        Column {
-            T(s.t.title, 52, color = on, weight = 600, track = -0.03f, lh = 1f, lines = 3)
-            T(s.t.artist, 20, Modifier.padding(top = 10.dp), sub)
-            Lyric(s, Modifier.padding(top = 8.dp), color = sub, lines = 2)
-            Progress(s.progress, if (solid) on else c, Modifier.padding(top = if (wide) 24.dp else 26.dp), if (solid) Color.Black.copy(alpha = 0.16f) else Outline, 4)
-            Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.SpaceBetween) { T(s.el, 16, color = sub); T(s.len, 16, color = sub) }
-        }
+private fun RecordLook(s: Standby, wide: Boolean) {
+    val hue = s.sharp
+    val c = bright(hue)
+    val disc = @Composable {
+        if (wide) Disc(s, 360, 177, cover = 136, hole = 12, grooves = 330, c, deep(hue))
+        else Disc(s, 340, 167, cover = 128, hole = 12, grooves = 312, c, deep(hue))
     }
-    if (s.clock) Column(
-        Modifier.tile(s, wide, if (wide) 564 else 48, if (wide) 48 else 706, if (wide) 501 else 405, if (wide) 405 else 236, span).outlined().padding(if (wide) 32.dp else 30.dp),
-        verticalArrangement = Arrangement.SpaceBetween,
-    ) {
-        if (wide) { T(s.date, 18, color = Grey3); Clock(s, 150, weight = 300, maxW = 501 - 64) }
-        else { Clock(s, 112, weight = 300, maxW = 405 - 60); T(s.date, 18, color = Grey3) }
-    }
-}
-
-// ---- B3 · Tiles, cover: the cover as the big tile, an outlined song tile with its progress, a clock tile ----
-
-@Composable
-private fun TilesCover(s: Standby, wide: Boolean) {
-    val span = if (wide) 48..1065 else 163..950
-    Cover(s.t.art, 405.dp, 32.dp, Modifier.tile(s, wide, 48, if (wide) 48 else 163, 405, 405, span).alpha(0.8f))
-    val line = bright(s.sharp)
     if (wide) {
-        // the date above the clock: beside it, the 160 dp time left the date no room
-        if (s.clock) Column(Modifier.tile(s, true, 469, 48, 596, 253, span).outlined().padding(horizontal = 32.dp, vertical = 28.dp), Arrangement.SpaceBetween) {
-            T(s.date, 18, color = Grey3); Clock(s, 160, weight = 300, lh = 0.85f, maxW = 596 - 64)
-        }
-        Column(Modifier.tile(s, true, 469, 317, 596, 136, span).outlined().padding(horizontal = 32.dp, vertical = 22.dp), verticalArrangement = Arrangement.SpaceBetween) {
-            Row {
-                T(s.t.title, 30, Modifier.alignByBaseline().weight(1f, fill = false), weight = 600, track = -0.01f)
-                T(s.t.artist, 18, Modifier.alignByBaseline().padding(start = 14.dp), Grey3)
+        // the clock and song on the left, the disc on the right; both centred top to bottom, EDGE from the screen's edges
+        Row(Modifier.fillMaxSize().padding(EDGE.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f).padding(end = BLOCK.dp), verticalArrangement = Arrangement.spacedBy(BLOCK.dp)) {
+                ClockDate(s, 120, track = -0.04f, maxW = 560)
+                Lyric(s)
+                SongLines(s, c, DISPLAY, TITLE)
             }
-            Lyric(s, Modifier, 15)
-            Progress(s.progress, line, track = Outline, h = 3)
+            disc()
         }
     } else {
-        Column(Modifier.tile(s, false, 48, 584, 405, 150, span).outlined().padding(horizontal = 28.dp, vertical = 24.dp), verticalArrangement = Arrangement.SpaceBetween) {
-            Column {
-                T(s.t.title, 30, weight = 600, track = -0.01f)
-                T(s.t.artist, 18, Modifier.padding(top = 4.dp), Grey3)
-                Lyric(s, Modifier.padding(top = 6.dp), 15)
+        // the disc at the screen's centre; the clock and lyric stand on it from above, the song hangs below, BLOCK away
+        Column(Modifier.fillMaxSize().padding(horizontal = EDGE.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Column(Modifier.weight(1f).fillMaxWidth().padding(bottom = BLOCK.dp), verticalArrangement = Arrangement.spacedBy(BLOCK.dp, Alignment.Bottom)) {
+                ClockDate(s, 72, TextAlign.Center, track = -0.04f, maxW = 501 - 2 * EDGE)
+                Lyric(s, align = TextAlign.Center)
             }
-            Progress(s.progress, line, track = Outline, h = 3)
-        }
-        if (s.clock) Row(Modifier.tile(s, false, 48, 750, 405, 200, span).outlined().padding(horizontal = 28.dp, vertical = 26.dp), Arrangement.SpaceBetween, Alignment.Bottom) {
-            Clock(s, 104, weight = 300, lh = 0.9f, maxW = 405 - 56 - 50); T(s.dow, 18, color = Grey3)
+            disc()
+            Box(Modifier.weight(1f).fillMaxWidth().padding(top = BLOCK.dp)) { SongLines(s, c, TITLE, HEADLINE, TextAlign.Center) }
         }
     }
 }
 
-// ---- C1 · Disc (the cover, punched, in a progress ring) and C3 · Record (a black grooved record, the cover as its label) ----
-
+/** A progress ring of [d] dp (radius [r]) around the cover (or around black grooves with the cover as label). */
 @Composable
-private fun DiscLook(s: Standby, wide: Boolean, record: Boolean) {
-    val hue = if (record) s.sharp else s.main
-    val c = if (record) bright(hue) else fill(hue)
-    when {
-        record && wide -> Disc(s, 118, 70, 360, 177, cover = 136, hole = 12, grooves = 330, c, deep(hue))
-        record -> Disc(s, 80, 330, 340, 167, cover = 128, hole = 12, grooves = 312, c, deep(hue))
-        wide -> Disc(s, 128, 80, 340, 167, cover = 308, hole = 24, grooves = 0, c, deep(hue))
-        else -> Disc(s, 96, 340, 308, 151, cover = 280, hole = 22, grooves = 0, c, deep(hue))
-    }
-    val w = Modifier.width(480.dp)
-    if (wide) {
-        if (s.clock) { Clock(s, 120, Modifier.at(572, 92), track = -0.04f); T(s.date, 18, Modifier.at(578, 226), Grey3) }
-        Lyric(s, Modifier.at(578, 256).then(w))
-        T(s.t.title, 28, Modifier.at(578, 300).then(w), weight = 600)
-        T(s.t.artist, 20, Modifier.at(578, 342).then(w), Grey3)
-        T("${s.el} of ${s.len}", 15, Modifier.at(578, 380), c)
-    } else {
-        val y = if (record) 10 else 0
-        val mid = Modifier.fillMaxWidth().padding(horizontal = 40.dp)
-        if (s.clock) {
-            Clock(s, 72, Modifier.at(0, 190).then(mid), track = -0.04f, align = TextAlign.Center)
-            T(s.date, 17, Modifier.at(0, 276).then(mid), Grey3, align = TextAlign.Center)
-        }
-        Lyric(s, Modifier.at(0, 302).then(mid), align = TextAlign.Center)
-        T(s.t.title, 26, Modifier.at(0, 690 + y).then(mid), weight = 600, align = TextAlign.Center)
-        T(s.t.artist, 18, Modifier.at(0, 728 + y).then(mid), Grey3, align = TextAlign.Center)
-        T("${s.el} of ${s.len}", 15, Modifier.at(0, 766 + y).then(mid), c, align = TextAlign.Center)
-    }
-}
-
-/** A progress ring of [d] dp (radius [r]) at x, y around the cover (or around black grooves with the cover as label). */
-@Composable
-private fun Disc(s: Standby, x: Int, y: Int, d: Int, r: Int, cover: Int, hole: Int, grooves: Int, ring: Color, track: Color) {
+private fun Disc(s: Standby, d: Int, r: Int, cover: Int, hole: Int, grooves: Int, ring: Color, track: Color) {
     val spin = recordSpin()
-    Box(Modifier.at(x, y).size(d.dp), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(d.dp), contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val rr = r.dp.toPx()
             drawCircle(track, rr, style = Stroke(3.dp.toPx()))
-            if (s.progress > 0f) drawArc(ring, -90f, 360f * s.progress, false, center - Offset(rr, rr), Size(2 * rr, 2 * rr), style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
+            val p = s.progress(); if (p > 0f) drawArc(ring, -90f, 360f * p, false, center - Offset(rr, rr), Size(2 * rr, 2 * rr), style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
         }
         if (grooves > 0) Canvas(Modifier.size(grooves.dp)) {
             drawCircle(Color(0xFF0B0B0B))
@@ -517,35 +512,32 @@ private fun Disc(s: Standby, x: Int, y: Int, d: Int, r: Int, cover: Int, hole: I
     }
 }
 
-// ---- C2 · Disc, rising: the cover half out of the bottom edge (wide: out of the left edge) under a half-ring of
-// progress that fills over the top (wide: down its right side), a big light clock ----
+// ---- C2 · Disc, rising: the cover half out of the bottom edge (wide: out of the right edge, the text on the left as in
+// every look) under a half-ring of progress that fills over the top (wide: down its left side), a big light clock ----
 
 @Composable
 private fun DiscRising(s: Standby, wide: Boolean) {
     val spin = recordSpin()
     val c = fill(s.main)
-    // wide: the disc takes the left edge (its ring reaches x 216), so the clock and song sit right of it
-    val x = if (wide) 340 else 54
-    val y = if (wide) 230 else 350 // the date line; the song sits below it
-    val w = Modifier.width(if (wide) 700.dp else 400.dp)
-    if (s.clock) {
-        Clock(s, if (wide) 150 else 132, Modifier.at(x - 6, if (wide) 64 else 200))
-        T(s.date, 18, Modifier.at(x, y), Grey3)
+    val (cx, cy, r, disc) = if (wide) listOf(1113f, 250.5f, 216f, 400f) else listOf(250.5f, 1060f, 236f, 440f)
+    // the clock and song centred in the room the ring leaves (wide: left of it, tall: above it), BLOCK clear of the ring
+    val room = if (wide) Modifier.fillMaxHeight().width((cx - r - BLOCK).dp).padding(start = EDGE.dp, top = EDGE.dp, bottom = EDGE.dp)
+        else Modifier.fillMaxWidth().height((cy - r - BLOCK).dp).padding(start = EDGE.dp, end = EDGE.dp, top = EDGE.dp)
+    Column(room, verticalArrangement = Arrangement.spacedBy(BLOCK.dp, Alignment.CenterVertically)) {
+        ClockDate(s, if (wide) 150 else 132, maxW = if (wide) 800 else 501 - 2 * EDGE)
+        Lyric(s, lines = 2)
+        SongLines(s, c, DISPLAY, TITLE)
     }
-    Lyric(s, Modifier.at(x, y + 32).then(w), lines = 2)
-    T(s.t.title, 30, Modifier.at(x, y + 90).then(w), weight = 600, track = -0.01f)
-    T(s.t.artist, 19, Modifier.at(x, y + 130).then(w), Grey3)
-    T("${s.el} of ${s.len}", 15, Modifier.at(x, y + 164), c)
-    val (cx, cy, r, disc) = if (wide) listOf(0f, 250.5f, 216f, 400f) else listOf(250.5f, 1060f, 236f, 440f)
     Cover(s.t.art, disc.dp, disc.dp, Modifier.at((cx - disc / 2).toInt(), (cy - disc / 2).toInt()).alpha(0.8f).graphicsLayer { rotationZ = spin.value }) // its own disc-sized layer: it turns about the disc's centre, half off-screen or not
     Box(Modifier.offset((cx - 11).dp, (cy - 11).dp).size(22.dp).background(Color.Black, CircleShape))
-    // the half-ring on the side facing the screen: tall = left → over the top → right; wide = top → down the right → bottom
+    // the half-ring on the side facing the screen: tall = left → over the top → right; wide = top → down the left → bottom
     val from = if (wide) -90f else 180f
+    val sweep = if (wide) -180f else 180f
     Canvas(Modifier.fillMaxSize()) {
         val tl = Offset((cx - r).dp.toPx(), (cy - r).dp.toPx())
         val sz = Size((2 * r).dp.toPx(), (2 * r).dp.toPx())
-        drawArc(deep(s.main), from, 180f, false, tl, sz, style = Stroke(3.dp.toPx()))
-        if (s.progress > 0f) drawArc(c, from, 180f * s.progress, false, tl, sz, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
+        drawArc(deep(s.main), from, sweep, false, tl, sz, style = Stroke(3.dp.toPx()))
+        val p = s.progress(); if (p > 0f) drawArc(c, from, sweep * p, false, tl, sz, style = Stroke(3.dp.toPx(), cap = StrokeCap.Round))
     }
 }
 
@@ -554,51 +546,28 @@ private fun DiscRising(s: Standby, wide: Boolean) {
 @Composable
 private fun Poster(s: Standby, wide: Boolean) {
     val c = bright(s.sharp)
-    if (wide) {
-        if (s.clock) {
-            T(s.time, 300, Modifier.at(56, 40), c, 200, -0.06f, 0.86f)
-            T(s.date, 18, Modifier.at(70, 340), Grey3)
+    Column(Modifier.fillMaxSize().padding(EDGE.dp), verticalArrangement = Arrangement.Center) {
+        if (wide) {
+            // 280, not 300: the clock, song, progress and lyric fit the 405 dp between the margins
+            if (s.clock) Clock(s, 280, color = c, track = -0.06f, lh = 0.86f, maxW = 1113 - 2 * EDGE)
+            Row(Modifier.fillMaxWidth().padding(top = LINE.dp), verticalAlignment = Alignment.Bottom) {
+                if (s.clock) T(s.date, HEADLINE, Modifier.weight(1f), Grey3) else Spacer(Modifier.weight(1f))
+                SongRow(s, Modifier.width(349.dp), title = TITLE)
+            }
+        } else {
+            if (s.clock) {
+                T(s.hh, 300, Modifier.optical(300), c, 200, -0.06f, 0.86f, digits = true)
+                T(s.mm, 300, Modifier.optical(300), c, 200, -0.06f, 0.86f, digits = true)
+                T(s.date, HEADLINE, Modifier.padding(top = LINE.dp, bottom = BLOCK.dp), Grey3)
+            }
+            SongRow(s, Modifier.fillMaxWidth(), title = TITLE)
         }
-        SongRow(s, 700, 324, 349, title = 24)
-        Progress(s.progress, c, Modifier.at(70, 412).width(979.dp))
-        Times(s, 70, 426, 979)
-        Lyric(s, Modifier.at(70, 456).width(979.dp))
-    } else {
-        if (s.clock) {
-            T(s.hh, 300, Modifier.at(40, 150), c, 200, -0.06f, 0.86f)
-            T(s.mm, 300, Modifier.at(40, 420), c, 200, -0.06f, 0.86f)
-            T(s.date, 18, Modifier.at(54, 714), Grey3)
-        }
-        SongRow(s, 54, 780, 393, title = 24)
-        Progress(s.progress, c, Modifier.at(54, 870).width(393.dp))
-        Times(s, 54, 884, 393)
-        Lyric(s, Modifier.at(54, 916).width(393.dp), lines = 2)
+        Progress(s.progress, c, Modifier.padding(top = GAP.dp))
+        Times(s)
+        Lyric(s, Modifier.padding(top = GAP.dp), lines = if (wide) 1 else 2)
     }
 }
 
-// ---- G · Stack: one small left-aligned column, time, date, the song and its progress ----
-
-@Composable
-private fun Stack(s: Standby, wide: Boolean) {
-    val x = if (wide) 102 else 54
-    val top = if (wide) 96 else 380 // the clock's top; the rest follows the board's spacing below it
-    val w = if (wide) 440 else 393
-    if (s.clock) {
-        Clock(s, if (wide) 128 else 112, Modifier.at(x - 6, top), weight = 300)
-        T(s.date, 18, Modifier.at(x, if (wide) 236 else 504), Grey3)
-    }
-    val row = if (wide) 296 else 572
-    SongRow(s, x, row, w)
-    Progress(s.progress, bright(s.sharp), Modifier.at(x, row + 84).width(w.dp))
-    Times(s, x, row + 98, w)
-    Lyric(s, Modifier.at(x, row + 130).width(w.dp), lines = 2)
-}
-
-
-/**
- * The lyric line being sung, as still text: it changes only when the next synced line starts (a timer to that line,
- * nothing in between). Null without synced lyrics.
- */
 @Composable
 private fun lyricLine(t: Track): String? {
     val lines by produceState<List<Lyrics.Line>?>(null, t.id) { value = withContext(Dispatchers.IO) { runCatching { Lyrics.fetch(t) }.getOrNull() } }
@@ -618,6 +587,20 @@ private fun lyricLine(t: Track): String? {
     // Settings › Lyrics › Romanize, as every other surface shows the line
     val roman = Settings.lyricsRoman; val keep = Settings.romanKeep
     return remember(text, roman, keep) { text?.let(::lyricText) }
+}
+
+/** Low power's position: re-read every 5 s while playing (and at once on play / pause / seek), nothing in between. */
+@Composable
+private fun steppedPosition(): androidx.compose.runtime.State<Long> {
+    val k = Playback.clock
+    return produceState(k.at(System.nanoTime() / 1_000_000), k) {
+        while (true) {
+            value = k.at(System.nanoTime() / 1_000_000)
+            if (!k.playing) break
+            delay(5_000)
+            Playback.resync() // a drifted clock re-anchors, which restarts this with the fresh one
+        }
+    }
 }
 
 /** Taps closer together than this count as one double or triple tap. */
@@ -666,7 +649,7 @@ internal fun clockParts(time: String): Pair<String, String> {
 }
 
 /**
- * The clock's size (dp) so [time] fits [maxW] dp: at most [size], each glyph taken as 0.6 em (Inter's tabular digits are
+ * The clock's size (dp) so [time] fits [maxW] dp: at most [size], each glyph taken as 0.6 em (Geist's tabular digits are
  * about 0.57 em after the clock's tracking, the colon less), so the fit keeps a little margin.
  */
 internal fun clockFit(time: String, size: Int, maxW: Int): Int =
@@ -681,7 +664,9 @@ internal fun clockFit(time: String, size: Int, maxW: Int): Int =
 private fun recordSpin(): androidx.compose.runtime.State<Float> {
     val a = remember { androidx.compose.animation.core.Animatable(0f) }
     val on = com.wetune.Playback.playing
-    LaunchedEffect(on) {
+    val low = Settings.aodLowPower // Low power: still, at whatever angle it had
+    LaunchedEffect(on, low) {
+        if (low) return@LaunchedEffect
         if (on) {
             a.animateTo(a.value + 10f, tween(900, easing = { it * it }))
             while (true) a.animateTo(a.value + 360f, tween(16_000, easing = androidx.compose.animation.core.LinearEasing))

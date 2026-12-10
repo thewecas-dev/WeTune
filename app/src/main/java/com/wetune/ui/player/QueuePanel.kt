@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import com.wetune.sources.Track
 import kotlinx.coroutines.delay
@@ -42,7 +41,9 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.wetune.ui.Radius
+import com.wetune.ui.Rows
+import com.wetune.ui.Space
 import androidx.compose.ui.zIndex
 import com.wetune.Playback
 import com.wetune.ui.Cover
@@ -65,21 +66,21 @@ import com.wetune.ui.SwipeAction
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-fun QueuePanel(modifier: Modifier = Modifier) {
+fun QueuePanel(modifier: Modifier = Modifier, tools: Boolean = true) {
     val c = WT.c
     val queue = Playback.queue
     val index = Playback.index
     Column(modifier.fillMaxSize()) {
         // R8-A5: pills, then "Playing Next · from …"
-        QueuePills()
-        Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 4.dp), verticalAlignment = Alignment.Bottom) {
-            Txt("Playing Next", Type.title.copy(fontSize = 20.sp), Modifier.weight(1f))
+        if (tools) QueuePills() // upright they're in the page's tray (QueueTray)
+        Row(Modifier.fillMaxWidth().padding(top = Space.l, bottom = Space.xs), verticalAlignment = Alignment.Bottom) {
+            Txt("Playing Next", Type.title)
             val sub = Playback.from?.second?.let { "from $it" }.orEmpty()
-            Txt(sub, Type.sub, color = c.onSecondary)
+            Txt(sub, Type.sub.copy(textAlign = androidx.compose.ui.text.style.TextAlign.End), Modifier.weight(1f).padding(start = Space.s), color = c.onSecondary)
         }
         // opens at the playing song (scrolling there after the first layout built the top rows, then built these again)
         val state = rememberLazyListState(initialFirstVisibleItemIndex = (index - 1).coerceAtLeast(0))
-        val rowPx = with(LocalDensity.current) { 58.dp.toPx() }
+        val rowPx = with(LocalDensity.current) { Rows.two.toPx() }
         var dragging by remember { mutableIntStateOf(-1) }
         var dragOffset by remember { mutableFloatStateOf(0f) }
         // While a row is dragged the list reorders here only (instant, under the finger); the player gets one move on
@@ -100,7 +101,7 @@ fun QueuePanel(modifier: Modifier = Modifier) {
         val reach = with(LocalDensity.current) { 88.dp.toPx() } // how far a slide must go to count, as on song rows
         // keys survive moves so a row being dragged keeps its gesture; repeats of the same song get a counter
         val keys = remember(shown) { val seen = HashMap<String, Int>(); shown.map { t -> val n = seen.merge(t.id, 1, Int::plus)!!; "${t.id}#$n" } }
-        LazyColumn(Modifier.weight(1f), state = state, contentPadding = PaddingValues(bottom = 12.dp)) {
+        LazyColumn(Modifier.weight(1f), state = state, contentPadding = PaddingValues(bottom = Space.m)) {
             itemsIndexed(shown, key = { i, _ -> keys.getOrElse(i) { "$i" } }) { i, t ->
                 val current = t === playing
                 val isDragged = dragging == i
@@ -108,17 +109,17 @@ fun QueuePanel(modifier: Modifier = Modifier) {
                 val scope = rememberCoroutineScope()
                 val idx by rememberUpdatedState(i)
                 Box(
-                    Modifier.fillMaxWidth().height(58.dp)
+                    Modifier.fillMaxWidth().height(Rows.two)
                         .then(if (isDragged) Modifier.zIndex(1f) else Modifier.animateItem())
                         .graphicsLayer { translationY = if (isDragged) dragOffset else 0f },
                 ) {
                 // behind the row, only as wide as it has slid: right plays it next, left removes it
                 SwipeAction(Icons.PlayNext, "Play next", Alignment.CenterStart, { swipe.value }, reach)
-                SwipeAction(Icons.Trash, "Remove", Alignment.CenterEnd, { -swipe.value }, reach)
+                SwipeAction(Icons.RemoveFromList, "Remove", Alignment.CenterEnd, { -swipe.value }, reach)
                 Row(
-                    Modifier.fillMaxWidth().height(58.dp)
+                    Modifier.fillMaxWidth().height(Rows.two)
                         .graphicsLayer { translationX = swipe.value }
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(Radius.Container)
                         .background(if (current || isDragged) c.chip else Color.Transparent)
                         .pointerInput(Unit) {
                             detectHorizontalDragGestures(
@@ -155,13 +156,13 @@ fun QueuePanel(modifier: Modifier = Modifier) {
                                 if (idx < queue.lastIndex) CustomAccessibilityAction("Move down") { Playback.move(idx, idx + 1); true } else null,
                             )
                         }
-                        .padding(start = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(start = Space.s),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m),
                 ) {
                     Box {
-                        Cover(t.art, 44.dp, 6.dp)
-                        if (current) Box(Modifier.size(44.dp).clip(RoundedCornerShape(6.dp)).background(Color(0x66000000)), contentAlignment = Alignment.Center) {
-                            Icon(Icons.Audio, Color.White, 18.dp)
+                        Cover(t.art, 44.dp, Radius.small)
+                        if (current) Box(Modifier.size(44.dp).clip(Radius.Small).background(Color(0x66000000)), contentAlignment = Alignment.Center) {
+                            Icon(Icons.Playing, Color.White, 18.dp)
                         }
                     }
                     Column(Modifier.weight(1f)) {
@@ -169,7 +170,7 @@ fun QueuePanel(modifier: Modifier = Modifier) {
                         Txt(t.artist, Type.sub, color = c.onSecondary)
                     }
                     Box(
-                        Modifier.size(44.dp).pointerInput(Unit) {
+                        Modifier.size(Rows.target).pointerInput(Unit) {
                             detectDragGestures(
                                 onDragStart = { local = Playback.queue; dragFrom = idx; dragging = idx; dragOffset = 0f },
                                 onDragEnd = {
@@ -195,10 +196,19 @@ fun QueuePanel(modifier: Modifier = Modifier) {
                             )
                         },
                         contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.Reorder, c.onSecondary, 18.dp) }
+                    ) { Icon(Icons.Grip, c.onSecondary, 18.dp) }
                 }
                 }
             }
         }
     }
+}
+
+/** Upright, the Queue page's tray (the lid's tools): Shuffle · Repeat · Automix, as [QueuePills]. */
+@Composable
+internal fun QueueTray() {
+    val repeatOne = Playback.repeat == androidx.media3.common.Player.REPEAT_MODE_ONE
+    TrayItem(Icons.Shuffle, "Shuffle", Playback.shuffle) { Playback.toggleShuffle() }
+    TrayItem(if (repeatOne) Icons.RepeatOne else Icons.Repeat, if (repeatOne) "Repeat one" else "Repeat", Playback.repeat != androidx.media3.common.Player.REPEAT_MODE_OFF) { Playback.cycleRepeat() }
+    TrayItem(Icons.Automix, "Automix", com.wetune.Settings.autoplay) { com.wetune.Settings.autoplay = !com.wetune.Settings.autoplay }
 }

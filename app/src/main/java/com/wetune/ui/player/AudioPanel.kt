@@ -22,12 +22,13 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.unit.sp
+import com.wetune.ui.Radius
+import com.wetune.ui.Rows
+import com.wetune.ui.Space
 import com.wetune.ui.Motion
 import com.wetune.ui.barGesture
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -39,6 +40,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
@@ -88,11 +90,8 @@ import kotlin.math.roundToInt
 fun AudioPanel(t: Track, modifier: Modifier = Modifier) {
     var tab by rememberSaveable { mutableStateOf("all") }
     Column(modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("all" to "All", "source" to "Source", "pipeline" to "Pipeline").forEach { (k, label) ->
-                ToolPill(label, tab == k, modifier = Modifier.weight(1f)) { tab = k }
-            }
-        }
+        val keys = listOf("all", "source", "pipeline")
+        UnderlineTabs(listOf("All", "Source", "Pipeline"), keys.indexOf(tab), Modifier.padding(bottom = Space.s)) { tab = keys[it] }
         AnimatedContent(
             targetState = tab,
             transitionSpec = {
@@ -103,7 +102,7 @@ fun AudioPanel(t: Track, modifier: Modifier = Modifier) {
             modifier = Modifier.weight(1f).fillMaxWidth(),
             label = "audio-tab",
         ) { k ->
-            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 4.dp, bottom = 16.dp)) {
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = Space.xs, bottom = Space.l)) {
                 when (k) {
                     "all" -> AllTab(t)
                     "source" -> SourceTab(t)
@@ -119,36 +118,24 @@ private fun AllTab(t: Track) {
     val c = WT.c
     val ctx = LocalContext.current
     Volume()
-    Gap(12.dp)
+    Gap(Space.m)
     Outputs()
-
-    // the same switch as Settings › Playback (one setting, for every song)
-    PanelLabel("Playback")
-    PanelGroup(listOf {
-        Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Txt("Start songs at their best part", Type.body)
-                Txt("Where people replay them most", Type.sub, color = c.onSecondary)
-            }
-            com.wetune.ui.Toggle(Settings.startAtBestPart, "Start songs at their best part") { Settings.startAtBestPart = it }
-        }
-    })
 
     PanelLabel("Playing now")
     val playing = if (t.source == "yt") Resolver.playingChoice(t.ref, AudioInfo.url) else null
     val label = AudioInfo.label
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.chip).padding(16.dp)) {
+    Column(Modifier.fillMaxWidth().clip(Radius.Container).background(c.chip).padding(Space.l)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Txt(sourceName(t, playing), Type.title.copy(fontSize = 19.sp))
+                Txt(sourceName(t, playing), Type.title)
                 Txt(label ?: "Loading…", Type.sub, color = c.onSecondary)
             }
             if (label != null) Txt(
                 qualityBadge(label), Type.caption,
-                Modifier.clip(RoundedCornerShape(6.dp)).background(c.on).padding(horizontal = 8.dp, vertical = 3.dp), color = c.bg,
+                Modifier.clip(Radius.Small).background(c.on).padding(horizontal = Space.s, vertical = Space.xs), color = c.bg,
             )
         }
-        Gap(14.dp)
+        Gap(Space.m)
         // the stream's metadata as a two-column grid; unknown values are left out
         val hifi = AudioInfo.hifiNow
         val facts = listOfNotNull(
@@ -162,7 +149,7 @@ private fun AllTab(t: Track) {
             "Loudness" to when { !Settings.normalize -> "Off"; AudioInfo.gainDb < -0.05f -> "−%.1f dB".format(-AudioInfo.gainDb); else -> "As is" },
         )
         facts.chunked(2).forEach { pair ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+            Row(Modifier.fillMaxWidth().padding(vertical = Space.xs)) {
                 pair.forEach { (k, v) ->
                     Column(Modifier.weight(1f)) {
                         Txt(k.uppercase(), Type.caption, color = c.onSecondary)
@@ -172,7 +159,7 @@ private fun AllTab(t: Track) {
                 if (pair.size == 1) Box(Modifier.weight(1f))
             }
         }
-        AudioInfo.match?.let { Txt("Matched: $it", Type.sub, Modifier.padding(top = 6.dp), color = c.onSecondary, lines = 2) }
+        AudioInfo.match?.let { Txt("Matched: $it", Type.sub, Modifier.padding(top = Space.s), color = c.onSecondary, lines = 2) }
     }
 }
 
@@ -180,10 +167,10 @@ private fun AllTab(t: Track) {
 private fun SourceTab(t: Track) {
     val c = WT.c
     if (t.source != "yt") {
-        Txt("This song comes from ${sourceName(t, null)}; it has one version.", Type.body, Modifier.padding(4.dp), color = c.onSecondary, lines = 3)
+        Txt("This song comes from ${sourceName(t, null)}; it has one version.", Type.body, Modifier.padding(Space.xs), color = c.onSecondary, lines = 3)
         return
     }
-    Txt("Pick the copy that plays. Automatic chooses the best match from your sources; a pick sticks for this song.", Type.sub, Modifier.padding(horizontal = 4.dp), color = c.onSecondary, lines = 3)
+    Txt("Pick the copy that plays. Automatic chooses the best match from your sources; a pick sticks for this song.", Type.sub, Modifier.padding(horizontal = Space.xs), color = c.onSecondary, lines = 3)
     Versions(t, Resolver.playingChoice(t.ref, AudioInfo.url))
 }
 
@@ -210,10 +197,10 @@ private fun Volume() {
     val last = remember { floatArrayOf(0f, 1f) } // the finger's last x, the width
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     androidx.compose.runtime.LaunchedEffect(vol) { shown.animateTo(vol.toFloat() / max, if (held[0]) Motion.follow else Motion.glide) }
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = Space.xs), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
         Icon(Icons.VolLow, c.onSecondary, 18.dp)
         Box(
-            Modifier.weight(1f).height(32.dp)
+            Modifier.weight(1f).height(Rows.target)
                 .semantics {
                     contentDescription = "Volume"
                     progressBarRangeInfo = ProgressBarRangeInfo(vol.toFloat() / max, 0f..1f, max - 1)
@@ -263,21 +250,21 @@ private fun Versions(t: Track, playing: String?) {
         }
     }
     PanelGroup(rows)
-    if (waiting > 0) Txt("Searching $waiting more source${if (waiting > 1) "s" else ""}…", Type.sub, Modifier.padding(start = 4.dp, top = 8.dp), color = c.onSecondary)
+    if (waiting > 0) Txt("Searching $waiting more source${if (waiting > 1) "s" else ""}…", Type.sub, Modifier.padding(start = Space.xs, top = Space.s), color = c.onSecondary)
 }
 
 @Composable
 private fun VersionRow(title: String, detail: String, playing: Boolean?, chosen: Boolean, onClick: () -> Unit) {
     val c = WT.c
     Row(
-        Modifier.fillMaxWidth().press("$title, $detail" + if (chosen) ", chosen" else "", onClick = onClick).padding(horizontal = 14.dp, vertical = 10.dp),
+        Modifier.fillMaxWidth().press("$title, $detail" + if (chosen) ", chosen" else "", onClick = onClick).heightIn(min = Rows.two).padding(horizontal = Space.l, vertical = Space.s),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
             Txt(title, Type.row)
             Txt(detail, Type.sub, color = c.onSecondary)
         }
-        if (playing == true) Icon(Icons.Audio, c.on, 16.dp, Modifier.padding(start = 8.dp))
+        if (playing == true) Icon(Icons.Playing, c.on, 16.dp, Modifier.padding(start = Space.s))
         Box(Modifier.width(28.dp), contentAlignment = Alignment.CenterEnd) { if (chosen) Icon(Icons.Check, c.on, 16.dp) }
     }
 }
@@ -341,12 +328,11 @@ private fun PipelineTab(t: Track) {
         },
     ) {
         stages.forEach { s ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.Top) {
-                Box(Modifier.padding(top = 14.dp).width(22.dp), contentAlignment = Alignment.Center) {
+            Row(Modifier.fillMaxWidth().padding(vertical = Space.xs), verticalAlignment = Alignment.Top) {
+                Box(Modifier.padding(top = Space.l).width(22.dp), contentAlignment = Alignment.Center) {
                     Box(Modifier.size(12.dp).clip(CircleShape).background(c.bg).padding(2.dp).clip(CircleShape).background(c.on))
                 }
-                Gap(0.dp)
-                Column(Modifier.padding(start = 10.dp).weight(1f).clip(RoundedCornerShape(12.dp)).background(c.chip).padding(horizontal = 14.dp, vertical = 10.dp)) {
+                Column(Modifier.padding(start = Space.s).weight(1f).clip(Radius.Container).background(c.chip).padding(horizontal = Space.l, vertical = Space.m)) {
                     Txt(s.name.uppercase(), Type.caption, color = c.onSecondary)
                     Txt(s.value, Type.body, lines = 2)
                     s.detail?.let { Txt(it, Type.sub, color = c.onSecondary, lines = 3) }
@@ -432,11 +418,11 @@ private fun Outputs() {
             val on = d.id == active?.id
             val name = deviceName(d, kind)
             Row(
-                Modifier.fillMaxWidth().height(56.dp).press("$name, $kind" + if (on) ", playing here" else "") {
+                Modifier.fillMaxWidth().height(Rows.two).press("$name, $kind" + if (on) ", playing here" else "") {
                     // the usual device again = back to Android's own routing
                     Playback.setOutput(if (Playback.outputId < 0 && on) -1 else d.id)
-                }.padding(horizontal = 14.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+                }.padding(horizontal = Space.l),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m),
             ) {
                 Icon(if (kind == "Speaker") Icons.Phone else Icons.Headphones, if (on) c.on else c.onSecondary, 20.dp)
                 Column(Modifier.weight(1f)) {
@@ -448,11 +434,33 @@ private fun Outputs() {
         }
     } + @Composable {
         Row(
-            Modifier.fillMaxWidth().height(48.dp).press("More outputs, including casting") { openOutputSwitcher(ctx) }.padding(horizontal = 14.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+            Modifier.fillMaxWidth().height(Rows.one).press("More outputs, including casting") { openOutputSwitcher(ctx) }.padding(horizontal = Space.l),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m),
         ) {
             Txt("More outputs…", Type.body, Modifier.weight(1f), color = c.onSecondary)
             Icon(Icons.Chevron, c.onTertiary, 14.dp)
         }
     })
+}
+
+/** Upright, the Audio page's tray (the lid's tools): This phone · Headphones (the first other output) · More outputs. */
+@Composable
+internal fun AudioTray() {
+    val ctx = LocalContext.current
+    val am = remember { ctx.getSystemService(AudioManager::class.java) }
+    var list by remember { mutableStateOf(outputs(am)) }
+    DisposableEffect(Unit) {
+        val cb = object : android.media.AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>?) { list = outputs(am) }
+            override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>?) { list = outputs(am) }
+        }
+        am.registerAudioDeviceCallback(cb, null)
+        onDispose { am.unregisterAudioDeviceCallback(cb) }
+    }
+    val active = activeOutput(list)
+    val phone = list.firstOrNull { it.second == "Speaker" }?.first
+    val other = list.firstOrNull { it.second != "Speaker" }
+    TrayItem(Icons.Phone, "This phone", phone != null && phone.id == active?.id, enabled = phone != null) { phone?.let { Playback.setOutput(it.id) } }
+    TrayItem(Icons.Headphones, other?.let { deviceName(it.first, it.second) } ?: "Headphones", other != null && other.first.id == active?.id, enabled = other != null) { other?.let { Playback.setOutput(it.first.id) } }
+    TrayItem(Icons.Chevron, "More outputs", false) { openOutputSwitcher(ctx) }
 }

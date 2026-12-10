@@ -55,14 +55,14 @@ fun Aura(modifier: Modifier = Modifier, art: String? = AuraArt.art ?: Playback.c
     // [brand] false (a page's own colour field): nothing until the art's colours are known, then they fade in
     val idleA = if (brand) BrandA else Color.Transparent
     val idleB = if (brand) BrandB else Color.Transparent
-    // Settings › General › Background › Colour: none (0 %) to twice the original (100 %); 50 % is the original
-    val wash = strength * com.wetune.Settings.bgColor.coerceIn(0, 100) / 50f
+    // Settings › Appearance › Colour wash: on (the original) or off
+    val wash = if (com.wetune.Settings.bgWash) strength else 0f
     val a by animateColorAsState((colors?.get(0) ?: idleA).copy(alpha = wash.coerceAtMost(1f)), tween(Motion.GLOW * 2), label = "auraA")
     val b by animateColorAsState((colors?.get(3) ?: idleB).copy(alpha = wash.coerceAtMost(1f)), tween(Motion.GLOW * 2), label = "auraB")
     val m by animateColorAsState((colors?.get(1) ?: idleA).copy(alpha = (wash * 0.7f).coerceAtMost(1f)), tween(Motion.GLOW * 2), label = "auraM")
-    // Settings › General › Background: grain 0..2× the original, wash blobs 0.5..1.5× as wide (softer, more spread)
-    val grainK = com.wetune.Settings.bgNoise.coerceIn(0, 100) / 50f
-    val spread = 0.5f + com.wetune.Settings.bgBlur.coerceIn(0, 100) / 100f
+    // the original grain and spread
+    val grainK = 1f
+    val spread = 1f
     Box(
         modifier.fillMaxWidth().fillMaxHeight(0.55f)
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen } // so the fade below masks blobs and grain together

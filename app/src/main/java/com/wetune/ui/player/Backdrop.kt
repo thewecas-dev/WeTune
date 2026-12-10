@@ -76,19 +76,11 @@ import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
 
-/** Backdrop styles, in the order the picker lists them: value to label. Four, each clearly its own kind of picture. */
-val Backdrops = listOf(
-    "flow" to "Colour flow", "gradient" to "Gradient", "blur" to "Blurred art", "tone" to "Edge colour",
-    "halo" to "Halo", "aurora" to "Aurora", "film" to "Film", "spot" to "Spotlight", "sweep" to "Sweep", "ember" to "Ember",
-)
+/** Backdrop styles, in the order the picker lists them: value to label. Three, each clearly its own kind of picture. */
+val Backdrops = listOf("gradient" to "Gradient", "blur" to "Blurred art", "flow" to "Colour flow")
 
-/** The chosen backdrop; retired styles read as the nearest one left (subtle glow, mesh → colour flow; frost, blur with fade, fluted → blurred art). */
-val backdrop: String get() = when (val s = Settings.npBackground) {
-    "glow", "mesh" -> "flow"
-    "frost", "blurdark", "stripes", "video" -> "blur"
-    "flow", "gradient", "blur", "tone", "halo", "aurora", "film", "spot", "sweep", "ember" -> s
-    else -> "flow"
-}
+/** The chosen backdrop; a retired style reads as the nearest one left ([com.wetune.backgroundMigration]). */
+val backdrop: String get() = com.wetune.backgroundMigration(Settings.npBackground)
 
 /** What's behind the cover (Settings.npBackground), cross-fading 600 ms between songs and styles. [live]: animate the mesh. */
 @Composable
@@ -104,16 +96,8 @@ fun Backdrop(t: Track, style: String = backdrop, live: Boolean = true) {
     Crossfade(shown, animationSpec = tween(Motion.GLOW), label = "backdrop") { (art, s) ->
         when (s) {
             "flow" -> Flow(art, live)
-            "gradient" -> Gradient(art)
             "blur" -> BlurredArt(art)
-            "tone" -> Edge(art)
-            "halo" -> Halo(art, live)
-            "aurora" -> Aurora(art, live)
-            "film" -> Film(art)
-            "spot" -> Spotlight(art)
-            "sweep" -> Sweep(art, live)
-            "ember" -> Ember(art, live)
-            else -> Flow(art, live)
+            else -> Gradient(art)
         }
     }
     ReadableVeil(shown.first, shown.second)
@@ -147,8 +131,7 @@ private fun ReadableVeil(art: String?, style: String) {
     val c = WT.c
     val target = veilFor(coverColors(art), c.dark)
     val veil by androidx.compose.animation.animateColorAsState(target, tween(Motion.GLOW), label = "veil")
-    // (Seamless lays its own hue field over the cover's foot instead, see the layer)
-    val scrim by androidx.compose.animation.animateColorAsState(behindControls(art, style).scrim.takeIf { !controlsCardOn() && cardMaterial() == "classic" } ?: Color.Transparent, tween(Motion.GLOW), label = "scrim")
+    val scrim by androidx.compose.animation.animateColorAsState(behindControls(art, style).scrim.takeIf { !controlsCardOn() } ?: Color.Transparent, tween(Motion.GLOW), label = "scrim")
     Box(Modifier.fillMaxSize().drawBehind {
         if (veil.alpha > 0f) drawRect(veil)
         // full strength over the whole controls area (from 55 % down), eased in above it: no edge
@@ -203,25 +186,10 @@ private fun saturate(c: Color, s: Float): Color {
  * give each of the cover's colours, since any of them may sit under the controls. Mirrors the drawing code below.
  */
 internal fun controlsArea(style: String, cs: List<Color>?, bg: Color): List<Color> {
-    val v = vivid(cs, bg, 0f)
-    val q = cs?.take(4) ?: List(4) { v }
     val y = CONTROLS_TOP
     return when (style) {
         "gradient" -> listOf(over(bg, y / 0.7f, vivid(cs, bg, 0.25f)), bg)
         "blur" -> (cs?.drop(2) ?: listOf(bg)).map { saturate(it, 1.2f) }.flatMap { listOf(over(bg, 0.34f + 0.3f * y, it), over(bg, 0.64f, it)) }
-        "tone" -> (cs?.get(4) ?: bg).let { listOf(it, lerp(it, bg, 0.55f)) }
-        // the glow's outer ring (≈ 27 %) reaches the top of the area; the shade under the controls is 9 % there, 35 % at the bottom
-        "halo" -> dim(v, 0.1f).let { listOf(over(Color.Black, 0.09f, over(v, 0.27f, it)), over(Color.Black, 0.35f, it)) }
-        // the lowest ribbon's blurred fringe (≈ 30 %) touches the top of the area
-        "aurora" -> over(Color.Black, y / 0.7f, dim(v, 0.14f)).let { base ->
-            listOf(over(Color.Black, 0.45f * (y - 0.3f) / 0.7f, over(q.maxBy { it.luminance() }, 0.3f, base)), over(Color.Black, 0.45f, Color.Black))
-        }
-        "film" -> listOf(dim(cs?.get(3) ?: bg, 0.3f), Color(0xFF050505))
-        // the pool of light under the cover (≈ 28 %) and the cone's last 4 %
-        "spot" -> Color(0xFF050507).let { listOf(over(dim(v, 0.9f), 0.32f, it), it) }
-        "sweep" -> q.map { richer(it) }.flatMap { c -> over(c, 0.9f, Color.Black).let { listOf(over(Color.Black, 0.35f + 0.35f * y, it), over(Color.Black, 0.7f, it)) } }
-        // the glow's middle (≈ 17 %) reaches the top of the area
-        "ember" -> listOf(over(v, 0.17f, bg), bg)
         // colour flow: the cover's colours turn everywhere, 1.7× saturated, under the wash
         else -> (cs ?: listOf(vivid(cs, bg, 0.25f))).map { saturate(it, 1.7f) }.flatMap { listOf(over(bg, 0.2f + 0.3f * y, it), over(bg, 0.5f, it)) }
     }
@@ -250,12 +218,8 @@ fun behindControls(style: String, cs: List<Color>?, dark: Boolean, card: Color, 
     return Behind(worst(ink, a), light, (if (light) Color.White else Color.Black).copy(alpha = a))
 }
 
-/** Whether a controls card is drawn (a tint other than None, or the Black card layout). */
-fun controlsCardOn(): Boolean = when (cardMaterial()) {
-    "classic" -> cardTintKey() != "none" || controlLayout == "card"
-    "seamless" -> false
-    else -> true
-}
+/** Whether a controls card is drawn (Customize › Card). */
+fun controlsCardOn(): Boolean = Settings.npCardOn
 
 /** [behindControls] for the current card and theme. */
 @Composable
@@ -265,12 +229,7 @@ fun behindControls(art: String?, style: String = backdrop): Behind {
     val material = cardMaterial()
     val tone = cardTone(art, material, style)
     if (tone != null) return remember(material, style, cs, dark, tone) { materialBehind(material, style, cs, dark, tone) }
-    val card = when {
-        solidBlackCard() -> Color(0xFF101011)
-        cardTintKey() == "none" -> Color.Transparent
-        else -> cardTint(art)
-    }
-    return remember(style, cs, dark, card) { behindControls(style, cs, dark, card) }
+    return remember(style, cs, dark) { behindControls(style, cs, dark, Color.Transparent) }
 }
 
 /** What Now Playing's controls read on, for the layer's controls ([seekColors], [sungBrush], the accent). Null outside. */
@@ -389,142 +348,8 @@ private fun BlurredArt(art: String?) {
     }
 }
 
-/** A cover colour at [f] brightness (0..1): the backgrounds below use the cover's tones dimmed to set a dark stage. */
-private fun dim(c: Color, f: Float) = Color(c.red * f, c.green * f, c.blue * f, c.alpha)
-
-/** Where the cover sits by default, as a fraction of the screen (for lights and glows centred on it). */
-private const val COVER_Y = 0.36f
-
-/** A 0..1 value that eases back and forth over [ms] while music plays; [rest] when it doesn't. */
-@Composable
-private fun swing(live: Boolean, ms: Int, rest: Float = 0.5f, easing: Easing = LinearEasing): State<Float> =
-    swinging(ms, live && Playback.playing, rest, easing)
-
-/**
- * Halo: a soft glow of the cover's vivid tone behind it, breathing (scale 0.94↔1.06, strength 70↔100 %, 6 s each way)
- * while music plays, over that tone at 10 % brightness. One gradient, no blur.
- */
-@Composable
-private fun Halo(art: String?, live: Boolean) {
-    val bg = WT.c.bg
-    val v = vivid(coverColors(art), bg, 0f)
-    val breath = swing(live, 6_000, rest = 1f, easing = androidx.compose.animation.core.FastOutSlowInEasing)
-    Box(Modifier.fillMaxSize().background(dim(v, 0.1f)).drawBehind {
-        val b = breath.value
-        // a circle 1.3 screen-widths across (its corner reach ≈ 0.92 widths), fading out at 68 % of that
-        val r = size.width * 0.92f * (0.94f + 0.12f * b)
-        val a = 0.7f + 0.3f * b
-        drawRect(Brush.radialGradient(0f to v.copy(alpha = 0.8f * a), 0.35f to v.copy(alpha = 0.35f * a), 0.68f to Color.Transparent, center = Offset(size.width / 2f, size.height * COVER_Y), radius = r))
-        drawRect(Brush.verticalGradient(0.4f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.35f))) // calmer under the controls
-    })
-}
-
-/**
- * Aurora: three slow ribbons of the cover's colours across the top half (at 4 / 17 / 30 % down, tilted −14°, blurred 26),
- * sliding ±16 % over 60 / 80 / 100 s while music plays, over the vivid tone at 14 % fading to black by 70 %.
- */
-@Composable
-private fun Aurora(art: String?, live: Boolean) {
-    val cs = coverColors(art)
-    val bg = WT.c.bg
-    val v = vivid(cs, bg, 0f)
-    val q = cs?.take(4) ?: List(4) { v }
-    val ribbons = listOf(Triple(0.04f to 0.22f, q[0] to v, swing(live, 60_000)), Triple(0.17f to 0.20f, v to q[1], swing(live, 80_000)), Triple(0.30f to 0.18f, q[3] to q[0], swing(live, 100_000)))
-    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().drawBehind { drawRect(Brush.verticalGradient(0f to dim(v, 0.14f), 0.7f to Color.Black, 1f to Color.Black)) }, contentAlignment = Alignment.Center) {
-        // the blurred layer is cut at its own bounds: a screen-sized one, turned −14°, showed as a tilted rectangle. It
-        // reaches a quarter of the screen's long side past every edge, so its bounds (and their blur) stay off screen
-        val m = maxOf(maxWidth, maxHeight) * 0.25f
-        Box(
-            Modifier.requiredSize(maxWidth + m * 2, maxHeight + m * 2).graphicsLayer { rotationZ = -14f }
-                .then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(26.dp, BlurredEdgeTreatment.Unbounded) else Modifier)
-                .drawBehind {
-                    val sw = size.width - m.toPx() * 2; val sh = size.height - m.toPx() * 2 // the screen, inside the margin
-                    translate(m.toPx(), m.toPx()) {
-                        for ((place, cols, slide) in ribbons) {
-                            val (top, h) = place; val (a, b) = cols
-                            val w = sw * 2.2f
-                            val x = -sw * 0.6f + (slide.value - 0.5f) * 2f * 0.16f * w
-                            drawOval(
-                                Brush.horizontalGradient(0.1f to Color.Transparent, 0.38f to a.copy(alpha = 0.75f), 0.62f to b.copy(alpha = 0.6f), 0.9f to Color.Transparent, startX = x, endX = x + w),
-                                topLeft = Offset(x, sh * top), size = androidx.compose.ui.geometry.Size(w, sh * h),
-                            )
-                        }
-                    }
-                },
-        )
-        Box(Modifier.fillMaxSize().drawBehind { drawRect(Brush.verticalGradient(0.3f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.45f))) })
-    }
-}
-
-/** Film: a 165° wash from the top-left tone (55 %) through the bottom-right tone (30 %) to near-black, with fine grain (≈7 %). Still. */
-@Composable
-private fun Film(art: String?) {
-    val cs = coverColors(art)
-    val bg = WT.c.bg
-    val tl = cs?.get(0) ?: bg; val br = cs?.get(3) ?: bg
-    val noise = remember { androidx.compose.ui.graphics.ShaderBrush(androidx.compose.ui.graphics.ImageShader(com.wetune.ui.grain, TileMode.Repeated, TileMode.Repeated)) }
-    Box(Modifier.fillMaxSize().drawBehind {
-        // 165°: from the top (slightly left) to the bottom (slightly right)
-        val dx = size.height * kotlin.math.tan(Math.toRadians(15.0)).toFloat() / 2f
-        drawRect(Brush.linearGradient(0f to dim(tl, 0.55f), 0.55f to dim(br, 0.3f), 1f to Color(0xFF050505), start = Offset(size.width / 2f - dx, 0f), end = Offset(size.width / 2f + dx, size.height)))
-        drawRect(noise, alpha = 0.6f)
-    })
-}
-
-/**
- * Spotlight: a stage light in the cover's vivid tone (−10 %) shining down from above the screen (an ellipse 78 % wide ×
- * 62 % tall, 85 % → 0), a faint pool of it under the cover (28 %), black everywhere else. Still.
- */
-@Composable
-private fun Spotlight(art: String?) {
-    val v = dim(vivid(coverColors(art), WT.c.bg, 0f), 0.9f)
-    Box(Modifier.fillMaxSize().background(Color(0xFF050507)).drawBehind {
-        fun ellipse(cx: Float, cy: Float, rx: Float, ry: Float, alpha: Float) =
-            scale(1f, ry / rx, Offset(cx, cy)) { drawCircle(Brush.radialGradient(listOf(v.copy(alpha = alpha), Color.Transparent), Offset(cx, cy), rx), rx, Offset(cx, cy)) }
-        ellipse(size.width / 2f, -size.height * 0.04f, size.width * 0.78f, size.height * 0.62f, 0.85f) // the cone
-        ellipse(size.width / 2f, size.height * 0.53f, size.width * 0.6f, size.height * 0.16f, 0.28f) // the pool under the cover
-    })
-}
-
-/**
- * Sweep: the cover's four tones in a colour wheel around it (top-left → top-right → bottom-right → bottom-left), blurred
- * 40 and 1.3× more saturated, turning once every 120 s while music plays, under a wash from 35 % to 70 %. The blurred
- * wheel is drawn once and only its layer turns.
- */
-@Composable
-private fun Sweep(art: String?, live: Boolean) {
-    val cs = coverColors(art)
-    val bg = WT.c.bg
-    val q = cs?.take(4)?.map { richer(it) } ?: List(4) { bg }
-    val turn = turning(120_000, live && Playback.playing)
-    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().background(Color.Black)) {
-        // a square whose inner circle reaches past the screen corner farthest from the wheel's centre, so turning never shows an edge
-        val reach = kotlin.math.hypot(maxWidth.value / 2f, maxHeight.value * (1f - COVER_Y))
-        val d = (reach * 2.2f).dp
-        Box(
-            Modifier.requiredSize(d).offset(y = maxHeight * COVER_Y - maxHeight / 2f)
-                .graphicsLayer { rotationZ = turn.value; alpha = 0.9f }
-                .then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(40.dp, BlurredEdgeTreatment.Unbounded) else Modifier)
-                .drawBehind { drawRect(Brush.sweepGradient(listOf(q[0], q[1], q[3], q[2], q[0]), center)) },
-        )
-        Box(Modifier.fillMaxSize().wash(Color.Black, 0.35f, 0.7f))
-    }
-}
-
-/** A cover tone made livelier for Sweep: 1.3× more saturated and never too dark to show as colour. */
-private fun richer(c: Color): Color = com.wetune.ui.reshade(c, { it * 1.3f }, { it.coerceIn(0.32f, 0.9f) })
-
-/** Edge colour (Apple Music style): the colour along the cover's bottom edge fills the screen (a full-width cover fades into it). */
-@Composable
-private fun Edge(art: String?) {
-    val bg = WT.c.bg
-    val cs = coverColors(art)
-    Box(Modifier.fillMaxSize().drawWithCache {
-        val edge = cs?.get(4) ?: bg
-        val fill = Brush.verticalGradient(0f to edge, 0.6f to edge, 1f to lerp(edge, bg, 0.55f))
-        onDrawBehind { drawRect(fill) }
-    })
-}
+/** Where the cover sits by default, as a fraction of the screen (the tiles centre their sketches on it). */
+internal const val COVER_Y = 0.36f
 
 
 /**
@@ -669,16 +494,3 @@ private fun onWifi(ctx: android.content.Context): Boolean {
 /** Where a moving cover's video comes from: Spotify's Canvas and Apple Music's animated album cover (never YouTube videos). Blocking. */
 private fun animatedCoversFor(t: Track): Pair<String?, String?> = com.wetune.Motion.coversFor(t)
 
-/** Ember: the plain background with one faint glow of the cover's colour behind the cover, breathing over 7 s while live. */
-@Composable
-private fun Ember(art: String?, live: Boolean) {
-    val bg = WT.c.bg
-    val v = vivid(coverColors(art), bg, 0f)
-    val breath = swing(live, 7_000, rest = 1f, easing = androidx.compose.animation.core.FastOutSlowInEasing)
-    Box(Modifier.fillMaxSize().background(bg).drawBehind {
-        val b = breath.value
-        val r = size.width * 0.8f * (0.96f + 0.08f * b)
-        val a = 0.6f + 0.4f * b
-        drawRect(Brush.radialGradient(0f to v.copy(alpha = 0.42f * a), 0.55f to v.copy(alpha = 0.14f * a), 1f to Color.Transparent, center = Offset(size.width / 2f, size.height * COVER_Y), radius = r))
-    })
-}

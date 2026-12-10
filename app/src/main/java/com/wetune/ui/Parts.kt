@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -40,7 +39,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -83,48 +82,42 @@ fun <T> load(key: Any, initial: T? = null, fetch: () -> T): Loaded<T> {
 
 /** Skeleton block: a soft sweep every 1.4 s, drawn in the draw phase only (no recomposition). */
 @Composable
-fun Modifier.shimmer(radius: Dp = 6.dp): Modifier {
+fun Modifier.shimmer(radius: Dp = Radius.small): Modifier {
     val c = WT.c
     val t = rememberInfiniteTransition(label = "shimmer")
     val x = t.animateFloat(-1f, 2f, infiniteRepeatable(tween(1400, easing = LinearEasing), RepeatMode.Restart), label = "x")
     return drawBehind {
         val w = size.width
-        drawRoundRect(
+        drawOutline(Radius.shape(radius).createOutline(size, layoutDirection, this),
             Brush.linearGradient(listOf(c.surface, c.surfaceHigh.copy(alpha = 0.6f), c.surface), start = androidx.compose.ui.geometry.Offset(w * x.value - w, 0f), end = androidx.compose.ui.geometry.Offset(w * x.value, 0f)),
-            cornerRadius = CornerRadius(radius.toPx()),
         )
     }
 }
 
 /** Skeleton of a song row at its exact final size. */
 @Composable
-fun SkeletonRow() = Row(Modifier.fillMaxWidth().height(58.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+fun SkeletonRow() = Row(Modifier.fillMaxWidth().height(Rows.two).padding(horizontal = Space.l), verticalAlignment = Alignment.CenterVertically) {
     Box(Modifier.size(48.dp).shimmer())
-    Spacer(Modifier.width(12.dp))
-    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.fillMaxWidth(0.6f).height(13.dp).shimmer(4.dp))
-        Box(Modifier.fillMaxWidth(0.4f).height(11.dp).shimmer(4.dp))
+    Spacer(Modifier.width(Space.m))
+    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.s)) {
+        Box(Modifier.fillMaxWidth(0.6f).height(13.dp).shimmer())
+        Box(Modifier.fillMaxWidth(0.4f).height(11.dp).shimmer())
     }
-}
-
-@Composable
-fun SkeletonTiles() = Row(Modifier.padding(start = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-    repeat(3) { Column { Box(Modifier.size(150.dp).shimmer(10.dp)); Spacer(Modifier.height(8.dp)); Box(Modifier.size(110.dp, 12.dp).shimmer(4.dp)) } }
 }
 
 /** Centered empty / offline message with an optional action (R11-A11). */
 @Composable
 fun EmptyState(ic: Ic, title: String, text: String, action: String? = null, modifier: Modifier = Modifier, onAction: () -> Unit = {}) {
     val c = WT.c
-    Column(modifier.fillMaxWidth().padding(horizontal = 40.dp, vertical = 48.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Box(Modifier.size(72.dp).background(c.surface, CircleShape), contentAlignment = Alignment.Center) { Icon(ic, c.onSecondary, 30.dp) }
-        Spacer(Modifier.height(16.dp))
-        Txt(title, Type.title.copy(fontSize = Type.title.fontSize * 0.95f, textAlign = TextAlign.Center))
-        Spacer(Modifier.height(6.dp))
+    Column(modifier.fillMaxWidth().padding(horizontal = Space.xxl, vertical = Space.xxxl), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(72.dp).background(c.surface, Radius.Container), contentAlignment = Alignment.Center) { Icon(ic, c.onSecondary, 30.dp) }
+        Spacer(Modifier.height(Space.l))
+        Txt(title, Type.title.copy(textAlign = TextAlign.Center), lines = 2)
+        Spacer(Modifier.height(Space.s))
         Txt(text, Type.body.copy(textAlign = TextAlign.Center), color = c.onSecondary, lines = 3)
         if (action != null) {
-            Spacer(Modifier.height(18.dp))
-            Box(Modifier.height(44.dp).clip(CircleShape).background(c.primary).press(action, shape = CircleShape, onClick = onAction).padding(horizontal = 22.dp), contentAlignment = Alignment.Center) {
+            Spacer(Modifier.height(Space.l))
+            Box(Modifier.height(Rows.target).clip(Radius.Control).background(c.primary).press(action, shape = Radius.Control, onClick = onAction).padding(horizontal = Space.xl), contentAlignment = Alignment.Center) {
                 Txt(action, Type.button, color = c.onPrimary)
             }
         }
@@ -132,14 +125,14 @@ fun EmptyState(ic: Ic, title: String, text: String, action: String? = null, modi
 }
 
 @Composable
-fun Failed(message: String, onRetry: () -> Unit) = EmptyState(Icons.Offline, "Couldn't load", message, "Try again", onAction = onRetry)
+fun Failed(message: String, onRetry: () -> Unit) = EmptyState(Icons.Alert, "Couldn't load", message, "Try again", onAction = onRetry)
 
 // ---- page chrome --------------------------------------------------------------------------------------------------
 
 /** Large page title row (34 / 800) with optional trailing buttons. */
 @Composable
 fun PageTitle(title: String, trailing: @Composable RowScope.() -> Unit = {}) =
-    Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 12.dp, top = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(start = Space.l, end = Space.m, top = Space.l), verticalAlignment = Alignment.CenterVertically) {
         Txt(title, Type.largeTitle, Modifier.weight(1f))
         trailing()
     }
@@ -157,7 +150,7 @@ fun CollapsedBar(title: String, state: LazyListState) {
     Box(
         Modifier.fillMaxWidth()
             .graphicsLayer { alpha = if (state.firstVisibleItemIndex > 0) 1f else (state.firstVisibleItemScrollOffset / 120f).coerceIn(0f, 1f) }
-            .background(fade).statusPad().height(16.dp),
+            .background(fade).statusPad().height(Space.l),
     )
 }
 
@@ -171,11 +164,11 @@ fun ReselectToTop(state: LazyListState) {
 /** "‹ Back" link row used on pushed pages (R11-A10). */
 @Composable
 fun BackLink(label: String) = Row(
-    Modifier.padding(start = 6.dp, top = 6.dp).height(44.dp).press("Back to $label") { Nav.back() },
+    Modifier.padding(start = Space.s, top = Space.xs).height(Rows.target).press("Back to $label") { Nav.back() },
     verticalAlignment = Alignment.CenterVertically,
 ) {
     Icon(Icons.Back, WT.c.on, 20.dp)
-    Txt(label, Type.body.copy(fontSize = Type.body.fontSize * 1.13f))
+    Txt(label, Type.body.copy(fontSize = TextSize.headline))
 }
 
 /** Album / playlist / artist as a list row (Library, search results). */
@@ -183,12 +176,12 @@ fun BackLink(label: String) = Row(
 fun CardRow(card: Card, onClick: () -> Unit) {
     val round = card.subtitle.startsWith("Artist") || card.browseId.startsWith("UC")
     Row(
-        Modifier.fillMaxWidth().height(66.dp).press(card.title, onClick = onClick).padding(horizontal = 16.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        Modifier.fillMaxWidth().height(Rows.two).press(card.title, onClick = onClick).padding(horizontal = Space.l),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m),
     ) {
-        Cover(card.art, 56.dp, if (round) 28.dp else 6.dp)
+        Cover(card.art, 56.dp, if (round) 28.dp else Radius.small)
         Column(Modifier.weight(1f)) {
-            Txt(card.title, Type.row.copy(fontSize = Type.row.fontSize * 1.07f))
+            Txt(card.title, Type.row)
             if (card.subtitle.isNotEmpty()) Txt(card.subtitle, Type.sub, color = WT.c.onSecondary)
         }
     }
@@ -200,53 +193,45 @@ fun Segments(options: List<String>, selected: Int, onSelect: (Int) -> Unit, modi
     val c = WT.c
     // where the highlight is, in segments (0 = first); it slides there instead of jumping
     val at by androidx.compose.animation.core.animateFloatAsState(selected.toFloat(), Motion.small(), label = "segment")
-    androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = 16.dp).glass(RoundedCornerShape(10.dp)).padding(2.dp)) {
-        val gap = 2.dp
+    androidx.compose.foundation.layout.BoxWithConstraints(modifier.fillMaxWidth().padding(horizontal = Space.l).glass(Radius.Control).padding(Space.xs)) {
+        val gap = Space.xs
         val w = (maxWidth - gap * (options.size - 1)) / options.size
-        Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(((w + gap) * at).roundToPx(), 0) }.size(w, 32.dp).clip(RoundedCornerShape(8.dp)).background(c.primary))
+        Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(((w + gap) * at).roundToPx(), 0) }.size(w, SEGMENT_H).clip(Radius.Small).background(c.primary)) // 14 − 4 → 10
         Row(horizontalArrangement = Arrangement.spacedBy(gap)) {
             options.forEachIndexed { i, o ->
                 val on = i == selected
                 // the label turns as the highlight passes under it
                 val cover = (1f - kotlin.math.abs(at - i)).coerceIn(0f, 1f)
                 Box(
-                    Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(8.dp))
-                        .semantics { role = Role.Tab; this.selected = on }.press(o) { onSelect(i) },
+                    Modifier.weight(1f).height(SEGMENT_H).clip(Radius.Small)
+                        .semantics { role = Role.Tab; this.selected = on }.press(o, shape = Radius.Small) { onSelect(i) },
                     contentAlignment = Alignment.Center,
-                ) { Txt(o, Type.sub.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), color = androidx.compose.ui.graphics.lerp(c.on, c.onPrimary, cover)) }
+                ) { Txt(o, Type.caption, Modifier.padding(horizontal = Space.xs).shrinkToFit(), color = androidx.compose.ui.graphics.lerp(c.on, c.onPrimary, cover)) }
             }
         }
     }
 }
 
+/** A segment's height: 40 dp, inside a 48 dp track. */
+private val SEGMENT_H = 40.dp
+
 /** Grey caption above a settings group. */
 @Composable
-fun Caption(text: String) = Txt(text.uppercase(), Type.sub, Modifier.padding(start = 32.dp, top = 24.dp, bottom = 6.dp), color = WT.c.onSecondary)
-
-/** A radio group as a grouped list: tick on the chosen row (R11-A10). [options]: value to (label, detail). */
-@Composable
-fun Radio(options: List<Pair<String, Pair<String, String?>>>, value: String, onSelect: (String) -> Unit) = Group {
-    options.forEachIndexed { i, (v, label) ->
-        GroupRow(
-            label.first, value = label.second, chevron = false, last = i == options.lastIndex,
-            trailing = { Box(Modifier.padding(start = 8.dp).width(18.dp)) { if (v == value) Icon(Icons.Check, WT.c.on, 18.dp) } },
-        ) { onSelect(v) }
-    }
-}
+fun Caption(text: String) = Txt(text.uppercase(), Type.sub, Modifier.padding(start = Space.xxl, top = Space.xl, bottom = Space.s), color = WT.c.onSecondary)
 
 /** Single-line text field for sheets and settings. */
 @Composable
 fun Field(value: String, onChange: (String) -> Unit, placeholder: String, modifier: Modifier = Modifier, password: Boolean = false, keyboard: KeyboardOptions = KeyboardOptions.Default, actions: androidx.compose.foundation.text.KeyboardActions = androidx.compose.foundation.text.KeyboardActions.Default) {
     val c = WT.c
     BasicTextField(
-        value, onChange, singleLine = true, textStyle = Type.body.copy(color = c.on, fontSize = Type.body.fontSize * 1.07f),
+        value, onChange, singleLine = true, textStyle = Type.body.copy(color = c.on),
         cursorBrush = SolidColor(c.on),
         visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
         keyboardOptions = if (password) keyboard.copy(keyboardType = KeyboardType.Password) else keyboard,
         keyboardActions = actions,
-        modifier = modifier.fillMaxWidth().height(44.dp).clip(RoundedCornerShape(10.dp)).background(c.surfaceHigh.copy(alpha = if (c.dark) 0.6f else 1f)),
+        modifier = modifier.fillMaxWidth().height(Rows.target).glass(Radius.Control),
         decorationBox = { inner ->
-            Box(Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.CenterStart) {
+            Box(Modifier.padding(horizontal = Space.l), contentAlignment = Alignment.CenterStart) {
                 if (value.isEmpty()) Txt(placeholder, Type.body, color = c.onSecondary)
                 inner()
             }
@@ -256,17 +241,17 @@ fun Field(value: String, onChange: (String) -> Unit, placeholder: String, modifi
 
 /** Sheet title + rows. */
 @Composable
-fun SheetTitle(text: String) = Txt(text, Type.title.copy(fontSize = Type.title.fontSize * 0.86f), Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp))
+fun SheetTitle(text: String) = Txt(text, Type.headline, Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.s))
 
 @Composable
-fun MenuRow(ic: Ic, text: String, enabled: Boolean = true, onClick: () -> Unit) {
+fun MenuRow(ic: Ic?, text: String, enabled: Boolean = true, onClick: () -> Unit) {
     val c = WT.c
     Row(
-        Modifier.fillMaxWidth().height(52.dp).then(if (enabled) Modifier.press(text) { Sheet.hide(); onClick() } else Modifier.graphicsLayer { alpha = 0.45f })
-            .padding(horizontal = 20.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp),
+        Modifier.fillMaxWidth().height(Rows.one).then(if (enabled) Modifier.press(text) { Sheet.hide(); onClick() } else Modifier.graphicsLayer { alpha = 0.45f })
+            .padding(horizontal = Space.l),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.l),
     ) {
-        Icon(ic, c.on, 22.dp)
+        Box(Modifier.size(22.dp)) { if (ic != null) Icon(ic, c.on, 22.dp) } // an empty slot keeps the text aligned
         Txt(text, Type.body)
     }
 }
@@ -276,7 +261,7 @@ fun MenuRow(ic: Ic, text: String, enabled: Boolean = true, onClick: () -> Unit) 
 fun ProfileButton() {
     val c = WT.c
     val a = com.wetune.youtube.Sync.account
-    Box(Modifier.size(44.dp).press(if (a != null) "Profile: ${a.name}" else "Profile") { Nav.select(Tab.You) }, contentAlignment = Alignment.Center) {
+    Box(Modifier.size(Rows.target).press(if (a != null) "Profile: ${a.name}" else "Profile") { Nav.select(Tab.You) }, contentAlignment = Alignment.Center) {
         if (a?.photo != null) Cover(a.photo, 34.dp, 17.dp, description = null)
         else Box(Modifier.size(34.dp).glass(CircleShape), contentAlignment = Alignment.Center) { Icon(Icons.You, c.on, 18.dp) }
     }
@@ -284,9 +269,9 @@ fun ProfileButton() {
 
 /** A settings page's top bar: back, then this page's own title (not the page you came from). */
 @Composable
-fun BackTitle(title: String) = Row(Modifier.padding(start = 6.dp, top = 6.dp, end = 16.dp).height(52.dp), verticalAlignment = Alignment.CenterVertically) {
-    Box(Modifier.size(44.dp).press("Back") { Nav.back() }, contentAlignment = Alignment.Center) { Icon(Icons.Back, WT.c.on, 20.dp) }
-    Txt(title, Type.title, Modifier.padding(start = 2.dp))
+fun BackTitle(title: String) = Row(Modifier.padding(start = Space.xs, top = Space.xs, end = Space.l).height(Rows.one), verticalAlignment = Alignment.CenterVertically) {
+    Box(Modifier.size(Rows.target).press("Back") { Nav.back() }, contentAlignment = Alignment.Center) { Icon(Icons.Back, WT.c.on, 20.dp) }
+    Txt(title, Type.title)
 }
 
 /**
@@ -303,13 +288,3 @@ fun Modifier.statusPad(): Modifier = windowInsetsPadding(androidx.compose.founda
 fun statusTop(): androidx.compose.ui.unit.Dp =
     androidx.compose.foundation.layout.WindowInsets.statusBarsIgnoringVisibility.asPaddingValues().calculateTopPadding()
 
-/** Help under a settings group as short points, one per line, instead of one long paragraph. */
-@Composable
-fun Bullets(vararg points: String) = Column(Modifier.padding(start = 32.dp, end = 32.dp, top = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-    points.forEach { p ->
-        Row {
-            Txt("•", Type.sub, Modifier.width(14.dp), color = WT.c.onSecondary)
-            Txt(p, Type.sub, Modifier.weight(1f), color = WT.c.onSecondary, lines = 3)
-        }
-    }
-}

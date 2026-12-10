@@ -101,10 +101,11 @@ object YouTube : Source {
      * [saveId]: the playlist id YouTube's "save to library" uses for this album or playlist (null when it can't be saved).
      * [subscribed]: whether the account follows this artist (null: not an artist page, or YouTube didn't say), and
      * [channel] the id following uses (not the page's own browse id). [about]: an artist's audience line and bio.
+     * [radio]: the page's own radio playlist id from its header (RDAMPL… album / playlist, RDEM… artist), when it has one.
      */
     data class Page(
         val tracks: List<Track>, val sections: List<Section>, val saveId: String? = null, val art: String? = null,
-        val subscribed: Boolean? = null, val channel: String? = null, val about: About? = null,
+        val subscribed: Boolean? = null, val channel: String? = null, val about: About? = null, val radio: String? = null,
     )
 
     /** An artist's "655M monthly audience" (or views), bio without its licence boilerplate, and where the bio is from. */
@@ -136,6 +137,8 @@ object YouTube : Source {
         val isAlbum = card.browseId.startsWith("MPRE")
         val fallbackArtist = subtitleArtist(card.subtitle)
         val sub = findFirst(root, "subscribeButtonRenderer") as? JSONObject
+        val header = listOf("musicResponsiveHeaderRenderer", "musicImmersiveHeaderRenderer", "musicVisualHeaderRenderer", "musicDetailHeaderRenderer")
+            .firstNotNullOfOrNull { findFirst(root, it) }
         return Page(
             tracks.distinctBy { it.id }.map {
                 it.copy(
@@ -147,11 +150,13 @@ object YouTube : Source {
             sections(root).filter { it.cards.isNotEmpty() },
             ((findFirst(findFirst(root, "likeEndpoint"), "target") as? JSONObject)?.optString("playlistId")?.ifEmpty { null }),
             // the page's own artwork, for pages opened from a link that carried none (Go to album / artist)
-            listOf("musicResponsiveHeaderRenderer", "musicImmersiveHeaderRenderer", "musicVisualHeaderRenderer", "musicDetailHeaderRenderer")
-                .firstNotNullOfOrNull { findFirst(root, it) }?.let(::thumbnail),
+            header?.let(::thumbnail),
             sub?.takeIf { it.has("subscribed") }?.optBoolean("subscribed"),
             sub?.optString("channelId")?.ifEmpty { null },
             if (card.browseId.startsWith("UC")) about(root) else null,
+            // the header's "Start radio" / "Mix" button: params wAEB marks the radio (the plain id plays or shuffles the list)
+            findAll(header, setOf("watchEndpoint", "watchPlaylistEndpoint")).map { it.second }
+                .firstOrNull { it.optString("params") == "wAEB" && it.optString("playlistId").startsWith("RD") }?.optString("playlistId"),
         )
     }
 
@@ -171,10 +176,20 @@ object YouTube : Source {
         return shortTotals("${tracks.size} song${if (tracks.size == 1) "" else "s"}" + when { m >= 60 -> " • ${m / 60} hours, ${m % 60} minutes"; m > 0 -> " • $m minutes"; else -> "" })
     }
 
-    fun radio(videoId: String): List<Track> = items(
-        InnerTube.post("next", JSONObject().put("videoId", videoId).put("playlistId", "RDAMVM$videoId").put("isAudioOnly", true)),
-        setOf(PANEL),
-    ).tracks.filter { it.ref != videoId }
+    /** A page of a radio's songs and the token for its next page (null: YouTube gave none). */
+    data class Radio(val tracks: List<Track>, val next: String?)
+
+    /**
+     * Blocking. A YouTube Music radio, as its "Start radio" asks for it: [seed] a song's video id (its RDAMVM radio) or
+     * a radio's own playlist id (RD…, an album's, playlist's or artist's); [continuation] the next page of the same radio.
+     */
+    fun radio(seed: String, continuation: String? = null): Radio {
+        val body = JSONObject().put("params", "wAEB").put("isAudioOnly", true)
+        if (seed.length == 11) body.put("videoId", seed).put("playlistId", "RDAMVM$seed") else body.put("playlistId", seed) // video ids are 11 characters
+        val r = InnerTube.post("next", body, continuation = continuation)
+        val next = (findFirst(r, "nextRadioContinuationData") as? JSONObject)?.optString("continuation")?.ifEmpty { null }
+        return Radio(items(r, setOf(PANEL)).tracks.filter { it.ref != seed }, next)
+    }
 
     /** Blocking. Songs by [artist] (its first name when several), for autoplay's "Same artist". */
     fun byArtist(artist: String): List<Track> {

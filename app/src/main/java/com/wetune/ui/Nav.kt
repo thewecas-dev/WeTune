@@ -36,13 +36,16 @@ object Nav {
     /** How the last change happened, so the transition matches it: push, pop or a tab switch. */
     enum class Move { Push, Pop, Tab }
     var move by mutableStateOf(Move.Tab); private set
+    /** The last tab switch's way along the row (the navbar's order): 1 to a tab on the right, -1 to the left. */
+    var tabStep = 1; private set
 
     /** Bumped when the current tab is tapped again at its root: screens scroll to the top. */
     var reselect by mutableIntStateOf(0); private set
 
     fun open(r: Route) {
-        move = Move.Push
         if (r is Route.Collection) com.wetune.Settings.addRecent(r.card) // Search's "Recently played"
+        if (r is Route.Collection && com.wetune.Playback.playMix(r.card)) return // a mix plays; it has no page to open
+        move = Move.Push
         stacks.getValue(tab).add(r)
     }
 
@@ -62,6 +65,7 @@ object Nav {
             return
         }
         move = Move.Tab
+        tabStep = if (t.ordinal > tab.ordinal) 1 else -1
         tab = t
     }
 }

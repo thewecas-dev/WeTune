@@ -1,6 +1,5 @@
 package com.wetune.ui
 
-import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -39,88 +38,174 @@ import com.wetune.youtube.Sync
 import com.wetune.youtube.YouTube
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.animation.togetherWith
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.customActions
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.zIndex
-import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Song actions. [playlistId]: the user's YouTube playlist this row belongs to, which adds "Remove from playlist". */
+/**
+ * Song actions (design A, "Grouped sheet"): cover, title and artist with Like · three quick tiles (Play next, Add to queue, Add to playlist) ·
+ * the rest in two groups (Download, Share; Go to artist, Go to album) · a facts strip that opens Song info · Remove from
+ * this playlist set apart. [playlistId]: the user's YouTube playlist this row belongs to, which adds that last row.
+ * Add to playlist and Song info open inside this sheet, with a Back.
+ */
 @Composable
 fun TrackMenuBody(t: Track, playlistId: String? = null) {
-    val c = WT.c
-    Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Cover(t.art, 48.dp, 6.dp)
-        Column(Modifier.weight(1f)) {
-            Txt(t.title, Type.row.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold))
-            Txt(t.artist, Type.sub, color = c.onSecondary)
+    var page by remember(t.id) { mutableStateOf("") } // "" the menu | "playlist" | "info"
+    androidx.activity.compose.BackHandler(page.isNotEmpty()) { page = "" }
+    androidx.compose.animation.AnimatedContent(
+        page, Modifier.fillMaxWidth(), label = "songMenu",
+        transitionSpec = {
+            (androidx.compose.animation.fadeIn(Motion.small()) togetherWith androidx.compose.animation.fadeOut(Motion.small()))
+                .using(androidx.compose.animation.SizeTransform(clip = false))
+        },
+    ) { p ->
+        Column(Modifier.fillMaxWidth()) {
+            when (p) {
+                "playlist" -> { BackHeader("Add to playlist") { page = "" }; AddToPlaylistBody(t) }
+                "info" -> { BackHeader("Song info") { page = "" }; SongInfoBody(t) }
+                else -> SongMenu(t, playlistId) { page = it }
+            }
         }
     }
-    val ctx = androidx.compose.ui.platform.LocalContext.current
-    val acts = songActions(t, playlistId, ctx).associateBy { it.id }
-    // the top buttons (Settings › Song menu; Play next · Like · Playlist by default), like the queue's Shuffle · Repeat ·
-    // Automix: actions close the menu as its rows do; ones with a state (Like, Download) flip in place and show it
-    val pills = Settings.songMenuPills.split(',').mapNotNull { acts[it] }.take(3)
-    if (pills.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        pills.forEach { a -> com.wetune.ui.player.ToolPill(a.pill, a.on, a.icon, Modifier.weight(1f), enabled = a.enabled, icModifier = if (a.id == "like") Modifier.likePop(a.on, c.liked, 20.dp, t.id) else Modifier) { if (!a.keepOpen) Sheet.hide(); a.run() } }
-    }
-    // the rest, in the user's order
-    songMenuOrder().mapNotNull { acts[it] }.filter { it !in pills }.forEach { a -> MenuRow(a.icon, a.row, a.enabled) { a.run() } }
 }
 
-/** One song-menu action. [id] is what Settings stores; [pill] is the short label for a top button; [on] = its state is set. */
-class SongAction(
-    val id: String, val pill: String, val row: String, val icon: Ic,
-    val enabled: Boolean = true, val on: Boolean = false, val keepOpen: Boolean = false, val run: () -> Unit,
-)
-
-/** Every action, in the default order: play · keep · go to · share and info · removals last. Names for Settings. */
-val SongActionNames = listOf(
-    "next" to "Play next", "queue" to "Add to queue", "radio" to "Start radio", "like" to "Like",
-    "playlist" to "Add to playlist", "download" to "Download", "artist" to "Go to artist", "album" to "Go to album",
-    "share" to "Share", "info" to "Song info", "aod" to "Standby mode", "remove" to "Remove from this playlist",
-)
-
-/** The rows' order: the user's (Settings.songMenuOrder), with any action it doesn't list yet in its default place. */
-fun songMenuOrder(): List<String> {
-    val saved = Settings.songMenuOrder.split(',').filter { id -> SongActionNames.any { it.first == id } }
-    return saved + SongActionNames.map { it.first }.filter { it !in saved }
-}
-
-/** The actions that apply to [t] (YouTube-only ones, downloads, "remove from this playlist" only inside one). */
 @Composable
-private fun songActions(t: Track, playlistId: String?, ctx: android.content.Context): List<SongAction> {
-    val yt = t.source == "yt"
+private fun SongMenu(t: Track, playlistId: String?, open: (String) -> Unit) {
+    val c = WT.c
     val liked = Library.isLiked(t)
-    return buildList {
-        add(SongAction("next", "Play next", "Play next", Icons.PlayNext) { Playback.playNext(t) })
-        add(SongAction("queue", "Queue", "Add to queue", Icons.Queue) { Playback.enqueue(t) })
-        if (yt) add(SongAction("radio", "Radio", "Start radio", Icons.Radio) { Playback.startRadio(t) })
-        add(SongAction("like", if (liked) "Liked" else "Like", if (liked) "Remove from liked songs" else "Add to liked songs",
-            if (liked) Icons.Heart else Icons.HeartOutline, on = liked, keepOpen = true) { Library.toggleLike(t) })
-        add(SongAction("playlist", "Playlist", "Add to playlist", Icons.AddToPlaylist, keepOpen = true) { Sheet.show { AddToPlaylistBody(t) } })
-        if (t.source != "local") add(when {
-            Downloads.file(t).exists() -> SongAction("download", "Saved", "Remove download", Icons.Trash, on = true, keepOpen = true) { Downloads.delete(t) }
-            t.id in Downloads.active -> SongAction("download", "Saving…", "Downloading…", Icons.Download, enabled = false) {}
-            else -> SongAction("download", "Download", "Download", Icons.Download) { Downloads.download(t) }
-        })
-        if (yt) {
-            add(SongAction("artist", "Artist", "Go to artist", Icons.Artist) { goTo(t, "Artist") })
-            add(SongAction("album", "Album", "Go to album", Icons.Album) { goTo(t, "Album") })
+    // the header: Like keeps a fixed 48 dp slot at the right; the text column takes what's left and ellipsizes
+    Row(Modifier.fillMaxWidth().padding(start = Space.l, end = Space.s, top = Space.s, bottom = Space.s), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.m)) {
+        Cover(t.art, 56.dp, Radius.small)
+        Column(Modifier.weight(1f)) {
+            Txt(t.title, Type.headline)
+            Txt(t.artistLine, Type.sub, color = c.onSecondary)
         }
-        add(SongAction("share", "Share", "Share", Icons.Share) { share(ctx, t) })
-        add(SongAction("info", "Info", "Song info", Icons.Info, keepOpen = true) { Sheet.show { SongInfoBody(t) } })
-        // in Now Playing, for the song playing: its still, low-power screen right away
-        if (com.wetune.ui.player.NowPlaying.isOpen && t.id == Playback.current?.id) add(SongAction("aod", "Standby", "Standby mode", Icons.Standby) { com.wetune.ui.player.AlwaysOn.enter() })
-        if (playlistId != null) add(SongAction("remove", "Remove", "Remove from this playlist", Icons.Trash) { Sync.removeFromPlaylist(playlistId, t) })
+        Box(Modifier.size(Rows.target).press(if (liked) "Remove from liked songs" else "Add to liked songs", feel = Feel.Toggle) { Library.toggleLike(t) }, contentAlignment = Alignment.Center) {
+            Icon(if (liked) Icons.HeartOn else Icons.Heart, if (liked) c.liked else c.on, 24.dp, Modifier.likePop(liked, c.liked, 24.dp, t.id))
+        }
+    }
+    val acts = songActions(t, playlistId, androidx.compose.ui.platform.LocalContext.current, open).associateBy { it.id }
+    val tiles = SONG_TILES.mapNotNull { acts[it] }
+    // one height for all three: a label that wraps to two lines (narrow screens, large fonts) grows its row, not one tile
+    if (tiles.isNotEmpty()) Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = Space.l, end = Space.l, top = Space.s, bottom = Space.m), horizontalArrangement = Arrangement.spacedBy(Space.s)) {
+        tiles.forEach { a -> QuickTile(a, Modifier.weight(1f).fillMaxHeight()) }
+    }
+    // several artists: one "Go to" row each, all shown; one YouTube doesn't link is shown dimmed
+    var artists by remember(t) { mutableStateOf(t.artistList) }
+    if (t.source == "yt" && artists.size > 1 && artists.all { it.browseId == null }) LaunchedEffect(t.id) {
+        // a song saved before artists kept their pages: look the pages up once
+        val pages = withContext(Dispatchers.IO) { runCatching { YouTube.links(t.ref) }.getOrDefault(emptyList()) }.filter { it.subtitle == "Artist" }
+        artists = artists.map { a -> a.copy(browseId = pages.firstOrNull { it.title.equals(a.name, ignoreCase = true) }?.browseId) }
+    }
+    // the groups; an action picked as a tile isn't repeated, and a play action not picked joins the first group
+    listOf(listOf("next", "queue", "radio", "playlist", "download", "share", "aod"), listOf("artist", "album")).forEach { ids ->
+        val rows = ids.mapNotNull { acts[it] }.filter { it !in tiles }.flatMap { a ->
+            if (a.id != "artist") listOf(a)
+            // one artist: named like the several-artist rows; keeps its own run, which finds the page when none is stored
+            else if (artists.size < 2) listOf(a.value?.let { SongAction(a.id, "Go to $it", a.icon, enabled = a.enabled, keepOpen = a.keepOpen, run = a.run) } ?: a)
+            else artists.map { ar ->
+                SongAction("artist", "Go to ${ar.name}", Icons.Artist, enabled = ar.browseId != null) { openPage(com.wetune.sources.Card(ar.browseId!!, ar.name, "Artist", null)) }
+            }
+        }
+        if (rows.isNotEmpty()) Group(Modifier.padding(bottom = Space.m)) {
+            rows.forEachIndexed { i, a ->
+                GroupRow(
+                    a.row, if (a.enabled) Modifier else Modifier.graphicsLayer { alpha = 0.45f }, ic = a.icon, value = a.value, chevron = false,
+                    last = i == rows.lastIndex, onClick = if (a.enabled) ({ if (!a.keepOpen) Sheet.hide(); a.run() }) else null,
+                )
+            }
+        }
+    }
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = Rows.target).press("Song info", feel = Feel.Row) { open("info") }.padding(horizontal = Space.l),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.s),
+    ) {
+        Txt(songFacts(t).joinToString(" · "), Type.sub, Modifier.weight(1f), color = c.onSecondary)
+    }
+    acts["remove"]?.let { a ->
+        Box(Modifier.padding(start = Space.l, end = Space.l, top = Space.s).fillMaxWidth().height(0.5.dp).background(c.separator))
+        MenuRow(a.icon, a.row) { a.run() }
     }
 }
+
+/** A quick tile: icon over its label, the same name the action has everywhere. */
+@Composable
+private fun QuickTile(a: SongAction, modifier: Modifier) {
+    val shape = Radius.Container
+    Column(
+        modifier.heightIn(min = 74.dp).glass(shape)
+            .then(if (a.enabled) Modifier.press(a.row, shape = shape) { if (!a.keepOpen) Sheet.hide(); a.run() } else Modifier.graphicsLayer { alpha = 0.45f })
+            .padding(horizontal = Space.xs, vertical = Space.m),
+        verticalArrangement = Arrangement.spacedBy(Space.s, Alignment.CenterVertically), horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(a.icon, WT.c.on, 22.dp)
+        Txt(a.row, Type.sub.copy(fontWeight = FontWeight.Medium, textAlign = androidx.compose.ui.text.style.TextAlign.Center), lines = 2)
+    }
+}
+
+/** A page inside the song menu's sheet: Back to the menu, then the page's title. */
+@Composable
+private fun BackHeader(title: String, back: () -> Unit) = Row(Modifier.fillMaxWidth().padding(start = Space.xs, end = Space.l).height(Rows.one), verticalAlignment = Alignment.CenterVertically) {
+    Box(Modifier.size(Rows.target).press("Back", onClick = back), contentAlignment = Alignment.Center) { Icon(Icons.Back, WT.c.on, 20.dp) }
+    Txt(title, Type.headline, Modifier.weight(1f))
+}
+
+/** One song-menu action. [id] is what Settings stores; [row] its one name; [value] what it leads to (artist, album, size). */
+class SongAction(
+    val id: String, val row: String, val icon: Ic, val value: String? = null,
+    val enabled: Boolean = true, val keepOpen: Boolean = false, val run: () -> Unit,
+)
+
+/** The song menu's quick tiles, fixed: the three things done most from it (Start radio and the rest are rows under them). */
+private val SONG_TILES = listOf("next", "queue", "playlist")
+
+/** The actions that apply to [t] (YouTube-only ones, downloads, "remove from this playlist" only inside one). [open]: a page in the sheet. */
+@Composable
+private fun songActions(t: Track, playlistId: String?, ctx: android.content.Context, open: (String) -> Unit): List<SongAction> {
+    val yt = t.source == "yt"
+    return buildList {
+        add(SongAction("next", "Play next", Icons.PlayNext) { Playback.playNext(t) })
+        add(SongAction("queue", "Add to queue", Icons.AddToQueue) { Playback.enqueue(t) })
+        if (yt) add(SongAction("radio", "Start radio", Icons.Radio) { Playback.startRadio(t) })
+        add(SongAction("playlist", "Add to playlist", Icons.AddToPlaylist, keepOpen = true) { open("playlist") })
+        if (t.source != "local") {
+            val file = Downloads.file(t)
+            add(when {
+                file.exists() -> SongAction("download", "Remove download", Icons.RemoveDownload, value = mb(file.length()), keepOpen = true) { Downloads.delete(t) }
+                t.id in Downloads.active -> SongAction("download", "Downloading…", Icons.Download, enabled = false) {}
+                else -> SongAction("download", "Download", Icons.Download) { Downloads.download(t) }
+            })
+        }
+        add(SongAction("share", "Share", Icons.Share) { share(ctx, t) })
+        // in Now Playing, for the song playing: its still, low-power screen right away
+        if (NowPlaying.isOpen && t.id == Playback.current?.id) add(SongAction("aod", "Standby mode", Icons.Standby) { com.wetune.ui.player.AlwaysOn.enter() })
+        if (yt) {
+            add(SongAction("artist", "Go to artist", Icons.Artist, value = t.artist.ifBlank { null }) { goTo(t, "Artist") })
+            add(SongAction("album", "Go to album", Icons.Album, value = t.album.ifBlank { null }) { goTo(t, "Album") })
+        }
+        if (playlistId != null) add(SongAction("remove", "Remove from this playlist", Icons.RemoveFromList) { Sync.removeFromPlaylist(playlistId, t) })
+    }
+}
+
+private fun mb(bytes: Long) = "%.1f MB".format(bytes / 1_048_576.0)
+
+private fun sourceName(t: Track) = when (t.source) { "yt" -> "YouTube Music"; "local" -> "On this phone"; "saavn" -> "JioSaavn"; "subsonic" -> "Your server"; else -> t.source }
+
+/** The menu's one-line facts: album · length · source · downloaded or not. */
+private fun songFacts(t: Track) = listOfNotNull(
+    t.album.takeIf { it.isNotBlank() },
+    t.durationMs.takeIf { it > 0 }?.let { "%d:%02d".format(it / 60_000, it / 1000 % 60) },
+    sourceName(t),
+    if (t.source == "local") null else if (Downloads.file(t).exists()) "Downloaded" else "Not downloaded",
+)
 
 /** Android's share sheet with the song: its YouTube Music link when it has one, else its title and artist. */
 private fun share(ctx: android.content.Context, t: Track) {
@@ -132,20 +217,20 @@ private fun share(ctx: android.content.Context, t: Track) {
 /** Song info: what WeTune knows about [t]. */
 @Composable
 private fun SongInfoBody(t: Track) {
-    SheetTitle("Song info")
+
     val file = Downloads.file(t)
-    val source = when (t.source) { "yt" -> "YouTube Music"; "local" -> "On this phone"; "saavn" -> "JioSaavn"; "subsonic" -> "Your server"; else -> t.source }
+    val source = sourceName(t)
     val rows = listOfNotNull(
-        "Title" to t.title, "Artist" to t.artist, t.album.takeIf { it.isNotBlank() }?.let { "Album" to it },
+        "Title" to t.title, (if (t.artistList.size > 1) "Artists" else "Artist") to t.artistLine, t.album.takeIf { it.isNotBlank() }?.let { "Album" to it },
         t.durationMs.takeIf { it > 0 }?.let { "Length" to "%d:%02d".format(it / 60_000, it / 1000 % 60) },
         "Source" to source,
-        if (file.exists()) "Downloaded" to "%.1f MB".format(file.length() / 1_048_576.0) else null,
+        if (file.exists()) "Downloaded" to mb(file.length()) else null,
     )
     rows.forEach { (k, v) ->
-        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = Space.l, vertical = Space.m), horizontalArrangement = Arrangement.spacedBy(Space.l)) {
             // one fixed label column (fits "Downloaded"), so every value starts on the same line
-            Txt(k, Type.body, Modifier.width(104.dp), color = WT.c.onSecondary)
-            Txt(v, Type.body, Modifier.weight(1f), lines = 2)
+            Txt(k, Type.body, Modifier.widthIn(min = 104.dp), color = WT.c.onSecondary)
+            Txt(v, Type.body, Modifier.weight(1f), lines = if (k == "Artists") 4 else 2)
         }
     }
 }
@@ -154,6 +239,10 @@ private fun SongInfoBody(t: Track) {
 private fun goTo(t: Track, kind: String) = appScope.launch {
     val card = withContext(Dispatchers.IO) { runCatching { YouTube.links(t.ref) }.getOrDefault(emptyList()) }.firstOrNull { it.subtitle == kind }
         ?: return@launch toast("No ${kind.lowercase()} page for this song")
+    openPage(card)
+}
+
+private fun openPage(card: com.wetune.sources.Card) {
     if (NowPlaying.isOpen) NowPlaying.close()
     Nav.open(Route.Collection(card))
 }
@@ -162,7 +251,7 @@ private fun goTo(t: Track, kind: String) = appScope.launch {
 @Composable
 fun AddToPlaylistBody(t: Track) {
     val toYouTube = InnerTube.signedIn && t.source == "yt"
-    SheetTitle("Add to playlist")
+
     MenuRow(Icons.Plus, "New playlist") {
         Sheet.show {
             NewPlaylistBody { name ->
@@ -191,97 +280,11 @@ fun NewPlaylistBody(onCreate: (String) -> Unit) {
     Column(Modifier.imePadding()) {
         SheetTitle("New playlist")
         Field(
-            name, { name = it }, "Playlist name", Modifier.padding(horizontal = 20.dp).focusRequester(focus),
+            name, { name = it }, "Playlist name", Modifier.padding(horizontal = Space.l).focusRequester(focus),
             keyboard = KeyboardOptions(imeAction = ImeAction.Done), actions = KeyboardActions(onDone = { done() }),
         )
-        Spacer(Modifier.height(12.dp))
-        BigButton("Create", null, primary = true, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)) { done() }
+        Spacer(Modifier.height(Space.m))
+        BigButton("Create", null, primary = true, modifier = Modifier.fillMaxWidth().padding(horizontal = Space.l)) { done() }
     }
 }
 
-/**
- * Settings › Song menu: which actions are the top buttons (up to three, in the order picked; a fourth replaces the
- * first) and the order of the rest, dragged by their handles like the queue.
- */
-@Composable
-fun SongMenuSettingsBody() {
-    val c = WT.c
-    val names = SongActionNames.toMap()
-    val pills = Settings.songMenuPills.split(',').filter { it in names && it != "remove" }
-    Caption("Top buttons")
-    Group {
-        val pickable = SongActionNames.filter { it.first != "remove" }
-        pickable.forEachIndexed { i, (id, name) ->
-            val n = pills.indexOf(id)
-            GroupRow(name, chevron = false, last = i == pickable.lastIndex, trailing = {
-                androidx.compose.foundation.layout.Box(
-                    Modifier.size(24.dp).clip(androidx.compose.foundation.shape.CircleShape).background(if (n >= 0) c.primary else c.chip),
-                    contentAlignment = Alignment.Center,
-                ) { if (n >= 0) Txt("${n + 1}", Type.sub, color = c.onPrimary) }
-            }) {
-                Settings.songMenuPills = (if (n >= 0) pills - id else (pills + id).takeLast(3)).joinToString(",")
-            }
-        }
-    }
-    Note("Up to three, shown in the order you pick them. Picking a fourth replaces the first.")
-
-    Caption("Menu order")
-    var order by remember { mutableStateOf(songMenuOrder()) }
-    var dragging by remember { androidx.compose.runtime.mutableIntStateOf(-1) }
-    var offset by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    LaunchedEffect(Settings.songMenuOrder) { if (dragging < 0) order = songMenuOrder() } // Reset, or a change elsewhere
-    val rowPx = with(androidx.compose.ui.platform.LocalDensity.current) { 52.dp.toPx() }
-    fun save() { Settings.songMenuOrder = order.joinToString(",") }
-    Group {
-        order.forEachIndexed { i, id ->
-            androidx.compose.runtime.key(id) {
-                val dragged = dragging == i
-                Row(
-                    Modifier.zIndex(if (dragged) 1f else 0f).graphicsLayer { translationY = if (dragged) offset else 0f }
-                        .background(if (dragged) c.surfaceHigh else androidx.compose.ui.graphics.Color.Transparent)
-                        .fillMaxWidth().height(52.dp).padding(start = 16.dp)
-                        .semantics {
-                            customActions = listOfNotNull(
-                                if (i > 0) androidx.compose.ui.semantics.CustomAccessibilityAction("Move up") { order = order.toMutableList().apply { add(i - 1, removeAt(i)) }; save(); true } else null,
-                                if (i < order.lastIndex) androidx.compose.ui.semantics.CustomAccessibilityAction("Move down") { order = order.toMutableList().apply { add(i + 1, removeAt(i)) }; save(); true } else null,
-                            )
-                        },
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f)) {
-                        Txt(names[id] ?: id, Type.body)
-                        if (id in pills) Txt("Top button", Type.sub, color = c.onSecondary)
-                    }
-                    androidx.compose.foundation.layout.Box(
-                        Modifier.size(52.dp).pointerInput(Unit) {
-                            detectDragGestures(
-                                onDragStart = { dragging = order.indexOf(id); offset = 0f },
-                                onDragEnd = { save(); dragging = -1; offset = 0f },
-                                onDragCancel = { save(); dragging = -1; offset = 0f },
-                            ) { ch, d ->
-                                ch.consume()
-                                offset += d.y
-                                val to = (dragging + (offset / rowPx).roundToInt()).coerceIn(0, order.lastIndex)
-                                if (to != dragging) {
-                                    order = order.toMutableList().apply { add(to, removeAt(dragging)) }
-                                    offset -= (to - dragging) * rowPx
-                                    dragging = to
-                                }
-                            }
-                        },
-                        contentAlignment = Alignment.Center,
-                    ) { Icon(Icons.Reorder, c.onSecondary, 18.dp) }
-                }
-            }
-        }
-    }
-    Bullets(
-        "Drag the handles to reorder.",
-        "Actions that don't apply to a song are skipped, like Go to album for a song on your phone.",
-    )
-    Spacer(Modifier.height(16.dp))
-    Group { GroupRow("Reset to default", chevron = false, last = true) { Settings.songMenuOrder = ""; Settings.songMenuPills = "next,like,playlist" } }
-}
-
-@Composable
-private fun Note(text: String) = Txt(text, Type.sub, Modifier.padding(start = 32.dp, end = 32.dp, top = 8.dp), color = WT.c.onSecondary, lines = 3)

@@ -29,7 +29,7 @@ Built from scratch: WeTune isn't a fork or reskin of another player. Every scree
 ### Queue and song menu
 - Swipe a song right to add it to the queue, left to play it next
 - In the queue: swipe to play next or remove, drag to reorder, long-press for the song menu
-- Song menu with Play next, Like, Playlist, Share and Song info; choose its top buttons and reorder the rest in Settings
+- Song menu: Like beside the song, four quick tiles (pick them in Settings), Download, Share, Go to artist and album, Song info
 
 ### Sources
 - YouTube Music

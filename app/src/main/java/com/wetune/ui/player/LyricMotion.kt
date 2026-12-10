@@ -1,6 +1,5 @@
 package com.wetune.ui.player
 
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
@@ -39,17 +38,12 @@ import com.wetune.ui.WT
 import kotlin.math.exp
 import kotlin.math.roundToInt
 
-/** Settings › Lyrics › Animation: how the sung line arrives and how its neighbours sit (see [LyricLine]). */
-val LyricAnims = listOf("focus" to "Focus", "bloom" to "Word bloom", "wipe" to "Wipe", "breath" to "Breath", "classic" to "Classic")
+/** Customize › Lyrics › Animation: how the sung line arrives and how its neighbours sit (see [LyricLine]). */
+val LyricAnims = listOf("focus" to "Focus", "wipe" to "Wipe", "bloom" to "Word bloom")
 
 /** The animation chosen; an unknown saved key reads as Focus. */
 fun lyricAnim(): String = Settings.lyricsAnim.takeIf { k -> LyricAnims.any { it.first == k } } ?: "focus"
 
-/** Breath's slow symmetric curve (and its scroll / roll). */
-internal val BreathEasing = CubicBezierEasing(0.45f, 0f, 0.25f, 1f)
-
-/** Breath's tween: 900 ms, but at most 0.6 × the time to the next line so a quick verse never lags. */
-internal fun breathMs(gapMs: Long): Int = minOf(900L, (gapMs * 0.6).toLong()).coerceAtLeast(120L).toInt()
 
 /** Piecewise linear over d = 0, 1, 2, 3 lines from the sung one (≥ 3: [a3]). */
 internal fun steps(d: Float, a0: Float, a1: Float, a2: Float, a3: Float = a2): Float {
@@ -66,9 +60,6 @@ internal fun focusScale(d: Float) = steps(d, 1f, 0.94f, 0.90f)
 internal fun focusBlur(d: Float) = steps(d, 0f, 1.5f, 3f)
 internal fun focusAlpha(d: Float) = steps(d, 1f, 0.45f, 0.25f, 0.15f)
 
-/** Breath, full lyrics: alpha and scale at [d] lines from the sung one. */
-internal fun breathAlpha(d: Float) = steps(d, 1f, 0.30f, 0.18f)
-internal fun breathScale(d: Float) = 1f - 0.035f * d.coerceIn(0f, 1f)
 
 /**
  * A BlurEffect per 0.25 dp step (up to 3 dp), made once: a moving list never allocates one per frame. Android 12+ only
@@ -125,6 +116,16 @@ private fun wipeBrush(colors: List<Color>, x0: Float, x1: Float, edge: Float, fe
     return object : ShaderBrush() { override fun createShader(size: Size): Shader = shader }
 }
 
+/** When word [i] ends: its own end, or (a TTML span with none) the next word's start, else 300 ms on: never a 0 ms pop. */
+internal fun wordEnd(words: List<Lyrics.Word>, i: Int): Long {
+    val w = words[i]
+    return if (w.endMs > w.ms) w.endMs else words.getOrNull(i + 1)?.ms?.takeIf { it > w.ms } ?: (w.ms + 300)
+}
+
+/** How far word [i] is sung at [t]: 0 before it starts, 1 once it ends, linear between. */
+internal fun wordFrac(words: List<Lyrics.Word>, i: Int, t: Long): Float =
+    ((t - words[i].ms).toFloat() / (wordEnd(words, i) - words[i].ms)).coerceIn(0f, 1f)
+
 /** Where word [i] sits on [l]: its row and its box from its first letter to the next word's (spaces included, no overlap). */
 private class WordBox(val row: Int, val left: Float, val right: Float)
 
@@ -140,14 +141,14 @@ private fun wordBox(l: TextLayoutResult, starts: List<Int>, i: Int, len: Int): W
 }
 
 /**
- * One lyric line in [anim]'s look (Focus, Word bloom, Wipe or Breath; Classic is [Karaoke] / LyricText as before).
+ * One lyric line in [anim]'s look (Focus, Wipe or Word bloom).
  * Everything that moves is read in the draw phase, so nothing recomposes per frame: [near] (0..1: 1 = the sung line,
- * eased on the caller's clock: Focus's spring, Breath's tween, the line's 400 ms dim), [now] (the song's position) for
+ * eased on the caller's clock: Focus's spring, the line's 400 ms dim), [now] (the song's position) for
  * the words. [words]: its word timings when drawn word by word (the [text] is then their joined text), null for line
  * timing only. [startMs] / [nextMs]: this line's start and the next one's (Wipe's line-only fallback). [colors]: the sung
  * line's colours (Settings › Lyrics › Title and sung line), null for White. [lift]: Word bloom's rise (1.5 dp full, 1 dp
  * inline).
- * shortcut: fills run left to right; right-to-left scripts fill in the wrong direction (as Karaoke does today).
+ * shortcut: fills run left to right; right-to-left scripts fill in the wrong direction (as the old Classic fill did).
  */
 @Composable
 internal fun LyricLine(
@@ -188,7 +189,7 @@ internal fun LyricLine(
                             val row = l.getLineForOffset(s)
                             val xs = l.getHorizontalPosition(s, true)
                             val xe = if (l.getLineForOffset((en - 1).coerceAtLeast(s)) == row) l.getHorizontalPosition(en, true) else l.getLineRight(row)
-                            val frac = ((t - w.ms).toFloat() / (w.endMs - w.ms).coerceAtLeast(1)).coerceIn(0f, 1f)
+                            val frac = wordFrac(words, wi, t)
                             var before = 0f
                             for (r in 0 until row) before += l.getLineRight(r) - l.getLineLeft(r)
                             before + (xs - l.getLineLeft(row)) + (xe - xs) * frac
@@ -207,14 +208,14 @@ internal fun LyricLine(
                         }
                     }
                 }
-                "bloom", "breath" -> if (words == null || starts == null) {
-                    // line timing only: Word bloom lifts and colours the whole line; Breath just fades it in
-                    val dy = if (anim == "bloom") -lift.toPx() * k else 0f
+                "bloom" -> if (words == null || starts == null) {
+                    // line timing only: the whole line lifts and colours
+                    val dy = -lift.toPx() * k
                     translate(top = dy) {
                         this@drawWithContent.drawContent()
                         if (brush != null) drawText(l, brush, alpha = k, shadow = androidx.compose.ui.graphics.Shadow.None)
                     }
-                } else drawWords(l, words, starts, text.length, t, k, anim, on, ink, lift.toPx())
+                } else drawWords(l, words, starts, text.length, t, k, on, ink, lift.toPx())
                 else -> { // focus
                     drawContent()
                     if (words != null && starts != null) {
@@ -224,7 +225,7 @@ internal fun LyricLine(
                             val w = words[wi]
                             val s = starts[wi].coerceAtMost(text.length - 1)
                             val en = (starts[wi] + w.text.trimEnd().length).coerceIn(s, text.length)
-                            val frac = ((t - w.ms).toFloat() / (w.endMs - w.ms).coerceAtLeast(1)).coerceIn(0f, 1f)
+                            val frac = wordFrac(words, wi, t)
                             val row = l.getLineForOffset(s)
                             val xs = l.getHorizontalPosition(s, true)
                             val xe = if (l.getLineForOffset((en - 1).coerceAtLeast(s)) == row) l.getHorizontalPosition(en, true) else l.getLineRight(row)
@@ -248,79 +249,44 @@ internal fun LyricLine(
 }
 
 /**
- * Word bloom / Breath, word by word: each word drawn on its own (clipped to its box, so a Hindi vowel sign stays with
- * its letter), its alpha and colour easing in as it starts: Word bloom 40 % → full and up [liftPx] over min(260 ms, the
- * word), the colour stretching from the line start to a 6 dp soft fill edge; Breath 55 % → full and into the colour
- * over 300 ms. [k] eases the line in and out (its lift and colour settle back with the line's dim).
+ * Word bloom, word by word: each word drawn on its own (clipped to its box, so a Hindi vowel sign stays with its
+ * letter), its alpha easing 40 % → full and up [liftPx] over min(260 ms, the word) as it starts, the colour stretching
+ * from the line start to a 6 dp soft fill edge. [k] eases the line in and out (its lift and colour settle back with the
+ * line's dim).
  */
 private fun DrawScope.drawWords(
-    l: TextLayoutResult, words: List<Lyrics.Word>, starts: List<Int>, len: Int, t: Long, k: Float, anim: String,
+    l: TextLayoutResult, words: List<Lyrics.Word>, starts: List<Int>, len: Int, t: Long, k: Float,
     on: Color, ink: List<Color>, liftPx: Float,
 ) {
-    val bloom = anim == "bloom"
-    val rest = 1f + ((if (bloom) 0.4f else 0.55f) - 1f) * k // an unsung word, dimming as the line comes in
-    // Word bloom's fill edge: today's word timing (start of word + progress × its width)
+    val rest = 1f + (0.4f - 1f) * k // an unsung word, dimming as the line comes in
+    // the fill edge: today's word timing (start of word + progress × its width)
     var edgeRow = -1; var edgeX = 0f
-    if (bloom) {
-        val wi = words.indexOfLast { it.ms <= t }
-        if (wi >= 0) wordBox(l, starts, wi, len)?.let { b ->
-            val w = words[wi]
-            val frac = ((t - w.ms).toFloat() / (w.endMs - w.ms).coerceAtLeast(1)).coerceIn(0f, 1f)
-            edgeRow = b.row; edgeX = b.left + (b.right - b.left) * frac
-        }
+    val wi = words.indexOfLast { it.ms <= t }
+    if (wi >= 0) wordBox(l, starts, wi, len)?.let { b ->
+        edgeRow = b.row; edgeX = b.left + (b.right - b.left) * wordFrac(words, wi, t)
     }
     val feather = 6.dp.toPx()
     var brushRow = -2; var rowBrush: Brush? = null
-    val plain = if (ink.size >= 2) Brush.horizontalGradient(ink) else SolidColor(ink.single())
     for (i in words.indices) {
         val b = wordBox(l, starts, i, len) ?: continue
         val w = words[i]
-        val p = if (w.ms > t) 0f else {
-            val span = if (bloom) minOf(260L, (w.endMs - w.ms).coerceAtLeast(1)) else 300L
-            val x = ((t - w.ms).toFloat() / span).coerceIn(0f, 1f)
-            if (bloom) Motion.Decelerate.transform(x) else Motion.Standard.transform(x)
-        }
+        val p = if (w.ms > t) 0f else Motion.Decelerate.transform(((t - w.ms).toFloat() / minOf(260L, wordEnd(words, i) - w.ms)).coerceIn(0f, 1f))
         val a = rest + (1f - rest) * p
-        val dy = if (bloom) -liftPx * p * k else 0f
+        val dy = -liftPx * p * k
         val top = l.getLineTop(b.row); val bottom = l.getLineBottom(b.row)
         clipRect(b.left, top - liftPx, b.right, bottom) {
             translate(top = dy) {
                 drawText(l, on, alpha = a, shadow = androidx.compose.ui.graphics.Shadow.None)
-                if (bloom) {
-                    if (b.row < edgeRow || (b.row == edgeRow)) {
-                        if (brushRow != b.row) {
-                            brushRow = b.row
-                            val x0 = l.getLineLeft(b.row)
-                            rowBrush = if (b.row < edgeRow) fillBrush(ink, x0, l.getLineRight(b.row) + feather, feather) else fillBrush(ink, x0, edgeX + feather, feather)
-                        }
-                        rowBrush?.let { drawText(l, it, alpha = k, shadow = androidx.compose.ui.graphics.Shadow.None) }
+                if (b.row <= edgeRow) {
+                    if (brushRow != b.row) {
+                        brushRow = b.row
+                        val x0 = l.getLineLeft(b.row)
+                        rowBrush = if (b.row < edgeRow) fillBrush(ink, x0, l.getLineRight(b.row) + feather, feather) else fillBrush(ink, x0, edgeX + feather, feather)
                     }
-                } else if (p > 0f) drawText(l, plain, alpha = p * k, shadow = androidx.compose.ui.graphics.Shadow.None)
+                    rowBrush?.let { drawText(l, it, alpha = k, shadow = androidx.compose.ui.graphics.Shadow.None) }
+                }
             }
         }
     }
 }
 
-/**
- * Settings › Lyrics › Animation's live sample: a made-up line sung over and over (four words in 2 s, then a rest) in
- * animation [anim], in the sung line's colours. Classic draws as Focus does for one line (the same hard fill).
- */
-@Composable
-internal fun LyricAnimSample(anim: String, style: TextStyle, modifier: Modifier = Modifier) {
-    val words = remember { listOf("Every ", "word ", "comes ", "alive").mapIndexed { i, w -> Lyrics.Word(i * 500L, i * 500L + 480L, w) } }
-    val text = remember(words) { words.joinToString("") { it.text } }
-    val loop = 3400L
-    val pos = androidx.compose.runtime.produceState(0L) {
-        val start = androidx.compose.runtime.withFrameNanos { it } / 1_000_000
-        while (true) androidx.compose.runtime.withFrameNanos { value = (it / 1_000_000 - start) % loop - 300L }
-    }
-    // in over the first 400 ms, out over the last 400 ms of the loop
-    val near = {
-        val x = pos.value + 300L
-        when { x < 400L -> Motion.Decelerate.transform(x / 400f); x > loop - 400L -> Motion.Decelerate.transform((loop - x) / 400f); else -> 1f }
-    }
-    LyricLine(
-        text, if (Settings.lyricsWords) words else null, style, sungColors(), if (anim == "classic") "focus" else anim,
-        near, pos, "", 0L, 2000L, modifier, lift = 1.dp, maxLines = 1,
-    )
-}

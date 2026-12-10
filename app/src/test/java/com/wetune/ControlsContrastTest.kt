@@ -72,12 +72,12 @@ class ControlsContrastTest {
 
     /**
      * Every card material × background × cover × theme × cover hue: the ink reads on the tint (top and bottom) over every
-     * spot under it (the veiled backdrop, and the cover the frost / seamless blur samples), with no grey scrim added.
+     * spot under it (the veiled backdrop, and the cover the frost blur samples), with no grey scrim added.
      */
     @Test fun everyMaterialReads() {
         val fails = mutableListOf<String>()
         val hues = listOf(null, Color(0xFFFF2D55), Color(0xFF2E7D32), Color(0xFF1E5BFF), Color(0xFFFFD60A))
-        for (m in listOf("frost", "pigment", "seamless")) for ((style, _) in Backdrops) for ((name, cs) in covers) for (dark in listOf(true, false)) for (hue in hues) {
+        for (m in listOf("frost", "pigment")) for ((style, _) in Backdrops) for ((name, cs) in covers) for (dark in listOf(true, false)) for (hue in hues) {
             val at = "$m / $style / $name / ${if (dark) "dark" else "light"} / hue $hue"
             val tone = com.wetune.ui.player.materialTone(m, style, cs, hue, dark)!!
             val under = com.wetune.ui.player.underCard(m, style, cs, dark)
@@ -92,10 +92,13 @@ class ControlsContrastTest {
         assertTrue("${fails.size} fails\n" + fails.take(40).joinToString("\n"), fails.isEmpty())
     }
 
-    @Test fun classicHasNoTone() {
-        assertTrue(com.wetune.ui.player.materialTone("classic", "gradient", covers["light"], null, true) == null)
-        val f = { k: String, sdk: Int -> com.wetune.ui.player.materialFor(k, sdk) }
-        assertTrue(f("frost", 30) == "pigment" && f("frost", 31) == "frost" && f("gone", 34) == "frost" && f("seamless", 26) == "seamless")
+    @Test fun cardOffHasNoToneAndTintReachesSolid() {
+        assertTrue(com.wetune.ui.player.materialTone("none", "gradient", covers["light"], null, true) == null)
+        assertTrue(com.wetune.ui.player.materialFor(30) == "pigment" && com.wetune.ui.player.materialFor(31) == "frost")
+        val solid = com.wetune.ui.player.materialTone("frost", "gradient", covers["pastel"], null, true, tint = 1f)!!
+        assertTrue(solid.top.alpha > 0.99f && solid.bottom.alpha > 0.99f)
+        val clear = com.wetune.ui.player.materialTone("frost", "gradient", covers["pastel"], null, true)!!
+        assertTrue(clear.top.alpha < solid.top.alpha)
     }
 
     @Test fun calmBackdropsNeedNoScrim() {
@@ -112,6 +115,7 @@ class SungColourMigrationTest {
     @Test fun oldValuesKeepTheirMeaning() {
         assertTrue(SungColors.first() == ("cover" to "Gradient"))
         assertTrue(SungColors.any { it == ("white" to "White") })
+        assertTrue(SungColors.size == 4) // gradient, white and two cover colours
         val cs = listOf(Color(0xFFFF2D55), Color(0xFF1A2340), Color(0xFFE8C547), Color(0xFF808080), Color(0xFF2E7D32))
         assertTrue(sungStops("white", cs, Color.Black, true) == null) // plain text
         assertTrue(sungStops("cover", cs, Color.Black, true)!!.size >= 2) // a gradient
