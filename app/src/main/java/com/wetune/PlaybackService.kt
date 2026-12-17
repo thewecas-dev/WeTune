@@ -18,17 +18,21 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.LibraryResult
+import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
-import androidx.media3.session.MediaSessionService
 import androidx.media3.common.Format
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.session.CommandButton
 import androidx.media3.session.SessionCommand
+import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
+import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import com.wetune.sources.Track
 import com.wetune.youtube.InnerTube
 import com.wetune.youtube.Sync
@@ -46,15 +50,16 @@ import org.json.JSONObject
 import java.io.File
 import kotlin.math.pow
 
-/** Owns ExoPlayer + MediaSession: background playback, notification, lock screen, queue persistence. */
+/** Owns ExoPlayer + MediaLibrarySession: background playback, Android Auto browse/search, notification, lock screen, queue persistence. */
 @OptIn(UnstableApi::class)
-class PlaybackService : MediaSessionService() {
+class PlaybackService : MediaLibraryService() {
     private lateinit var player: ExoPlayer
-    private lateinit var session: MediaSession
+    private lateinit var session: MediaLibrarySession
     private val scope = MainScope()
     private var sleepJob: Job? = null
     private var tracking: Pair<String, String>? = null // trackId to YouTube playback-tracking URL
     private var registered: String? = null
+    private var lastBgCounted: String? = null
     private var radioFor: String? = null
     private var retried: String? = null // song already retried once after a playback error
     private val queueFile get() = File(filesDir, "queue.json")
@@ -254,8 +259,7 @@ class PlaybackService : MediaSessionService() {
         player = newPlayer(focus = true)
         Resolver.onUpgrade = { ref -> scope.launch { upgradeToMatch("yt:$ref") } }
         com.wetune.sources.Addons.warmUp() // free add-on servers sleep; wake them before the first song needs one
-        session = MediaSession.Builder(this, player)
-            .setCallback(callback)
+        session = MediaLibrarySession.Builder(this, player, callback)
             .setSessionActivity(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
             .build()
         restoring = true; restoreQueue(); restoring = false
@@ -266,9 +270,25 @@ class PlaybackService : MediaSessionService() {
         scope.launch { androidx.compose.runtime.snapshotFlow { Settings.pauseOnUnplug }.collect { player.setHandleAudioBecomingNoisy(it) } }
         // Automix switched on mid-song (say on the last one): top up the queue now, not only at the next song change
         scope.launch { androidx.compose.runtime.snapshotFlow { Settings.autoplay to Settings.autoplayMix }.collect { (on, _) -> if (on) { radioFor = null; player.currentMediaItem?.track()?.let(::maybeAutoplay) } } }
+        // Keep Android Auto's browsable tabs fresh when library or YouTube Music sync state changes
+        scope.launch {
+            androidx.compose.runtime.snapshotFlow {
+                listOf(Library.liked, Library.downloads, Library.playlists, Sync.liked, Sync.playlists, Sync.albums, Sync.artists)
+            }.collect { notifyAutoBrowseChanged() }
+        }
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo) = session
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession = session
+
+    private fun notifyAutoBrowseChanged() {
+        runCatching {
+            session.notifyChildrenChanged(AutoLibrary.ROOT_ID, 4, null)
+            session.notifyChildrenChanged(AutoLibrary.TAB_HOME, Int.MAX_VALUE, null)
+            session.notifyChildrenChanged(AutoLibrary.TAB_LIBRARY, Int.MAX_VALUE, null)
+            session.notifyChildrenChanged(AutoLibrary.TAB_ALBUMS, Int.MAX_VALUE, null)
+            session.notifyChildrenChanged(AutoLibrary.TAB_PLAYLISTS, Int.MAX_VALUE, null)
+        }
+    }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
         if (Settings.stopOnSwipe) player.pause()
@@ -346,7 +366,22 @@ class PlaybackService : MediaSessionService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             // paused mid-fade (not just buffering the new song): back to one song
-            if (isPlaying) maybeRegister() else { saveQueue(); if (!player.playWhenReady && tail != null) endCrossfade(cancel = true) }
+            if (isPlaying) {
+                maybeRegister()
+                // Record Android Auto / background plays when the phone UI isn't on screen to observe them
+                if (!App.foreground) {
+                    player.currentMediaItem?.track()?.let { t ->
+                        if (lastBgCounted != t.id) {
+                            lastBgCounted = t.id
+                            Settings.addRecent(t)
+                            PlayStats.played(t)
+                        }
+                    }
+                }
+            } else {
+                saveQueue()
+                if (!player.playWhenReady && tail != null) endCrossfade(cancel = true)
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -447,7 +482,16 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    private val callback = object : MediaSession.Callback {
+    private fun <T> ioFuture(fallback: () -> T, block: () -> T): ListenableFuture<T> {
+        val future = SettableFuture.create<T>()
+        scope.launch(Dispatchers.IO) {
+            val result = runCatching(block).getOrElse { fallback() }
+            future.set(result)
+        }
+        return future
+    }
+
+    private val callback = object : MediaLibrarySession.Callback {
         // next / previous from the notification, lock screen or headphone buttons: the same short crossfade as in the app
         @Suppress("DEPRECATION")
         override fun onPlayerCommandRequest(session: MediaSession, controller: MediaSession.ControllerInfo, playerCommand: Int): Int {
@@ -462,7 +506,12 @@ class PlaybackService : MediaSessionService() {
         override fun onConnect(session: MediaSession, controller: MediaSession.ControllerInfo): MediaSession.ConnectionResult =
             MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(
-                    MediaSession.ConnectionResult.DEFAULT_SESSION_COMMANDS.buildUpon().add(SessionCommand(CMD_SLEEP, Bundle.EMPTY)).add(SessionCommand(CMD_LIKE, Bundle.EMPTY)).add(SessionCommand(CMD_RELOAD, Bundle.EMPTY)).add(SessionCommand(CMD_OUTPUT, Bundle.EMPTY)).build()
+                    MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS.buildUpon()
+                        .add(SessionCommand(CMD_SLEEP, Bundle.EMPTY))
+                        .add(SessionCommand(CMD_LIKE, Bundle.EMPTY))
+                        .add(SessionCommand(CMD_RELOAD, Bundle.EMPTY))
+                        .add(SessionCommand(CMD_OUTPUT, Bundle.EMPTY))
+                        .build()
                 )
                 .build()
 
@@ -498,8 +547,105 @@ class PlaybackService : MediaSessionService() {
         // Controllers strip the URI when sending items across; rebuild them from the track stored in the metadata.
         override fun onAddMediaItems(
             session: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>,
-        ): ListenableFuture<MutableList<MediaItem>> =
-            Futures.immediateFuture(mediaItems.map { it.track()?.toMediaItem() ?: it }.toMutableList())
+        ): ListenableFuture<MutableList<MediaItem>> {
+            if (!AutoLibrary.isAutoRequest(mediaItems)) {
+                return Futures.immediateFuture(mediaItems.map { it.track()?.toMediaItem() ?: it }.toMutableList())
+            }
+            return ioFuture(fallback = { mutableListOf() }) {
+                AutoLibrary.resolveAutoPlayback(mediaItems).mediaItems.toMutableList()
+            }
+        }
+
+        override fun onSetMediaItems(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+            mediaItems: MutableList<MediaItem>,
+            startIndex: Int,
+            startPositionMs: Long,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+            if (!AutoLibrary.isAutoRequest(mediaItems)) {
+                val resolved = mediaItems.map { it.track()?.toMediaItem() ?: it }
+                return Futures.immediateFuture(
+                    MediaSession.MediaItemsWithStartPosition(resolved, startIndex, startPositionMs)
+                )
+            }
+            return ioFuture(
+                fallback = { MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET) },
+            ) {
+                AutoLibrary.resolveAutoPlayback(mediaItems)
+            }
+        }
+
+        override fun onPlaybackResumption(
+            mediaSession: MediaSession,
+            controller: MediaSession.ControllerInfo,
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> =
+            ioFuture(
+                fallback = { MediaSession.MediaItemsWithStartPosition(emptyList(), C.INDEX_UNSET, C.TIME_UNSET) },
+            ) {
+                AutoLibrary.loadResumption(queueFile)
+            }
+
+        override fun onGetLibraryRoot(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<MediaItem>> {
+            val (root, baseParams) = AutoLibrary.rootItem()
+            val responseParams = LibraryParams.Builder()
+                .setOffline(baseParams.isOffline)
+                .setSuggested(baseParams.isSuggested)
+                .setRecent(params?.isRecent == true)
+                .setExtras(baseParams.extras)
+                .build()
+            return Futures.immediateFuture(LibraryResult.ofItem(root, responseParams))
+        }
+
+        override fun onGetChildren(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            parentId: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
+            ioFuture(fallback = { LibraryResult.ofItemList(ImmutableList.of(), params) }) {
+                LibraryResult.ofItemList(ImmutableList.copyOf(AutoLibrary.getChildren(parentId, page, pageSize)), params)
+            }
+
+        override fun onGetItem(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            mediaId: String,
+        ): ListenableFuture<LibraryResult<MediaItem>> =
+            ioFuture(fallback = { LibraryResult.ofError(SessionError.ERROR_BAD_VALUE) }) {
+                AutoLibrary.getItem(mediaId)?.let { LibraryResult.ofItem(it, null) }
+                    ?: LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+            }
+
+        override fun onSearch(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<Void>> =
+            ioFuture(fallback = { LibraryResult.ofVoid(params) }) {
+                val count = AutoLibrary.search(query).size
+                session.notifySearchResultChanged(browser, query, count, params)
+                LibraryResult.ofVoid(params)
+            }
+
+        override fun onGetSearchResult(
+            session: MediaLibrarySession,
+            browser: MediaSession.ControllerInfo,
+            query: String,
+            page: Int,
+            pageSize: Int,
+            params: LibraryParams?,
+        ): ListenableFuture<LibraryResult<ImmutableList<MediaItem>>> =
+            ioFuture(fallback = { LibraryResult.ofItemList(ImmutableList.of(), params) }) {
+                LibraryResult.ofItemList(ImmutableList.copyOf(AutoLibrary.getSearchResult(query, page, pageSize)), params)
+            }
     }
 
     /**
