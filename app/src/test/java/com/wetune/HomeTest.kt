@@ -4,11 +4,8 @@ import com.wetune.sources.Card
 import com.wetune.sources.Track
 import com.wetune.ui.distinctCovers
 import com.wetune.ui.Look
-import com.wetune.ui.planHome
-import com.wetune.ui.greeting
 import com.wetune.ui.suggestMood
 import com.wetune.youtube.YouTube
-import com.wetune.ui.withoutSongs
 import com.wetune.ui.rankArtists
 import com.wetune.ui.shelfName
 import com.wetune.youtube.Section
@@ -41,25 +38,6 @@ class HomeTest {
         assertEquals(Look.QuickPicks, look(Section("Mixed", (1..5).map(::t), listOf(p(9)))))
     }
 
-    @Test fun homePlanKeepsFeedOrder() {
-        val blocks = listOf("songs", "playlists", "videos", "artists")
-        val looks = mapOf("songs" to Look.QuickPicks, "playlists" to Look.AlbumCarousel, "videos" to Look.VideoCarousel, "artists" to Look.ArtistCircles)
-        assertEquals(blocks.map { it to looks.getValue(it) }, planHome(blocks) { looks.getValue(it) })
-    }
-
-    @Test fun speedDialAndSongsHaveAPlaceEvenWithoutTheUsualShelves() {
-        fun t(n: Int) = Track("yt", "v$n", "song $n", "someone")
-        fun p(n: Int) = Card("VLPL$n", "playlist $n", "Playlist", null)
-        fun a(n: Int) = Card("UC$n", "artist $n", "Artist", null)
-        // no Speed dial, no Quick picks, no song shelf: playlists, artists, and songs only inside a mixed shelf
-        val feed = listOf(Section("Albums for you", emptyList(), (1..6).map(::p)), Section("Artists", emptyList(), (1..6).map(::a)), Section("Mixed", (1..5).map(::t), listOf(p(9))))
-        assertTrue(com.wetune.ui.anyPicks(feed) != null)
-        assertTrue(!com.wetune.ui.hasSongShelf(feed))
-        val songs = com.wetune.ui.songsFrom(feed)!!
-        assertTrue(songs.tracks.isNotEmpty() && songs.cards.isEmpty())
-        assertEquals(Look.QuickPicks, com.wetune.ui.lookFor(songs))
-    }
-
     @Test fun homeShowsEachSongOnceWhereItCan() {
         fun t(ref: String, title: String, by: String) = Track("yt", ref, title, by)
         val seen = HashSet<String>()
@@ -89,6 +67,10 @@ class HomeTest {
         val relax = listOf("shared", "x1")
         val feelGood = listOf("shared")
         assertEquals(listOf("r1", "x1", "shared", null), distinctCovers(listOf(romance, relax, feelGood, emptyList())))
+        // the same thumbnail at two sizes is one picture: Sad gets its own, not Feel good's at another size
+        val good = listOf("https://lh3.googleusercontent.com/a=w120-h120", "https://lh3.googleusercontent.com/g=w120-h120")
+        val sad = listOf("https://lh3.googleusercontent.com/a=w544-h544", "https://lh3.googleusercontent.com/s=w544-h544")
+        assertEquals(listOf("https://lh3.googleusercontent.com/g=w120-h120", "https://lh3.googleusercontent.com/s=w544-h544"), distinctCovers(listOf(good, sad)))
     }
 
     @Test fun suggestsAMoodForTheTimeOfDay() {
@@ -102,12 +84,6 @@ class HomeTest {
         assertEquals(null, suggestMood(emptyList()))
     }
 
-    @Test fun greetsByTimeOfDay() {
-        assertEquals("Good evening, Vikas", greeting("Vikas M", hour = 19))
-        assertEquals("Good morning", greeting(null, hour = 7))
-        assertEquals("Good night", greeting("  ", hour = 2))
-    }
-
     @Test fun moodFeedIsTheMoodsOwn() {
         // FEmusic_home with the Workout chip's own params: the request music.youtube.com makes when the chip is tapped
         // (signed out, gl=IN, trimmed). Its shelves are the mood's, not the general Home's
@@ -115,13 +91,5 @@ class HomeTest {
         assertEquals(listOf("In the gym", "Cardio", "Outdoor"), s.map { it.title })
         assertEquals("Bollywood Workout", s[0].cards.first().title)
         assertTrue(s.all { it.cards.size == 10 })
-    }
-
-    @Test fun deDupeNeverGuts() {
-        fun t(n: Int) = Track("yt", "v$n", "song $n", "someone")
-        // Played before minus Jump back in's songs: fine while 4+ items stay, skipped when it would leave fewer
-        val again = com.wetune.youtube.Section("Listen again", (1..6).map(::t), emptyList())
-        assertEquals(listOf("v3", "v4", "v5", "v6"), withoutSongs(again, setOf("yt:v1", "yt:v2")).tracks.map { it.ref })
-        assertEquals(6, withoutSongs(again, setOf("yt:v1", "yt:v2", "yt:v3")).tracks.size)
     }
 }

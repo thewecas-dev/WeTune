@@ -21,7 +21,6 @@ object Settings {
     var subsonicPass by Str("subsonic_pass", "")
     var spotifyDc by Str("spotify_dc", "") // the Spotify login cookie (sp_dc), only for Canvas; only ever sent to Spotify
     var theme by Str("theme", "system") // system | light | dark
-    var libraryLayout by Str("library_layout", "list") // list | grid (2 across) | grid3 (3 across)
     var bgWash by Bool("bg_wash", true) // the cover's colour wash at the top of every page (bg_color folded in, see migrate)
     var lyricsRoman by Bool("lyrics_roman", false) // lyrics in Latin letters on every screen (full lyrics: a reading under each line)
     var romanKeep by Str("roman_keep", "") // scripts the reader knows, left as written (comma-separated, see lyricScript): TAMIL,DEVANAGARI,…
@@ -35,29 +34,30 @@ object Settings {
     var npHideStatus by Bool("np2_hide_status", true)
     var npPlayingFrom by Bool("np2_playing_from", true) // "Playing from" (album, playlist, radio…) at the top of Now Playing
     var npVideoCover by Bool("np2_video_cover", true) // the song's Canvas plays in place of the cover (muted, looping)
+    var npCanvasShown by Bool("np2_canvas_shown", true) // Now Playing: the user's last tap, Canvas (true) or the cover, kept for every song and across launches
     var npVideoWifiOnly by Bool("np2_video_wifi_only", true) // ...only on Wi-Fi (saves mobile data)
     var canvasSource by Str("canvas_source", "spotify") // spotify | apple: whose Canvas plays when a song has both
     var npImmersiveAuto by Bool("np2_immersive_auto", false) // ...going in by itself when a song has a Canvas
-    var npImmersiveStyle by Str("np2_immersive_style", "corner") // corner | pill (see immersiveStyleMigration)
+    var npImmersiveStyle by Str("np2_immersive_style", "corner") // unused by the new UI since 2026-12-11 (its full-screen Canvas always shows the mini player); kept so old prefs load
     // Customize's Look (see LOOKS): picking one sets the keys below it; the fine-tunes change them one by one afterwards
     var npLook by Str("np2_look", "poster")
-    var npBackground by Str("np2_background", "gradient") // flow | gradient | blur (older choices map to the nearest; see backgroundMigration)
+    var npBackground by Str("np2_background", "blur") // flow | gradient | blur | black (Midnight) (older choices map to the nearest; see backgroundMigration)
     var recordVariant by Str("np2_record_variant", "centre") // the Record cover: centre (disc) | sleeve
     var coverAspect by Str("np2_cover_aspect", "9:16") // 1:1 | 3:4 | 9:16 | fill (down to the controls) (see aspectMigration)
+    var npCover by Str("np3_cover", "full") // the new Now Playing's cover: full (Full width, melting into the colour below) | square (framed, inset 24) | edge (Edge to edge: top and sides, filling down to the controls)
     var coverStyle by Str("np2_cover_style", "edge") // plain | record | edge (Full width) (see CoverStyles, coverCutMigration)
     var npCardOn by Bool("np2_card_on", true) // the controls card in Vibrant frost; off: no card (np2_card_material / _tint folded in, see migrate)
-    var npFrostTint by IntPref("np2_frost_tint", 0) // Vibrant frost's tint, 0 (the clearest that still reads) .. 100 (solid)
-    var npFrostBlur by IntPref("np2_frost_blur", 58) // Vibrant frost's blur, dp, 0 (none) .. 80
-    var inlineLyrics by IntPref("np2_inline_lyrics", 1) // lines of lyrics under the title, and over the Canvas: 0 (off) | 1 | 3
     var seekStyle by Str("np2_seek", "thick") // thin (Line) | thick | wave | waves (Layered waves) (see seekStyleMigration)
+    var npRoomControls by Str("np5_controls", "centred") // the new Now Playing's controls: centred | capsule | split (NpControls.Style)
     var npControls by Str("np2_controls", "default") // Now Playing control layout: default (Classic) | tiles | capsule | pale (see ControlLayouts)
     var seekColor by Str("np2_seek_color", "theme") // theme (white / black) | cover (the cover's accent tone)
     var titleColor by Str("np2_title_color", "cover") // the Now Playing title: the same choices as the sung line (see titleColorMigration)
     // the lyrics' look (full lyrics and the lines under the title)
     var lyricsAlign by Str("lyrics_align", "start") // start | center
     var lyricsSize by IntPref("lyrics_size", 30) // full lyrics, sp: 24 | 30 | 36
-    var lyricsSung by Str("lyrics_sung", "cover") // the sung line: cover (gradient) | accent | dominant | white (see SungColors)
+    var lyricsSung by Str("lyrics_sung", "cover") // the sung line: cover (gradient) | dominant | accent | primary | white (see NpLook.INKS)
     var lyricsAnim by Str("lyrics_anim", "focus") // the sung line's animation: focus | wipe | bloom (see LyricAnims)
+    var lyricsOthers by Str("lyrics_others", "dim") // the lines not being sung, on the Lyrics page and in Moments: dim | blur
     // the best quality to reach per network: data (≈70 kbps) | high (best YouTube, ≈160 kbps) | max (JioSaavn 320 kbps when found)
     // | lossless (FLAC from the user's add-ons when found).
     // Defaults carry over the older "Play songs from" (play_from) + high-quality switches (wifi_high, mobile_high).
@@ -66,7 +66,8 @@ object Settings {
     var saavnOn by Bool("saavn_on", true) // JioSaavn 320 kbps as a step on the quality ladder (Settings → Sources)
     var saavnRank by IntPref("saavn_rank", 99) // JioSaavn's place among the add-ons in Settings → Sources (0 = first; past the end = after all of them)
     var normalize by Bool("normalize", true)
-    var skipSilence by Bool("skip_silence", true)
+    var skipSilence by Bool("skip_silence", SKIP_SILENCE_DEFAULT)
+    const val SKIP_SILENCE_DEFAULT = false // off (2026-12-12, the user); a saved choice is kept as it was
     var seenVersion by Str("seen_version", "") // the version whose "What's new" was shown (or skipped)
     var updateCheckedDay by Str("update_checked_day", "") // the day (epoch days) GitHub was last asked for a new release
     // the screen while Now Playing is open: sleeps (as the phone does) | on (stays on) | 30 (seconds, then Standby)
@@ -89,6 +90,15 @@ object Settings {
     var recentSearches by Str("recent_searches", "") // newline-separated, newest first
     var recentItems by Str("recent_items", "") // songs played and albums / playlists / artists opened, one recentJson per line, newest first
     var searchPicks by Str("search_picks", "") // the same, but only what was played or opened from Search's results (videos too)
+    // the UI rebuild (ui2)
+    var screenCorner by IntPref("screen_corner", 0) // the screen's corner radius: 0 = the device's value, else dp (picked by eye)
+    var compactNavbar by Bool("compact_navbar", false) // the tabs capsule shows icons only, no labels
+    var npShowLine by Bool("np_show_line", false) // resting Now Playing shows the line being sung
+    var npShowNext by Bool("np_show_next", false) // resting Now Playing shows the next song
+    var standbyHintSeen by Bool("standby_hint_seen", false) // "Long-press the cover for Standby" was shown once
+    var libraryGrid by Bool("library_grid", true) // new UI: Library as a grid of covers (false: a list)
+    var librarySort by Str("library_sort", "recent") // new UI: Library order, recent | name | added
+    var playlistCovers by Str("playlist_covers", "") // new UI: a chosen cover per playlist, "browseId\turl" per line
 
     fun addRecentSearch(q: String) {
         recentSearches = pushRecent(recentSearches.lines().filter { it.isNotBlank() }, q, 6) { it.lowercase() }.joinToString("\n")
@@ -100,6 +110,9 @@ object Settings {
     fun addPick(x: Any) { searchPicks = pushRecent(picks(), x, 20, ::recentKey).joinToString("\n", transform = ::recentJson) }
 
     fun removeRecentSearch(q: String) { recentSearches = recentSearches.lines().filter { it.isNotBlank() && it != q }.joinToString("\n") }
+
+    /** One of [picks] off the list (Search's recents, ×). New UI. */
+    fun removePick(x: Any) { val k = recentKey(x); searchPicks = picks().filter { recentKey(it) != k }.joinToString("\n", transform = ::recentJson) }
 
     /** [recentItems] read back: [Track]s and [Card]s. */
     fun recents(): List<Any> = recentItems.lines().mapNotNull(::recentOf)
@@ -118,7 +131,7 @@ object Settings {
     }
 
     // never written to a settings file: sign-in secrets and what's playing / was searched
-    private val PRIVATE = setOf("seen_version", "update_checked_day", "cookie", "subsonic_pass", "spotify_dc", "radio_seed", "last_from", "recent_searches", "recent_items", "search_picks", "cache_v2")
+    private val PRIVATE = setOf("seen_version", "update_checked_day", "cookie", "subsonic_pass", "spotify_dc", "radio_seed", "last_from", "recent_searches", "recent_items", "search_picks", "cache_v2", "standby_hint_seen", "new_ui")
 
     /** Every setting the user changed (incl. the Now Playing style), minus sign-in secrets and passing state, as JSON. */
     fun exportJson(): String = settingsJson(all.keys.filter { it !in PRIVATE && prefs.contains(it) }.associateWith { prefs.all[it] })
@@ -298,9 +311,9 @@ fun recordVariantMigration(v: String): String = cutTo(v, setOf("centre", "sleeve
 /** Cover shapes: Square, 3:4, Tall 9:16 and Fill the space stay; Phone → 9:16; 4:5, Wide 16:9 and Uncropped → Square. */
 fun aspectMigration(a: String): String = cutTo(a, setOf("1:1", "3:4", "9:16", "fill"), mapOf("device" to "9:16"), "1:1")
 
-/** Backgrounds: Colour flow, Gradient, Blurred art stay; the moving washes → Colour flow, Film → Blurred art, the rest → Gradient. */
+/** Backgrounds: Colour flow, Gradient, Blurred art and Midnight (black) stay; the moving washes → Colour flow, Film → Blurred art, the rest → Gradient. */
 fun backgroundMigration(b: String): String = cutTo(
-    b, setOf("flow", "gradient", "blur"),
+    b, setOf("flow", "gradient", "blur", "black"),
     mapOf("aurora" to "flow", "sweep" to "flow", "ember" to "flow", "glow" to "flow", "mesh" to "flow", "film" to "blur", "frost" to "blur", "blurdark" to "blur", "stripes" to "blur", "video" to "blur"),
     "gradient",
 )
@@ -320,8 +333,8 @@ fun screenCutMigration(s: String): String = cutTo(s, setOf("sleeps", "on", "30")
 /** Lyrics alignment: Left and Centre stay; Right → Left. */
 fun alignMigration(a: String): String = cutTo(a, setOf("start", "center"), emptyMap(), "start")
 
-/** The sung line (and title): Gradient, two cover colours (Accent, Dominant) and White; Vibrant → Accent, Muted → White. */
-fun sungMigration(k: String): String = cutTo(k, setOf("cover", "accent", "dominant", "white"), mapOf("vibrant" to "accent", "muted" to "white"), "cover")
+/** The sung line (and title): Gradient, three cover colours (Dominant, Accent, Primary) and White; Vibrant → Accent, Muted → White. */
+fun sungMigration(k: String): String = cutTo(k, setOf("cover", "accent", "dominant", "primary", "white"), mapOf("vibrant" to "accent", "muted" to "white"), "cover")
 
 /** The title colour: its own saved choice (cut like the sung line), or, when it was never saved, the sung line's. */
 fun titleColorMigration(saved: String?, sung: String): String = sungMigration(saved ?: sung)

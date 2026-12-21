@@ -1,6 +1,8 @@
 package com.wetune
 
 import android.app.PendingIntent
+import coil3.request.allowHardware
+import coil3.toBitmap
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
@@ -10,6 +12,7 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.ResolvingDataSource
@@ -39,6 +42,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -72,10 +77,11 @@ class PlaybackService : MediaSessionService() {
     private val musicAttrs = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
 
     /** A player set up as WeTune plays: its buffering, sources, outputs and the service's listeners. */
-    private fun newPlayer(focus: Boolean): ExoPlayer = ExoPlayer.Builder(this)
-        // start after ~0.7 s of audio instead of 2.5 s; keep a deep buffer once playing
-        .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(15_000, 50_000, 700, 2_000).build())
-        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
+    private fun newPlayer(focus: Boolean): ExoPlayer = ExoPlayer.Builder(this, renderers)
+        // start after 1.5 s of audio (0.7 s started on too thin a buffer and stuttered), 4 s after a rebuffer; a deep buffer once playing
+        // (loading resumes with 50 s left, not 15: the connection left idle is often dead by then, and noticing takes up to 30 s)
+        .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(50_000, 50_000, 1_500, 4_000).build())
+        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource).setLoadErrorHandlingPolicy(RangedSource.Retries()))
         .setAudioAttributes(musicAttrs, focus)
         .setHandleAudioBecomingNoisy(Settings.pauseOnUnplug)
         .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -84,19 +90,88 @@ class PlaybackService : MediaSessionService() {
             setPreferredAudioDevice(outputDevice)
             addListener(listener)
             addAnalyticsListener(audioWatcher)
+            addAnalyticsListener(AudioLog(this, ++playerNo))
         }
+
+    /** Half a second of sound waits in the speaker's own buffer (Media3 1.5's 250 ms ran dry on a short stall; its newer versions use 500 too). */
+    private val renderers by lazy {
+        object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
+            override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+                androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context).setEnableFloatOutput(enableFloatOutput).setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioTrackBufferSizeProvider(androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder().setMinPcmBufferDurationUs(500_000).build())
+                    .setAudioProcessorChain(androidx.media3.exoplayer.audio.DefaultAudioSink.DefaultAudioProcessorChain(arrayOf(), gapsOnly(), androidx.media3.common.audio.SonicAudioProcessor()))
+                    .build()
+        }
+    }
+
+    private var playerNo = 0
+
+    /**
+     * One player's sound in the log (adb logcat -s WeTuneAudio), by its number, so an overlap of two shows. It stays on
+     * the old player through a crossfade, when the other listeners have moved on.
+     */
+    private inner class AudioLog(private val p: ExoPlayer, private val n: Int) : AnalyticsListener {
+        private var seeking = false // a seek buffers too; that's no rebuffer
+        private var seeks = 0
+        private var check: Job? = null
+
+        private fun log(what: String) { AudioTrace.add("p$n${if (p === player) "" else " (old)"} $what") }
+
+        override fun onAudioTrackInitialized(eventTime: AnalyticsListener.EventTime, c: AudioSink.AudioTrackConfig) =
+            log("sink: ${c.sampleRate} Hz, ${Integer.bitCount(c.channelConfig)} ch, encoding ${c.encoding}, buffer ${c.bufferSize} bytes, offload ${c.offload}")
+
+        override fun onAudioInputFormatChanged(eventTime: AnalyticsListener.EventTime, f: Format, r: DecoderReuseEvaluation?) =
+            log("format: ${f.sampleMimeType} ${f.codecs.orEmpty()}, ${f.sampleRate} Hz, ${f.channelCount} ch")
+
+        override fun onIsPlayingChanged(eventTime: AnalyticsListener.EventTime, isPlaying: Boolean) {
+            log("${if (isPlaying) "sounds" else "silent"}: ${p.currentMediaItem?.mediaId} at ${p.currentPosition} ms, speed ${p.playbackParameters.speed}, pitch ${p.playbackParameters.pitch}, skip silence ${p.skipSilenceEnabled}, volume ${p.volume}, ${p.totalBufferedDuration} ms buffered, ${AudioInfo.bandwidthKbps} kbps, players sounding ${listOfNotNull(player, tail).count { it.isPlaying }}")
+            check?.cancel()
+            if (isPlaying) check = scope.launch {
+                // the song's clock against the wall's: ahead = sound skipped or fast, behind = it stalled
+                val from = p.currentPosition; val at = android.os.SystemClock.elapsedRealtime(); val dry = AudioInfo.underruns; val s = seeks
+                lateMax = 0
+                delay(3_000)
+                log("first ${android.os.SystemClock.elapsedRealtime() - at} ms: song moved ${p.currentPosition - from} ms${if (seeks != s) " (with a seek)" else ""}, ${AudioInfo.underruns - dry} underruns, main thread late up to $lateMax ms, volume ${p.volume}")
+            }
+        }
+
+        override fun onPositionDiscontinuity(eventTime: AnalyticsListener.EventTime, old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
+            if (reason == Player.DISCONTINUITY_REASON_SEEK) { seeking = true; seeks++; log("seek ${old.positionMs} → ${new.positionMs} ms") }
+            // INTERNAL: the sound's timestamps jumped without a seek
+            if (reason == Player.DISCONTINUITY_REASON_INTERNAL) log("position jumped ${old.positionMs} → ${new.positionMs} ms")
+        }
+
+        override fun onPlaybackStateChanged(eventTime: AnalyticsListener.EventTime, state: Int) {
+            if (state == Player.STATE_READY) seeking = false
+            // playing ran dry: a rebuffer (counted beside the dropouts in the Audio room)
+            if (state == Player.STATE_BUFFERING && p.playWhenReady && p.currentPosition > 0 && !seeking) {
+                AudioInfo.rebuffers++
+                log("rebuffer: ${p.totalBufferedDuration} ms buffered, ${AudioInfo.bandwidthKbps} kbps, song ${p.currentMediaItem?.mediaId}")
+            }
+        }
+
+        override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime, bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
+            AudioInfo.underruns++
+            log("underrun: buffer $bufferSizeMs ms, $elapsedSinceLastFeedMs ms since last feed, ${p.totalBufferedDuration} ms buffered, main thread last late by $late ms, ${android.os.SystemClock.elapsedRealtime() - lateAt} ms ago")
+        }
+
+        // e.g. UnexpectedDiscontinuityException: samples missing from the stream, heard as a jump ahead
+        override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, e: Exception) = log("sink error: ${e.javaClass.simpleName}: ${e.message?.take(120)}")
+    }
+
+    // how late the main thread ran: the last time it was held up, and the most since a song began to sound
+    private var late = 0L
+    private var lateAt = 0L
+    private var lateMax = 0L
 
     private fun crossfadeTick() {
         val cf = (Settings.crossfade.toIntOrNull() ?: 0) * 1000L
-        if (cf <= 0 || tail != null || !player.isPlaying || player.repeatMode == Player.REPEAT_MODE_ONE || !player.hasNextMediaItem()) return
+        if (cf <= 0 || tail != null || seekJob != null || !player.isPlaying || player.repeatMode == Player.REPEAT_MODE_ONE || !player.hasNextMediaItem()) return
         val d = player.duration
         if (d == C.TIME_UNSET || d < cf * 3) return // short songs play whole
         if (d - player.currentPosition > cf) return
-        startCrossfade((d - player.currentPosition).coerceAtLeast(500))
+        startCrossfade((d - player.currentPosition).coerceAtLeast(500), byHand = false)
     }
-
-    /** Length of the crossfade on a song the user switches to by hand (next, previous, a queue row, a new list). */
-    private val SKIP_FADE = 550L // as long as a seek's fade out + in (250 + 300 ms)
 
     /**
      * A switch the user asked for, done as a short crossfade when "Crossfade when you switch" is on and music is playing.
@@ -104,39 +179,45 @@ class PlaybackService : MediaSessionService() {
      * the caller switches as usual.
      */
     fun switchWithFade(index: Int, list: List<MediaItem>? = null): Boolean {
-        if (Settings.crossfade == "0" || !player.isPlaying) return false // switches fade whenever crossfade is on
+        if (Settings.crossfade == "0") return false // switches fade whenever crossfade is on
         val count = list?.size ?: player.mediaItemCount
         if (index !in 0 until count) return false
-        endCrossfade(cancel = true) // a switch during a fade: the older song stops, the newer one fades out
-        startCrossfade(SKIP_FADE, index, list)
+        if (!player.isPlaying) {
+            if (tail == null || !player.playWhenReady) return false
+            // switched again before the last pick made a sound: the song still heard holds on, for the newest pick
+            xfTo = (list?.get(index) ?: player.getMediaItemAt(index)).mediaId
+            if (list != null) player.setMediaItems(list, index, 0) else player.seekTo(index, 0)
+            player.prepare()
+            return true
+        }
+        fadeJob?.cancel(); fadeJob = null
+        tail?.let(::letGo); tail = null // a switch during a fade: the older song goes quickly, the newer one fades out from where it is
+        startCrossfade(Fades.SKIP, index, list)
         return true
     }
 
-    /** The order songs play in (the shuffled order when shuffle is on), so the new player keeps the same shuffle. */
-    private fun playOrder(p: Player): IntArray {
-        val t = p.currentTimeline; val out = ArrayList<Int>()
-        var i = t.getFirstWindowIndex(true)
-        while (i != C.INDEX_UNSET) { out += i; i = t.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, true) }
-        return out.toIntArray()
-    }
 
     /** [to]: the song to fade into (default: the next one); [list]: a new queue to play instead of the current one. */
-    private fun startCrossfade(fadeMs: Long, to: Int = player.nextMediaItemIndex, list: List<MediaItem>? = null) {
+    private fun startCrossfade(fadeMs: Long, to: Int = player.nextMediaItemIndex, list: List<MediaItem>? = null, byHand: Boolean = true) {
+        seekJob?.cancel(); seekJob = null
         val a = player
         val next = to
         val items = list ?: (0 until a.mediaItemCount).map(a::getMediaItemAt)
         // the same queue keeps its shuffled order; a new one gets a fresh shuffle (as setMediaItems would)
-        val order = if (a.shuffleModeEnabled && list == null) playOrder(a) else null
+        val order = if (a.shuffleModeEnabled && list == null) playOrder(a.currentTimeline, true) else null // so the new player keeps the same shuffle
         val shuffleNew = a.shuffleModeEnabled && list != null
         val from = a.volume
         // the old player leaves the service: its events no longer count, it keeps playing out its song
         a.removeListener(listener); a.removeAnalyticsListener(audioWatcher)
         a.pauseAtEndOfMediaItems = true // it only finishes this song, never moves on through its copy of the queue
         tail = a
+        // the old player keeps only its own song: it never preloads the next one alongside the new player
+        a.removeMediaItems(a.currentMediaItemIndex + 1, a.mediaItemCount); a.removeMediaItems(0, a.currentMediaItemIndex)
         xfTo = items[next].mediaId
+        AudioTrace.add("crossfade to $xfTo: ${if (byHand) "switched by hand" else "the song's end"}, $fadeMs ms")
         val b = newPlayer(focus = false)
         player = b
-        b.volume = 0f
+        level = 0f
         b.repeatMode = a.repeatMode
         // "Start songs at their best part": the next song comes in at it when it's already known
         val startAt = if (Settings.startAtBestPart) items[next].track()?.takeIf { it.source == "yt" }?.let { com.wetune.youtube.BestPart.cached(it.ref)?.jump } ?: 0L else 0L
@@ -147,26 +228,37 @@ class PlaybackService : MediaSessionService() {
         // audio focus moves to the new player (the old one plays on without it for the few seconds left)
         a.setAudioAttributes(musicAttrs, false); b.setAudioAttributes(musicAttrs, true)
         session.player = b
+        if (tail !== a) return // refused the audio focus (a call): already ended
         fadeJob = scope.launch {
-            val start = android.os.SystemClock.elapsedRealtime()
+            var last = android.os.SystemClock.elapsedRealtime(); var waited = 0L; var sounded = 0L; var length = fadeMs
             while (true) {
-                val f = ((android.os.SystemClock.elapsedRealtime() - start) / fadeMs.toFloat()).coerceIn(0f, 1f)
-                // equal-power curves: the pair stays as loud as one song through the overlap; [gain] follows the new song's loudness
-                a.volume = from * kotlin.math.cos(f * Math.PI / 2).toFloat()
-                b.volume = gain * kotlin.math.sin(f * Math.PI / 2).toFloat()
-                if (f >= 1f) break
+                val now = android.os.SystemClock.elapsedRealtime(); val dt = now - last; last = now
+                // the new song loading, then playing; while it stalls after that, both stay as they are
+                if (player.isPlaying) { if (sounded == 0L) length = (a.duration - a.currentPosition).coerceIn(500, maxOf(fadeMs, 500)); sounded += dt }
+                else if (sounded == 0L) waited += dt
+                val (old, new) = Fades.cross(waited, sounded, length, byHand)
+                a.volume = from * old
+                level = new
+                if (sounded >= length) break
                 delay(30)
             }
             fadeJob = null
-            endCrossfade(cancel = false)
+            endCrossfade()
         }
     }
 
     /** Releases the old player (the old song's end) and puts the playing one at its song's loudness. */
-    private fun endCrossfade(cancel: Boolean) {
-        if (cancel) { fadeJob?.cancel(); fadeJob = null }
+    private fun endCrossfade() {
+        if (tail != null) AudioTrace.add("crossfade over")
+        fadeJob?.cancel(); fadeJob = null
         tail?.release(); tail = null
-        player.volume = gain
+        level = 1f
+    }
+
+    /** Releases a player that's still heard, its sound gone in a blink instead of cut. */
+    private fun letGo(p: ExoPlayer) {
+        val from = p.volume
+        scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) { try { ramp(120) { p.volume = from * (1 - it) } } finally { p.release() } }
     }
 
     companion object {
@@ -199,6 +291,18 @@ class PlaybackService : MediaSessionService() {
     /** Next / previous as a short crossfade (see [switchWithFade]); previous past its first seconds restarts the song instead. */
     fun fadeNext(): Boolean = player.hasNextMediaItem() && switchWithFade(player.nextMediaItemIndex)
 
+    private var playedNext = 0 // songs Play next put after this one (the next goes after them); reset when the song changes
+
+    /** With shuffle on, adds [item] where Play next / Add to queue mean in the shuffled order ([queuedOrder]); false otherwise. */
+    fun queueShuffled(item: MediaItem, next: Boolean): Boolean {
+        if (!player.shuffleModeEnabled || player.mediaItemCount == 0) return false
+        val order = queuedOrder(playOrder(player.currentTimeline, true), player.currentMediaItemIndex, playedNext, next)
+        player.addMediaItem(item) // at the list's end, so no index in the order moves
+        player.setShuffleOrder(androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(order, System.nanoTime()))
+        if (next) playedNext++
+        return true
+    }
+
     private var seekJob: Job? = null
 
     /**
@@ -210,24 +314,26 @@ class PlaybackService : MediaSessionService() {
         if (!player.isPlaying || tail != null) return false
         seekJob?.cancel()
         seekJob = scope.launch {
-            try {
-                ramp(player.volume, 0f, 250)
-                player.seekTo(player.currentMediaItemIndex, ms)
-                withTimeoutOrNull(5_000) { while (!player.isPlaying) delay(15) }
-                ramp(0f, gain, 300)
-            } finally {
-                if (tail == null) player.volume = gain // cancelled (another seek, a pause…): never left quiet
-                seekJob = null
-            }
+            val from = level
+            ramp(250) { level = from * (1 - it) }
+            player.seekTo(player.currentMediaItemIndex, ms)
+            sounding.value = false
+            sounding.first { it } // however long it loads, or stays paused: the fade in waits for the sound
+            ramp(300) { level = it }
+            seekJob = null
         }
         return true
     }
 
-    private suspend fun ramp(from: Float, to: Float, ms: Long) {
+    /** The player is making sound (see [listener]). */
+    private val sounding = MutableStateFlow(false)
+
+    /** Runs [step] from 0 to 1 over [ms]. */
+    private suspend fun ramp(ms: Long, step: (Float) -> Unit) {
         val start = android.os.SystemClock.elapsedRealtime()
         while (true) {
-            val f = ((android.os.SystemClock.elapsedRealtime() - start) / ms.toFloat()).coerceIn(0f, 1f)
-            player.volume = from + (to - from) * f
+            val f = Fades.part(android.os.SystemClock.elapsedRealtime() - start, ms)
+            step(f)
             if (f >= 1f) return
             delay(15)
         }
@@ -240,11 +346,29 @@ class PlaybackService : MediaSessionService() {
         // wetune://<source>?r=<ref> is resolved to a real URL on the loader thread, so network calls are fine here.
         // Cache sits under the resolver and is keyed by the real stream (YouTube video+format, JioSaavn file), so two
         // different streams for the same song can never be mixed into one cached file.
-        val cached = CacheDataSource.Factory().setCache(App.cache).setUpstreamDataSourceFactory(OkHttpDataSource.Factory(http))
-            .setCacheKeyFactory { spec -> AudioInfo.cacheKey(spec.uri.toString()) }
-        val upstream = ResolvingDataSource.Factory(cached) { spec ->
-            if (spec.uri.scheme != "wetune") spec
-            else spec.uri.authority!!.let { source -> val ref = spec.uri.getQueryParameter("r")!!; Resolver.streamUrl(source, ref, title = spec.uri.getQueryParameter("t"), artist = spec.uri.getQueryParameter("a"), durationMs = spec.uri.getQueryParameter("d")?.toLongOrNull() ?: 0).let { AudioInfo.resolved("$source:$ref", it); spec.withUri(Uri.parse(it)) } }
+        val upstream = androidx.media3.datasource.DataSource.Factory {
+            // one source per loaded song: it stays on the file it started, at the quality it started (see sameStream)
+            var started: String? = null; var song: Pair<String, String>? = null
+            val high by lazy { Resolver.highQuality() }
+            val cached = CacheDataSource.Factory().setCache(App.cache).setCacheKeyFactory { spec -> AudioInfo.cacheKey(spec.uri.toString()) }
+                .setUpstreamDataSourceFactory {
+                    RangedSource(OkHttpDataSource.Factory(http).createDataSource(), AudioTrace::add) {
+                        AudioTrace.add("address refused (403), asking for a new one")
+                        song?.let { (source, ref) -> Resolver.forget(source, ref) }
+                    }
+                }
+            ResolvingDataSource(cached.createDataSource()) { spec ->
+                if (spec.uri.scheme != "wetune") spec
+                else {
+                    val source = spec.uri.authority!!; val ref = spec.uri.getQueryParameter("r")!!
+                    song = source to ref
+                    val fresh = Resolver.streamUrl(source, ref, high, title = spec.uri.getQueryParameter("t"), artist = spec.uri.getQueryParameter("a"), durationMs = spec.uri.getQueryParameter("d")?.toLongOrNull() ?: 0)
+                    val url = sameStream(started, fresh)
+                    started = url
+                    AudioInfo.resolved("$source:$ref", url)
+                    spec.withUri(Uri.parse(url))
+                }
+            }
         }
         dataSource = DefaultDataSource.Factory(this, upstream)
         if (!Settings.cacheV2) { // entries cached under the old song-id keys may mix streams; drop them once
@@ -256,13 +380,23 @@ class PlaybackService : MediaSessionService() {
         Resolver.onUpgrade = { ref -> scope.launch { upgradeToMatch("yt:$ref") } }
         com.wetune.sources.Addons.warmUp() // free add-on servers sleep; wake them before the first song needs one
         session = MediaSession.Builder(this, player)
+            .setBitmapLoader(NotifArt(this, scope))
             .setCallback(callback)
             .setSessionActivity(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
             .build()
         setMediaNotificationProvider(NotificationIcons(this))
         restoring = true; restoreQueue(); restoring = false
         watchNetwork()
-        scope.launch { while (true) { delay(200); crossfadeTick() } }
+        scope.launch {
+            while (true) {
+                val t = android.os.SystemClock.elapsedRealtime()
+                delay(200)
+                val by = android.os.SystemClock.elapsedRealtime() - t - 200
+                if (by > 100) { late = by; lateAt = t + 200; lateMax = maxOf(lateMax, by); if (player.isPlaying) AudioTrace.add("main thread late by $by ms") }
+                crossfadeTick()
+            }
+        }
+        scope.launch { while (true) { delay(10_000); if (player.isPlaying) saveQueue() } } // the spot, should the process be killed
         // settings the player takes while it runs
         scope.launch { androidx.compose.runtime.snapshotFlow { Settings.skipSilence }.collect { player.skipSilenceEnabled = it } }
         scope.launch { androidx.compose.runtime.snapshotFlow { Settings.pauseOnUnplug }.collect { player.setHandleAudioBecomingNoisy(it) } }
@@ -279,7 +413,7 @@ class PlaybackService : MediaSessionService() {
 
     override fun onDestroy() {
         live = null
-        saveQueue()
+        saveQueue(now = true)
         tail?.release()
         scope.cancel()
         session.release()
@@ -314,8 +448,9 @@ class PlaybackService : MediaSessionService() {
             AudioInfo.offload = audioTrackConfig.offload
         }
 
-        override fun onAudioUnderrun(eventTime: AnalyticsListener.EventTime, bufferSize: Int, bufferSizeMs: Long, elapsedSinceLastFeedMs: Long) {
-            AudioInfo.underruns++
+        override fun onLoadError(eventTime: AnalyticsListener.EventTime, loadEventInfo: androidx.media3.exoplayer.source.LoadEventInfo, mediaLoadData: androidx.media3.exoplayer.source.MediaLoadData, error: java.io.IOException, wasCanceled: Boolean) {
+            // the host only: stream URLs carry tokens
+            AudioTrace.add("load error from ${loadEventInfo.uri.host}: ${error.javaClass.simpleName}: ${error.message?.take(120)}${if (wasCanceled) " (canceled)" else ""}")
         }
 
         override fun onBandwidthEstimate(eventTime: AnalyticsListener.EventTime, totalLoadTimeMs: Int, totalBytesLoaded: Long, bitrateEstimate: Long) {
@@ -325,18 +460,34 @@ class PlaybackService : MediaSessionService() {
 
     private val listener = object : Player.Listener {
         override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+            playedNext = 0
             val t = item?.track() ?: return
             retried = null
-            if (tail != null && item?.mediaId != xfTo) endCrossfade(cancel = true) // skipped elsewhere mid-fade
+            AudioTrace.add("song ${t.id}: skip silence ${Settings.skipSilence}, crossfade ${Settings.crossfade} s, start at best part ${Settings.startAtBestPart}")
+            if (tail != null && item?.mediaId != xfTo) endCrossfade() // skipped elsewhere mid-fade
             startAtBestPart(t, reason)
             // local files and downloads never go through the resolver, so their address is known right away
             item.localConfiguration?.uri?.takeIf { it.scheme != "wetune" }?.let { AudioInfo.resolved(t.id, it.toString()) }
-            normalize(null)
+            // not known yet: the last song's level stays until it is (most songs are turned down, so full volume would be the jump)
+            (if (t.source == "yt") loudness[t.ref] else 0.0)?.let { normalize(it, starting = true) }
+            saveQueue()
+            tracking = null
             if (t.source == "yt") scope.launch {
-                val info = withContext(Dispatchers.IO) { runCatching { YouTube.playerInfo(t.ref) }.getOrNull() }
+                suspend fun info() = withContext(Dispatchers.IO) { runCatching { YouTube.playerInfo(t.ref) }.getOrNull() }
+                val info = info()
+                if (info != null) loudness[t.ref] = info.loudnessDb ?: 0.0
                 if (player.currentMediaItem?.mediaId != t.id) return@launch
-                normalize(info?.loudnessDb)
-                tracking = info?.trackingUrl?.let { t.id to it }
+                normalize(loudness[t.ref] ?: 0.0, starting = false)
+                // a bot check or a network blip left this song without its history link: ask again a few times
+                var url = info?.trackingUrl
+                for (n in 1..3) {
+                    if (url != null) break
+                    delay(5_000L * n)
+                    if (player.currentMediaItem?.mediaId != t.id) return@launch
+                    url = info()?.trackingUrl
+                }
+                if (url == null) android.util.Log.w("WeTune", "history: no tracking link for ${t.title}")
+                tracking = url?.let { t.id to it }
                 maybeRegister()
             }
             maybeAutoplay(t)
@@ -346,10 +497,16 @@ class PlaybackService : MediaSessionService() {
             if (t.source == "yt") scope.launch { delay(3_000); if (player.currentMediaItem?.mediaId == t.id) Resolver.prefetchVersions(t) }
         }
 
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) = saveQueue() // songs added, removed or moved
+
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            // paused mid-fade (not just buffering the new song): back to one song
-            if (isPlaying) maybeRegister() else { saveQueue(); if (!player.playWhenReady && tail != null) endCrossfade(cancel = true) }
+            sounding.value = isPlaying
+            if (isPlaying) maybeRegister() else saveQueue()
         }
+
+        // paused mid-fade, even before the new song sounds, or held by a call: back to one song
+        override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) { if (!playWhenReady && tail != null) endCrossfade() }
+        override fun onPlaybackSuppressionReasonChanged(reason: Int) { if (reason != Player.PLAYBACK_SUPPRESSION_REASON_NONE && tail != null) endCrossfade() }
 
         override fun onPlayerError(error: PlaybackException) {
             android.util.Log.w("WeTune", "player error on ${player.currentMediaItem?.mediaMetadata?.title}: ${error.errorCodeName}", error)
@@ -372,13 +529,31 @@ class PlaybackService : MediaSessionService() {
         }
     }
 
-    /** Like YouTube: songs louder than the target are turned down by their loudnessDb; quiet songs are left alone. */
-    private var gain = 1f // the current song's loudness-matched volume
-    private fun normalize(loudnessDb: Double?) {
-        val over = if (Settings.normalize && loudnessDb != null) loudnessDb.coerceAtLeast(0.0) else 0.0
-        gain = 10.0.pow(-over / 20).toFloat()
-        if (tail == null && seekJob == null) player.volume = gain // mid-crossfade or mid-seek the fade owns the volume; it ends on [gain]
+    // the playing player's volume is [level] (the fades' part, 0..1) x [gain] (its song's loudness), each with one writer
+    private var level = 1f
+        set(v) { field = v; player.volume = v * gain }
+    private var gain = 1f
+        set(v) { field = v; player.volume = level * v }
+    private var gainJob: Job? = null
+    private val loudness = java.util.concurrent.ConcurrentHashMap<String, Double>() // YouTube id to its loudnessDb, this run's
+
+    /**
+     * Like YouTube: songs louder than the target are turned down by their loudnessDb; quiet songs are left alone. At once
+     * before the song sounds ([starting]: it only begins now), else gliding there.
+     */
+    private fun normalize(loudnessDb: Double, starting: Boolean) {
+        val over = if (Settings.normalize) loudnessDb.coerceAtLeast(0.0) else 0.0
+        val to = 10.0.pow(-over / 20).toFloat(); val from = gain
         AudioInfo.gainDb = (-over).toFloat()
+        gainJob?.cancel()
+        if (starting || !player.isPlaying) gain = to
+        AudioTrace.add("loudness: volume ${"%.2f".format(from)} → ${"%.2f".format(to)}${if (starting || !player.isPlaying) "" else ", gliding"}")
+        if (!starting && player.isPlaying && to != from) gainJob = scope.launch { ramp(Fades.GLIDE) { gain = from + (to - from) * it } }
+    }
+
+    /** [ref]'s loudness looked up ahead, so it starts at its level. Blocking. */
+    private fun learnLoudness(ref: String) {
+        if (Settings.normalize && !loudness.containsKey(ref)) loudness[ref] = YouTube.playerInfo(ref).loudnessDb ?: 0.0
     }
 
     // ---- quality: keep stepping up to the chosen maximum ----
@@ -412,8 +587,8 @@ class PlaybackService : MediaSessionService() {
     /** A better connection or a higher ceiling: the songs coming up start at the new level (the playing one isn't swapped). */
     private fun upgradeCurrent(why: String) {
         UpgradeLog.add("level up: $why")
-        val next = player.currentMediaItemIndex + 1
-        if (next < player.mediaItemCount) player.getMediaItemAt(next).let { m -> m.track()?.let { Resolver.forget(it.source, it.ref) }; refreshed(m)?.let { player.replaceMediaItem(next, it) } }
+        val next = player.nextMediaItemIndex // shuffle's next, not the list's
+        if (next != C.INDEX_UNSET && next != player.currentMediaItemIndex) player.getMediaItemAt(next).let { m -> m.track()?.let { Resolver.forget(it.source, it.ref) }; refreshed(m)?.let { player.replaceMediaItem(next, it) } }
         prefetchNext()
     }
 
@@ -422,7 +597,15 @@ class PlaybackService : MediaSessionService() {
         val (id, url) = tracking ?: return
         if (!player.isPlaying || player.currentMediaItem?.mediaId != id || registered == id || !InnerTube.signedIn || !Settings.sendHistory) return
         registered = id
-        scope.launch(Dispatchers.IO) { runCatching { Sync.registerPlayback(url) } }
+        // a failed send used to lose the song for good; try again, and let a later play of it try if all fail
+        scope.launch {
+            for (n in 1..3) {
+                if (withContext(Dispatchers.IO) { runCatching { Sync.registerPlayback(url) }.isSuccess }) return@launch
+                delay(10_000L * n)
+            }
+            android.util.Log.w("WeTune", "history: YouTube didn't take the play")
+            if (registered == id) registered = null
+        }
     }
 
     /** Near the end of the queue, append YouTube's radio for the current song. */
@@ -541,10 +724,10 @@ class PlaybackService : MediaSessionService() {
      * audio only near the end of the current one (for gapless playback).
      */
     private fun prefetchNext() {
-        val here = player.currentMediaItemIndex
+        var i = player.currentMediaItemIndex
         (1..3).forEach { ahead ->
-            val i = here + ahead
-            if (i >= player.mediaItemCount) return
+            i = player.currentTimeline.getNextWindowIndex(i, Player.REPEAT_MODE_OFF, player.shuffleModeEnabled) // the order they'll play in
+            if (i == C.INDEX_UNSET) return
             val uri = player.getMediaItemAt(i).localConfiguration?.uri ?: return@forEach
             if (uri.scheme != "wetune") return@forEach
             val source = uri.authority ?: return@forEach; val ref = uri.getQueryParameter("r") ?: return@forEach
@@ -553,6 +736,7 @@ class PlaybackService : MediaSessionService() {
                 runCatching {
                     if (ahead == 1) Resolver.streamUrl(source, ref, title = title, artist = artist, durationMs = dur)
                     else if (source == "yt" && title != null) Resolver.prepare(ref, title, artist.orEmpty(), dur)
+                    if (ahead == 1 && source == "yt") runCatching { learnLoudness(ref) }
                     if (source == "yt" && Settings.startAtBestPart) com.wetune.youtube.BestPart.of(ref) // ready for its start
                 }
             }
@@ -574,14 +758,28 @@ class PlaybackService : MediaSessionService() {
         )
     }
 
-    private fun saveQueue() {
-        runCatching {
+    /**
+     * The queue, song and spot, so the app reopens where it was even after Android kills the process (no onDestroy then):
+     * on every song change, queue edit, pause and every 10 s of play. The JSON is built here on the main thread (the
+     * player lives there) and written on IO; [now] writes at once (onDestroy, the scope is about to go).
+     */
+    private fun saveQueue(now: Boolean = false) {
+        val s = runCatching {
             val items = JSONArray()
             for (i in 0 until player.mediaItemCount) player.getMediaItemAt(i).track()?.let { items.put(it.toJson()) }
-            queueFile.writeText(
-                JSONObject().put("items", items).put("index", player.currentMediaItemIndex).put("pos", player.currentPosition).toString()
-            )
-        }
+            JSONObject().put("items", items).put("index", player.currentMediaItemIndex).put("pos", player.currentPosition).toString()
+        }.getOrNull() ?: return
+        queueJson = s
+        if (now) writeQueue() else scope.launch(Dispatchers.IO) { writeQueue() }
+    }
+
+    @Volatile private var queueJson: String? = null
+
+    /** Writes the newest saved state (taken under the lock, so an older one never lands last); temp file + rename. */
+    @Synchronized private fun writeQueue() {
+        val s = queueJson ?: return
+        queueJson = null
+        runCatching { val tmp = File(queueFile.path + ".tmp"); tmp.writeText(s); if (!tmp.renameTo(queueFile)) tmp.delete() }
     }
 
     private fun restoreQueue() {
@@ -613,4 +811,60 @@ private class NotificationIcons(context: android.content.Context) : DefaultMedia
                 .setEnabled(b.isEnabled).setCustomIconResId(res).build()
         },
     )
+}
+
+/**
+ * "Skip silence" that takes out real gaps only: over 1.5 s of near silence (-56 dB). Media3's own cuts anything under
+ * -30 dB for 0.1 s, which is the ring between drum strokes: 2.4 s of the first 8 s of "Thaalam Trip" went, heard as choppy and fast.
+ */
+@OptIn(UnstableApi::class)
+internal fun gapsOnly() = androidx.media3.exoplayer.audio.SilenceSkippingAudioProcessor(1_500_000, 0.2f, 2_000_000, 10, 50)
+
+/** The notification's cover: [load] for up to [wait] ms, else [placeholder]. Never blank. Pure, so it's tested. */
+internal suspend fun <T : Any> coverOrPlaceholder(wait: Long, load: suspend () -> T?, placeholder: () -> T): T =
+    withTimeoutOrNull(wait) { load() } ?: placeholder()
+
+/** Covers the back-off of [com.wetune.youtube.ArtFallback] (2 + 5 + 15 + 30 s) and a slow first go. */
+internal const val NOTIF_ART_WAIT = 75_000L
+
+/**
+ * The notification's and lock screen's cover, through the app's image loader like every in-app cover: a failure is tried
+ * again with back-off, smaller links and the video's plain frame ([com.wetune.youtube.ArtFallback]); Media3 puts it in when
+ * it arrives. If it never does (gone, or past [NOTIF_ART_WAIT]): the song's colour, else the app's icon art, never blank.
+ * shortcut: a picture that only arrives after [NOTIF_ART_WAIT] (network back much later) keeps the placeholder till the next song.
+ */
+@OptIn(UnstableApi::class)
+private class NotifArt(private val ctx: android.content.Context, private val scope: kotlinx.coroutines.CoroutineScope) : androidx.media3.common.util.BitmapLoader {
+    private val plain = androidx.media3.datasource.DataSourceBitmapLoader(ctx)
+    override fun supportsMimeType(mimeType: String) = plain.supportsMimeType(mimeType)
+    override fun decodeBitmap(data: ByteArray) = plain.decodeBitmap(data)
+    override fun loadBitmap(uri: Uri) = load(uri, null)
+    override fun loadBitmapFromMetadata(metadata: androidx.media3.common.MediaMetadata): ListenableFuture<android.graphics.Bitmap>? {
+        val uri = metadata.artworkUri
+        if (metadata.artworkData != null || uri == null) return super.loadBitmapFromMetadata(metadata)
+        val art = metadata.extras?.getString("track")?.let { runCatching { Track.fromJson(JSONObject(it)).art }.getOrNull() }
+        return load(uri, art)
+    }
+
+    private fun load(uri: Uri, art: String?): ListenableFuture<android.graphics.Bitmap> {
+        val f = com.google.common.util.concurrent.SettableFuture.create<android.graphics.Bitmap>()
+        scope.launch(Dispatchers.IO) {
+            f.set(coverOrPlaceholder(NOTIF_ART_WAIT, {
+                val r = coil3.SingletonImageLoader.get(ctx).execute(coil3.request.ImageRequest.Builder(ctx).data(uri.toString()).size(PX).allowHardware(false).build())
+                (r as? coil3.request.SuccessResult)?.image?.toBitmap()
+            }) { placeholder(art) })
+        }
+        return f
+    }
+
+    private fun placeholder(art: String?): android.graphics.Bitmap {
+        val b = android.graphics.Bitmap.createBitmap(PH, PH, android.graphics.Bitmap.Config.ARGB_8888)
+        val c = android.graphics.Canvas(b)
+        val tone = com.wetune.ui.CoverTone.cached(art)
+        if (tone != null) c.drawColor(tone or 0xFF000000.toInt())
+        else listOf(R.drawable.ic_launcher_background, R.drawable.ic_launcher_foreground).forEach { androidx.core.content.ContextCompat.getDrawable(ctx, it)?.apply { setBounds(0, 0, PH, PH) }?.draw(c) }
+        return b
+    }
+
+    private companion object { const val PX = 1024; const val PH = 512 }
 }

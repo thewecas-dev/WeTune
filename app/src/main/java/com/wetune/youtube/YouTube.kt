@@ -52,8 +52,21 @@ object YouTube : Source {
         return items(InnerTube.post("search", JSONObject().put("query", query).put("params", params)))
     }
 
-    /** A mood / genre chip at the top of Home ("Energize", "Relax"…): its label and the browse params for its feed. */
-    data class Chip(val title: String, val params: String)
+    /**
+     * A mood / genre chip at the top of Home ("Energize", "Relax"…): its label and the browse params for its feed.
+     * [browseId]: the page the params go to (Home's chips: Home; Moods & genres: its category page; Explore's buttons: their own).
+     */
+    data class Chip(val title: String, val params: String, val browseId: String = "FEmusic_home")
+
+    /** Blocking. A chip's page as shelves: a mood, a genre, New releases, Charts, Podcasts. */
+    fun feed(c: Chip): List<Section> =
+        sections(InnerTube.post("browse", JSONObject().put("browseId", c.browseId).apply { if (c.params.isNotEmpty()) put("params", c.params) }))
+
+    /** Blocking. Explore's top buttons (New releases, Charts, Moods & genres, Podcasts). */
+    fun exploreLinks(): List<Chip> = exploreLinks(InnerTube.post("browse", JSONObject().put("browseId", "FEmusic_explore")))
+
+    /** Blocking. Every mood and genre YouTube Music offers, by group. */
+    fun moodGroups(): List<Pair<String, List<Chip>>> = moodGroups(InnerTube.post("browse", JSONObject().put("browseId", "FEmusic_moods_and_genres")))
 
     /** A page of Home: its sections, the token for the next page (null when none), and the chips offered on it. */
     data class Home(val sections: List<Section>, val token: String?, val chips: List<Chip>)
@@ -126,8 +139,9 @@ object YouTube : Source {
     /** Album, playlist or artist page; follows playlist continuations. */
     fun page(card: Card, maxPages: Int = 50): Page {
         val root = InnerTube.post("browse", JSONObject().put("browseId", card.browseId))
-        val tracks = items(root, setOf(ROW, PANEL, CAROUSEL)).tracks.toMutableList()
-        var token = continuation(findFirst(root, "musicPlaylistShelfRenderer"))
+        val tracks = items(root, setOf(ROW, PANEL, CAROUSEL, MULTI)).tracks.toMutableList()
+        // a podcast show (MPSP…) lists its episodes in a plain shelf, with the next page's token on it
+        var token = continuation(findFirst(root, if (card.browseId.startsWith("MPSP")) SHELF else "musicPlaylistShelfRenderer"))
         var pages = 0
         while (token != null && pages++ < maxPages) {
             val more = InnerTube.post("browse", JSONObject().put("continuation", token))

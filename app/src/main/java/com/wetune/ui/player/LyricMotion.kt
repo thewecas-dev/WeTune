@@ -58,17 +58,14 @@ internal fun steps(d: Float, a0: Float, a1: Float, a2: Float, a3: Float = a2): F
 /** Focus, full lyrics: size, blur (dp) and alpha at [d] lines from the focus. */
 internal fun focusScale(d: Float) = steps(d, 1f, 0.94f, 0.90f)
 internal fun focusBlur(d: Float) = steps(d, 0f, 1.5f, 3f)
-internal fun focusAlpha(d: Float) = steps(d, 1f, 0.45f, 0.25f, 0.15f)
-
-
 /**
- * A BlurEffect per 0.25 dp step (up to 3 dp), made once: a moving list never allocates one per frame. Android 12+ only
+ * A BlurEffect per 0.25 dp step (up to 12 dp), made once: a moving list never allocates one per frame. Android 12+ only
  * (RenderEffect); [rememberBlurSteps] is null below that, and the lines just scale and dim.
  */
 internal class BlurSteps(private val pxPerDp: Float) {
-    private val cache = arrayOfNulls<RenderEffect>(13)
+    private val cache = arrayOfNulls<RenderEffect>(49)
     fun at(dp: Float): RenderEffect? {
-        val i = (dp * 4f).roundToInt().coerceIn(0, 12)
+        val i = (dp * 4f).roundToInt().coerceIn(0, 48)
         if (i == 0) return null
         return cache[i] ?: BlurEffect(i * 0.25f * pxPerDp, i * 0.25f * pxPerDp, TileMode.Decal).also { cache[i] = it }
     }
@@ -154,9 +151,8 @@ private fun wordBox(l: TextLayoutResult, starts: List<Int>, i: Int, len: Int): W
 internal fun LyricLine(
     text: String, words: List<Lyrics.Word>?, style: TextStyle, colors: List<Color>?, anim: String,
     near: () -> Float, now: State<Long>, id: String, startMs: Long, nextMs: Long,
-    modifier: Modifier = Modifier, lift: Dp = 1.5.dp, maxLines: Int = Int.MAX_VALUE,
+    modifier: Modifier = Modifier, lift: Dp = 1.5.dp, maxLines: Int = Int.MAX_VALUE, on: Color = WT.c.on, // [on]: the unsung ink (the new UI passes its own)
 ) {
-    val on = WT.c.on
     val ink = colors ?: listOf(on)
     val brush = remember(colors) { colors?.let { if (it.size >= 2) Brush.horizontalGradient(it) else SolidColor(it.single()) } }
     var layout by remember { mutableStateOf<TextLayoutResult?>(null) }

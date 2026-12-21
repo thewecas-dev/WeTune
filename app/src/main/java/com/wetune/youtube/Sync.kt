@@ -65,6 +65,8 @@ object Sync {
         abstract fun json(): JSONObject
         abstract fun apply()
         abstract fun send()
+        /** The playlist this change edits ("" for others); a local id is swapped for YouTube's once created. */
+        open var pid: String = ""
 
         data class Like(val t: Track, val on: Boolean) : Op() {
             override fun json() = JSONObject().put("k", "like").put("t", t.toJson()).put("on", on)
@@ -83,13 +85,13 @@ object Sync {
             override fun send() { InnerTube.post(if (on) "like/like" else "like/removelike", target("playlistId", saveId.removePrefix("VL"))) }
         }
 
-        data class Add(var pid: String, val t: Track) : Op() {
+        data class Add(override var pid: String, val t: Track) : Op() {
             override fun json() = JSONObject().put("k", "add").put("p", pid).put("t", t.toJson())
             override fun apply() {}
             override fun send() = edit(pid, JSONObject().put("action", "ACTION_ADD_VIDEO").put("addedVideoId", t.ref))
         }
 
-        data class Remove(var pid: String, val t: Track) : Op() {
+        data class Remove(override var pid: String, val t: Track) : Op() {
             override fun json() = JSONObject().put("k", "remove").put("p", pid).put("t", t.toJson()).put("sv", t.setVideoId)
             override fun apply() {}
             override fun send() = edit(pid, JSONObject().put("action", "ACTION_REMOVE_VIDEO").put("removedVideoId", t.ref).put("setVideoId", t.setVideoId))
@@ -106,10 +108,23 @@ object Sync {
             }
         }
 
-        data class Delete(val pid: String) : Op() {
+        data class Delete(override var pid: String) : Op() {
             override fun json() = JSONObject().put("k", "delete").put("p", pid)
             override fun apply() { playlists = playlists.filter { it.browseId != pid } }
             override fun send() { InnerTube.post("playlist/delete", JSONObject().put("playlistId", pid.removePrefix("VL"))) }
+        }
+
+        data class Rename(override var pid: String, val title: String) : Op() {
+            override fun json() = JSONObject().put("k", "rename").put("p", pid).put("title", title)
+            override fun apply() { playlists = playlists.map { if (it.browseId == pid) it.copy(title = title) else it } }
+            override fun send() = edit(pid, JSONObject().put("action", "ACTION_SET_PLAYLIST_NAME").put("playlistName", title))
+        }
+
+        /** Moves the entry [sv] (a setVideoId) to just before entry [before]; null: to the end. */
+        data class Move(override var pid: String, val sv: String, val before: String?) : Op() {
+            override fun json() = JSONObject().put("k", "move").put("p", pid).put("sv", sv).put("before", before)
+            override fun apply() {}
+            override fun send() = edit(pid, JSONObject().put("action", "ACTION_MOVE_VIDEO_BEFORE").put("setVideoId", sv).apply { if (before != null) put("movedSetVideoIdSuccessor", before) })
         }
 
         companion object {
@@ -121,6 +136,8 @@ object Sync {
                     "remove" -> Remove(o.getString("p"), Track.fromJson(o.getJSONObject("t")).copy(setVideoId = o.optString("sv").ifEmpty { null }))
                     "create" -> Create(o.getString("id"), o.getString("title"))
                     "delete" -> Delete(o.getString("p"))
+                    "rename" -> Rename(o.getString("p"), o.getString("title"))
+                    "move" -> Move(o.getString("p"), o.getString("sv"), o.optString("before").ifEmpty { null })
                     else -> null
                 }
             }.getOrNull()
@@ -136,7 +153,7 @@ object Sync {
 
     /** A playlist made offline got its YouTube id: point everything still queued (and the mirror) at it. */
     private fun remap(local: String, real: String) = synchronized(ops) {
-        ops.forEach { if (it is Op.Add && it.pid == local) it.pid = real; if (it is Op.Remove && it.pid == local) it.pid = real }
+        ops.forEach { if (it.pid == local) it.pid = real }
         playlists = playlists.map { if (it.browseId == local) it.copy(browseId = real) else it }
     }
 
@@ -157,11 +174,15 @@ object Sync {
 
     fun addToPlaylist(pid: String, t: Track) = queue(Op.Add(pid, t))
     fun removeFromPlaylist(pid: String, t: Track) = queue(Op.Remove(pid, t))
-    fun createPlaylist(title: String): String = "local-${System.currentTimeMillis()}".also { queue(Op.Create(it, title)) }
+    fun createPlaylist(title: String): String = "local-${java.util.UUID.randomUUID()}".also { queue(Op.Create(it, title)) } // several in one ms (moving device playlists)
+    fun renamePlaylist(pid: String, title: String) = queue(Op.Rename(pid, title))
+    /** Edit mode's new order for your YouTube playlist [old] (songs with their setVideoId), sent as the fewest moves. */
+    fun reorderPlaylist(pid: String, old: List<Track>, new: List<Track>) =
+        moves(old.mapNotNull { it.setVideoId }, new.mapNotNull { it.setVideoId }).forEach { (sv, before) -> queue(Op.Move(pid, sv, before)) }
     fun deletePlaylist(pid: String) {
         if (!pid.startsWith("local-")) return queue(Op.Delete(pid))
         // never reached YouTube: drop its create and everything aimed at it instead of sending anything
-        synchronized(ops) { ops.removeAll { (it is Op.Create && it.id == pid) || (it is Op.Add && it.pid == pid) || (it is Op.Remove && it.pid == pid) }; pending = ops.size }
+        synchronized(ops) { ops.removeAll { (it is Op.Create && it.id == pid) || it.pid == pid }; pending = ops.size }
         Op.Delete(pid).apply()
         save()
     }
@@ -174,10 +195,35 @@ object Sync {
                 when {
                     op is Op.Add && op.pid == pid && out.none { it.ref == op.t.ref } -> out = out + op.t
                     op is Op.Remove && op.pid == pid -> out = out.filter { it.ref != op.t.ref || (op.t.setVideoId != null && it.setVideoId != op.t.setVideoId) }
+                    op is Op.Move && op.pid == pid -> out = move(out, op.sv, op.before)
                 }
             }
         }
         return out
+    }
+
+    /** [list] with the entry [sv] moved to just before entry [before] (null or not found: to the end). */
+    internal fun move(list: List<Track>, sv: String, before: String?): List<Track> {
+        val t = list.firstOrNull { it.setVideoId == sv } ?: return list
+        val rest = list - t
+        val at = rest.indexOfFirst { it.setVideoId == before }.takeIf { before != null && it >= 0 } ?: rest.size
+        return rest.subList(0, at) + t + rest.subList(at, rest.size)
+    }
+
+    /**
+     * Moves (entry, entry it goes before; null = the end) that turn order [old] into [new] (the same entries): one
+     * pass from the front and one from the back, whichever needs fewer (a single drag up or down is one move).
+     */
+    internal fun moves(old: List<String>, new: List<String>): List<Pair<String, String?>> {
+        if (old.toSet() != new.toSet() || old.size != new.size || old.toSet().size != old.size) return emptyList()
+        val front = ArrayList<Pair<String, String?>>(); var cur = old.toMutableList()
+        for (i in new.indices) if (cur[i] != new[i]) { front += new[i] to cur[i]; cur.remove(new[i]); cur.add(i, new[i]) }
+        val back = ArrayList<Pair<String, String?>>(); cur = old.toMutableList()
+        for (i in new.indices.reversed()) if (cur[i] != new[i]) {
+            val next = new.getOrNull(i + 1)
+            back += new[i] to next; cur.remove(new[i]); cur.add(if (next == null) cur.size else cur.indexOf(next), new[i])
+        }
+        return if (back.size < front.size) back else front
     }
 
     // ---- push / pull ------------------------------------------------------------------------------------------
@@ -192,6 +238,7 @@ object Sync {
                 val error = runCatching { op.send() }.exceptionOrNull()
                 if (error == null || (error is InnerTube.HttpError && error.code in 400..499 && error.code !in setOf(401, 408, 429))) {
                     synchronized(ops) { ops.remove(op); pending = ops.size }
+                    if (error != null && op is Op.Create) giveBack(op)
                     save()
                     if (error != null) pullSoon() // YouTube said no: its copy wins
                 } else {
@@ -201,6 +248,17 @@ object Sync {
                 }
             }
         }
+    }
+
+    /**
+     * YouTube refused to make a playlist: everything aimed at it would wait forever (and hold up the queue behind it),
+     * so it's dropped and the songs go back into a playlist on this device instead of being lost.
+     */
+    private suspend fun giveBack(c: Op.Create) {
+        val songs = synchronized(ops) {
+            ops.filterIsInstance<Op.Add>().filter { it.pid == c.id }.map { it.t }.also { ops.removeAll { it.pid == c.id }; pending = ops.size }
+        }
+        withContext(Dispatchers.Main) { com.wetune.Library.keepHere(c.title, songs) }
     }
 
     private fun scheduleRetry(failures: Int) {
@@ -227,6 +285,7 @@ object Sync {
             val a = r.getOrNull()
             if (a == null) { expired = true; return@launch }
             account = a; expired = false
+            withContext(Dispatchers.Main) { com.wetune.Library.moveToYouTube() } // playlists made while signed out
             // a failing async child cancels this launch and goes to the uncaught handler (crash), so each catches its own
             // network error; a list that failed keeps its mirror copy and lastPull stays old, so the next pull retries
             fun <T> fetch(read: () -> T) = async { try { read() } catch (e: IOException) { null } }
@@ -300,7 +359,7 @@ object Sync {
 
     private fun save() = scope.launch { runCatching { write() } }
 
-    private fun write() {
+    @Synchronized private fun write() { // saves run in parallel on IO and share the temp file
         val o = synchronized(ops) {
             JSONObject()
                 .put("account", account?.let { JSONObject().put("name", it.name).put("photo", it.photo) })

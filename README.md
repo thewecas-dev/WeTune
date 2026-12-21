@@ -40,10 +40,11 @@ Built from scratch: WeTune isn't a fork or reskin of another player. Every scree
 - Separate quality limits for Wi-Fi and mobile data
 
 ### Look and feel
-- Two Now Playing styles: Clean (Apple-like) and Expressive (Material)
-- Frosted glass surfaces with adjustable tint and blur
-- Nine backgrounds: Colour flow, Gradient, Blurred art, Full-width cover, Halo, Aurora, Film, Spotlight, Sweep
-- Eight cover styles: Plain, Squircle, Glow, Tilt, Polaroid, Stack, Disc, Sleeve and record, with adjustable size, shape and corners
+- Frosted glass surfaces, the Geist font and hand-drawn icons
+- Three cover styles: Full width, Square and Edge to edge
+- Backgrounds: Gradient, Blurred art, Colour flow and Midnight
+- Control styles: Centred, Capsule and Split, with Line, Thick, Wave and Layered waves seek bars
+- Standby mode: a calm, bright screen for when the phone is resting, in portrait or landscape
 - Light, dark or system theme
 
 ### Privacy

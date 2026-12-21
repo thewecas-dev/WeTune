@@ -15,8 +15,8 @@ android {
         applicationId = "com.wetune"
         minSdk = 26
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.4.0"
+        versionCode = 15
+        versionName = "1.5.0"
     }
     // release key lives outside the project (~/.wetune); its path and password are in local.properties (not committed)
     signingConfigs {
@@ -30,7 +30,7 @@ android {
         // release code (not debuggable, so it runs compiled) signed with the debug key: installs over a debug build to measure jank
         create("perf") { initWith(getByName("release")); signingConfig = signingConfigs.getByName("debug"); matchingFallbacks += "release" }
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true } // BuildConfig.BUILD_TYPE: the release build keeps the system log quiet
     compileOptions {
         isCoreLibraryDesugaringEnabled = true // NewPipeExtractor uses Java 11+ APIs
         sourceCompatibility = JavaVersion.VERSION_17

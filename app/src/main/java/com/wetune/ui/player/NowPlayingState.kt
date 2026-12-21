@@ -149,36 +149,6 @@ object Pages {
 }
 
 /**
- * Customize's live preview of the player ([PlayerPreview]): the panel it shows open (None: Now Playing) and whether it's in
- * immersive view. Provided only there; null in the real player, which reads [NowPlaying] instead.
- */
-@androidx.compose.runtime.Immutable
-class PreviewOf(val panel: NowPlaying.Panel, val immersive: Boolean)
-val LocalPlayerPreview = androidx.compose.runtime.staticCompositionLocalOf<PreviewOf?> { null }
-
-/** The panel open: the preview's own inside Customize's preview, else the real player's. */
-val shownPanel: NowPlaying.Panel @androidx.compose.runtime.Composable get() = LocalPlayerPreview.current?.panel ?: NowPlaying.panel
-
-/** Vertical drag that opens / closes Now Playing, following the finger and settling by fling velocity. [heightPx]: the
- *  drag's span until Now Playing has measured its own ([NowPlaying.dragSpan]). */
-fun androidx.compose.ui.Modifier.sheetDrag(heightPx: Float): androidx.compose.ui.Modifier = pointerInput(heightPx) {
-    val tracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
-    var travelled = 0f // the layer moves under the finger, so track distance dragged, not the position in the layer
-    fun span() = NowPlaying.dragSpan.takeIf { it > 1f } ?: heightPx
-    detectVerticalDragGestures(
-        onDragStart = { tracker.resetTracking(); travelled = 0f },
-        onDragEnd = { NowPlaying.settle(tracker.calculateVelocity().y, span()) },
-        onDragCancel = { NowPlaying.settle(0f, span()) },
-        onVerticalDrag = { change, dy ->
-            change.consume()
-            travelled += dy
-            tracker.addPosition(change.uptimeMillis, androidx.compose.ui.geometry.Offset(0f, travelled))
-            NowPlaying.drag(dy, span())
-        },
-    )
-}
-
-/**
  * Motion B, Parallax (upright): the tabs' row sits above Now Playing. Opening, Now Playing rises 1:1 with the finger
  * from the lid (the mini player, its own top edge) by [span] px; the row drifts up at [ROW]× and dims; the navbar rides
  * the lid, so it leaves through the top with it. p: 0 closed … 1 open.

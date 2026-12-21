@@ -1,9 +1,12 @@
 package com.wetune.youtube
 
+import coil3.getExtra
 import com.wetune.objects
 import com.wetune.sources.Artist
 import com.wetune.sources.Card
 import com.wetune.sources.Track
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -15,6 +18,7 @@ internal const val CARD = "musicTwoRowItemRenderer"
 internal const val PANEL = "playlistPanelVideoRenderer"
 internal const val CAROUSEL = "musicCarouselShelfRenderer"
 internal const val SHELF = "musicShelfRenderer"
+internal const val MULTI = "musicMultiRowListItemRenderer" // a podcast episode
 
 internal val LABELS = setOf("Song", "Video", "Album", "Single", "EP", "Playlist", "Artist", "Episode", "Podcast", "Profile")
 private val DURATION = Regex("^(\\d+:)?\\d+:\\d{2}$")
@@ -111,7 +115,8 @@ fun parseRow(r: JSONObject): Any? {
     val flex = r.optJSONArray("flexColumns").objects().map { it.obj("musicResponsiveListItemFlexColumnRenderer", "text").runs() }
     val first = flex.firstOrNull()?.firstOrNull() ?: return null
     val title = first.optString("text").nonEmpty() ?: return null
-    val rest = flex.drop(1).flatten()
+    // columns have no separator between them: a " • " run marks each edge, so an artist never runs into the plays or album column
+    val rest = flex.drop(1).flatMapIndexed { i, col -> if (i == 0) col else listOf(JSONObject().put("text", " • ")) + col }
     val segs = flex.drop(1).flatMap { segments(it) } // per column: columns have no separator between them
     val art = thumbnail(r.optJSONObject("thumbnail"))
     r.obj("navigationEndpoint", "browseEndpoint")?.optString("browseId").nonEmpty()?.let {
@@ -154,26 +159,60 @@ fun correctedQuery(root: Any?): String? =
     (findFirst(root, "showingResultsForRenderer") as? JSONObject)?.obj("correctedQueryEndpoint", "searchEndpoint")?.optString("query").nonEmpty()
 
 private val ENDPOINTS = listOf("watchEndpoint", "browseEndpoint", "watchPlaylistEndpoint")
+private val LIST_KINDS = listOf("Playlist", "Mix", "Album", "Radio", "EP", "Single")
 
 fun parseCard(c: JSONObject): Any? {
     val title = c.optJSONObject("title").text().nonEmpty() ?: return null
     val sub = c.optJSONObject("subtitle").runs()
     val art = thumbnail(c.optJSONObject("thumbnailRenderer") ?: c.optJSONObject("thumbnail"))
     // the tile's own link, else its overlay's play button or its thumbnail's (some Speed dial tiles carry only those)
-    val nav = listOf(c.opt("navigationEndpoint"), findFirst(c.opt("thumbnailOverlay") ?: c.opt("overlay"), "playNavigationEndpoint"),
+    val links = listOf(c.opt("navigationEndpoint"), findFirst(c.opt("thumbnailOverlay") ?: c.opt("overlay"), "playNavigationEndpoint"),
         findFirst(c.opt("thumbnailRenderer") ?: c.opt("thumbnail"), "navigationEndpoint"))
-        .filterIsInstance<JSONObject>().firstOrNull { n -> ENDPOINTS.any(n::has) } ?: return null
-    nav.obj("watchEndpoint")?.optString("videoId").nonEmpty()?.let {
-        // a length only when the subtitle carries one (Speed dial's tiles mostly don't)
-        val len = segments(sub).firstOrNull { s -> DURATION.matches(s) }?.let(::parseDuration) ?: 0
-        val by = artistsOf(sub)
-        return Track("yt", it, title, by.names(), "", art, len, artists = by)
+        .filterIsInstance<JSONObject>().filter { n -> ENDPOINTS.any(n::has) }
+    val segs = segments(sub)
+    // a page link anywhere wins over a play button: a playlist tile's play button is a watchEndpoint on its first song
+    links.firstNotNullOfOrNull { it.obj("browseEndpoint")?.optString("browseId").nonEmpty() }?.let { return Card(it, title, segs.joinToString(" • "), art) }
+    val nav = links.firstOrNull() ?: return null
+    nav.obj("watchEndpoint")?.let { w ->
+        val list = w.optString("playlistId").nonEmpty()
+        // a playlist, mix or album that only carries "play its first song": keep the list, not the song
+        if (list != null && segs.firstOrNull()?.let { s -> LIST_KINDS.any { s.equals(it, ignoreCase = true) } } == true)
+            return Card("VL$list", title, segs.joinToString(" • "), art)
+        w.optString("videoId").nonEmpty()?.let {
+            // a length only when the subtitle carries one (Speed dial's tiles mostly don't)
+            val len = segs.firstOrNull { s -> DURATION.matches(s) }?.let(::parseDuration) ?: 0
+            val by = artistsOf(sub)
+            return Track("yt", it, title, by.names(), "", art, len, artists = by)
+        }
     }
-    nav.obj("browseEndpoint")?.optString("browseId").nonEmpty()?.let { return Card(it, title, segments(sub).joinToString(" • "), art) }
     // a mix or playlist tile that plays straight away: a playlist card; radio ids (RDAMVM…, RDEM…) have no page, so
     // opening one plays it through `next` instead (Playback.playMix)
     nav.obj("watchPlaylistEndpoint")?.optString("playlistId").nonEmpty()?.let { return Card("VL$it", title, segments(sub).joinToString(" • "), art) }
     return null
+}
+
+/** "31 min", "3 hr 16 min", "45 sec" or "1:02:03" in ms (0 when it's none of these). */
+fun episodeLength(s: String): Long {
+    if (DURATION.matches(s)) return parseDuration(s)
+    fun n(unit: String) = Regex("(\\d+)\\s*$unit").find(s)?.groupValues?.get(1)?.toLong() ?: 0
+    return ((n("hr") * 60 + n("min")) * 60 + n("sec")) * 1000
+}
+
+/**
+ * A podcast episode (a show's page, the Podcasts feed): it plays as a track, the show as its artist.
+ * shortcut: its "2d ago · 31 min" line rides in [Track.album] (rows show it there); give episodes their own field if they get more UI.
+ */
+fun parseEpisode(r: JSONObject): Track? {
+    val id = r.obj("onTap", "watchEndpoint")?.optString("videoId").nonEmpty()
+        ?: (findFirst(r.opt("overlay"), "watchEndpoint") as? JSONObject)?.optString("videoId").nonEmpty() ?: return null
+    val title = r.optJSONObject("title").text().nonEmpty() ?: return null
+    val show = r.optJSONObject("secondTitle").text()
+    val len = segments(r.obj("playbackProgress", "musicPlaybackProgressRenderer", "durationText").runs()).firstOrNull().orEmpty()
+    val sub = segments(r.optJSONObject("subtitle").runs())
+    val views = sub.firstOrNull { it.endsWith(" views", ignoreCase = true) }.orEmpty()
+    val line = listOf(sub.lastOrNull { it != views }.orEmpty(), len).filter { it.isNotEmpty() }.joinToString(" · ")
+    return Track("yt", id, title, show, line, thumbnail(r.optJSONObject("thumbnail")), episodeLength(len), views = views,
+        artists = if (show.isEmpty()) emptyList() else listOf(Artist(show)))
 }
 
 fun parsePanel(p: JSONObject): Track? {
@@ -190,12 +229,13 @@ fun parsePanel(p: JSONObject): Track? {
 
 data class Items(val tracks: List<Track>, val cards: List<Card>)
 
-fun items(node: Any?, keys: Set<String> = setOf(ROW, CARD, PANEL)): Items {
+fun items(node: Any?, keys: Set<String> = setOf(ROW, CARD, PANEL, MULTI)): Items {
     val parsed = findAll(node, keys).mapNotNull { (k, o) ->
         when (k) {
             ROW -> parseRow(o)
             CARD -> parseCard(o)
             PANEL -> parsePanel(o)
+            MULTI -> parseEpisode(o)
             else -> null
         }
     }
@@ -219,8 +259,8 @@ fun sections(root: Any?): List<Section> = findAll(root, setOf(CAROUSEL, SHELF, G
     val wide = findFirst(contents, "aspectRatio") == "MUSIC_TWO_ROW_ITEM_THUMBNAIL_ASPECT_RATIO_RECTANGLE_16_9"
     // each tile in order; a tile in a renderer we don't know by name is read like a two-row card
     val ordered = contents.objects().flatMap { e ->
-        findAll(e, setOf(ROW, CARD, PANEL)).ifEmpty { e.keys().asSequence().mapNotNull { k -> (e.opt(k) as? JSONObject)?.let { k to it } }.toList() }
-    }.mapNotNull { (k, o) -> when (k) { ROW -> parseRow(o); PANEL -> parsePanel(o); else -> parseCard(o) } }
+        findAll(e, setOf(ROW, CARD, PANEL, MULTI)).ifEmpty { e.keys().asSequence().mapNotNull { k -> (e.opt(k) as? JSONObject)?.let { k to it } }.toList() }
+    }.mapNotNull { (k, o) -> when (k) { ROW -> parseRow(o); PANEL -> parsePanel(o); MULTI -> parseEpisode(o); else -> parseCard(o) } }
         .distinctBy { x -> if (x is Track) "t:" + x.id else "c:" + (x as Card).browseId }
     val tracks = it.tracks.ifEmpty { ordered.filterIsInstance<Track>() }
     val cards = it.cards.ifEmpty { ordered.filterIsInstance<Card>() }
@@ -254,18 +294,55 @@ fun homeChips(root: Any?): List<YouTube.Chip> = findAll(root, setOf("chipCloudCh
 fun moodButtons(root: Any?): List<YouTube.Chip> = findAll(root, setOf("musicNavigationButtonRenderer")).mapNotNull { (_, b) ->
     val e = b.obj("clickCommand", "browseEndpoint")?.takeIf { it.optString("browseId") == "FEmusic_moods_and_genres_category" } ?: return@mapNotNull null
     val p = e.optString("params").nonEmpty() ?: return@mapNotNull null
-    b.optJSONObject("buttonText").text().nonEmpty()?.let { YouTube.Chip(it, p) }
+    b.optJSONObject("buttonText").text().nonEmpty()?.let { YouTube.Chip(it, p, MOOD_CATEGORY) }
 }.distinctBy { it.title }
+
+private const val MOOD_CATEGORY = "FEmusic_moods_and_genres_category"
+
+/** Moods & genres, all of them (FEmusic_moods_and_genres): each group's title ("Moods & moments", "Genres") and its buttons. */
+fun moodGroups(root: Any?): List<Pair<String, List<YouTube.Chip>>> = findAll(root, setOf(GRID)).mapNotNull { (_, g) ->
+    moodButtons(g).takeIf { it.isNotEmpty() }?.let { (findFirst(g.opt("header"), "title") as? JSONObject).text() to it }
+}
+
+/** Explore's top buttons ("New releases", "Charts", "Moods & genres", "Podcasts"), each a browse page of its own. */
+fun exploreLinks(root: Any?): List<YouTube.Chip> = findAll(root, setOf("musicNavigationButtonRenderer")).mapNotNull { (_, b) ->
+    val e = b.obj("clickCommand", "browseEndpoint") ?: return@mapNotNull null
+    val id = e.optString("browseId").takeIf { it.startsWith("FEmusic_") && it != MOOD_CATEGORY } ?: return@mapNotNull null
+    b.optJSONObject("buttonText").text().nonEmpty()?.let { YouTube.Chip(it, e.optString("params"), id) }
+}.distinctBy { it.browseId }
 
 /**
  * The same artwork at full size for big displays like Now Playing; lists keep the lighter default. Covers: 1200 px.
  * A video's frame (i.ytimg.com): the largest size, maxresdefault (1280×720); [ArtFallback] steps down when it's missing.
+ * Google covers (lh3 / ggpht): the size part goes to 1200, crop flags kept. JioSaavn: 500×500, its largest.
+ * Subsonic: the server's resize asks for 1200. Anything else (local files, add-ons) is left as it is.
  */
 fun hiRes(url: String?): String? {
     url ?: return null
     YTIMG.find(url)?.let { return frame(it.groupValues[1], YT_SIZES[0]) }
-    return url.replace(Regex("=w[0-9]+-h[0-9]+"), "=w1200-h1200")
+    return when {
+        GOOGLE.containsMatchIn(url) -> url.replace(Regex("=w[0-9]+-h[0-9]+"), "=w1200-h1200").replace(Regex("=s[0-9]+(?=-|$)"), "=s1200")
+        "saavncdn.com/" in url -> url.replace(Regex("""-\d+x\d+(\.\w+)$"""), "-500x500$1")
+        "getCoverArt" in url -> url.replace(Regex("""([?&]size=)\d+""")) { it.groupValues[1] + "1200" }
+        else -> url
+    }
 }
+
+/** The same artwork at a few KB, for the songs a quick skip may pass ([com.wetune.ui2.kit.CoverPages]); null: it comes in one size only. */
+fun tinyArt(url: String): String? {
+    YTIMG.find(url)?.let { return frame(it.groupValues[1], "mqdefault") }
+    return when {
+        GOOGLE.containsMatchIn(url) -> url.replace(Regex("=w[0-9]+-h[0-9]+"), "=w180-h180").replace(Regex("=s[0-9]+(?=-|$)"), "=s180")
+        "saavncdn.com/" in url -> url.replace(Regex("""-\d+x\d+(\.\w+)$"""), "-150x150$1")
+        "getCoverArt" in url -> url.replace(Regex("""([?&]size=)\d+""")) { it.groupValues[1] + "180" }
+        else -> url.takeUnless { it.startsWith("http") } // on the phone: no download
+    }
+}
+
+private val GOOGLE = Regex("""^https?://[^/]*(googleusercontent\.com|ggpht\.com)/""")
+
+/** Above this many pixels on its longer side a picture loads at [hiRes]; smaller ones keep the light default (w544, hqdefault). */
+const val HI_RES_PX = 544
 
 /** A video's thumbnail (16:9 frame) rather than a song's square cover. */
 fun isVideoArt(url: String?) = url != null && YTIMG.containsMatchIn(url)
@@ -283,18 +360,75 @@ fun smallerYtimg(url: String): String? {
     return if (i < 0 || i == YT_SIZES.lastIndex) null else frame(m.groupValues[1], YT_SIZES[i + 1])
 }
 
-/** Not every video has every frame size: a missing one (404) loads the next size down; misses are remembered. */
+/** A picture drawn at [w] × [h] px (≤ 0: size unknown) loads at [hiRes] when it's bigger than the default serves. */
+fun artFor(url: String, w: Int, h: Int): String = if (maxOf(w, h) > HI_RES_PX) hiRes(url) ?: url else url
+
+/**
+ * The links to try in turn: [first], each smaller frame not known [missing], the [original] link itself, and last, for a video,
+ * the plain frame every video has: YouTube's own link to it can be signed, and stop working.
+ */
+fun artTries(first: String, original: String, missing: (String) -> Boolean = { false }): List<String> =
+    (generateSequence(first, ::smallerYtimg).filterNot(missing) + original + listOfNotNull(YTIMG.find(original)?.let { frame(it.groupValues[1], YT_SIZES.last()) })).distinct().toList()
+
+/** [url] failed with [e] for good: the server says it isn't there, or it's a file on the phone. Offline isn't: Coil then asks for its stored copy only, which fails as a 504. */
+fun artGone(url: String, e: Throwable): Boolean =
+    !url.startsWith("http") || (e as? coil3.network.HttpException)?.response?.code.let { it == 404 || it == 410 }
+
+/**
+ * [load] (true: again) until [done]: after each of [waits], or at once when [net] changes (the network is back, which starts the
+ * waits over); past the last it waits for that alone. Cancelled with the picture's place on screen.
+ */
+suspend fun <T> keepLoading(net: kotlinx.coroutines.flow.StateFlow<Int>, waits: List<Long>, hold: () -> Long, done: (T) -> Boolean, load: suspend (Boolean) -> T): T {
+    var n = 0
+    var again = false
+    while (true) {
+        val seen = net.value
+        load(again).let { if (done(it)) return it }
+        again = true
+        val back = waits.getOrNull(n++).let { w -> if (w == null) net.first { it != seen } else kotlinx.coroutines.withTimeoutOrNull(w) { net.first { it != seen } } }
+        if (back != null) n = 0
+        while (true) kotlinx.coroutines.delay(hold().takeIf { it > 0 } ?: break)
+    }
+}
+
+/**
+ * Every picture the app loads: a big one (Now Playing, Standby, headers, the Home hero…) gets its high-res link
+ * ([artFor], from the size it's drawn at), small rows and tiles keep the light one. Not every video has every frame
+ * size: a missing one (404) loads the next size down, then the original link; misses are remembered. Any other failure
+ * (offline, a timeout, a busy server) is tried again while the picture is still wanted ([keepLoading]): Coil itself never does.
+ */
 object ArtFallback : coil3.intercept.Interceptor {
+    /** Called when the first go failed and the picture is being waited for. */
+    val Waiting = coil3.Extras.Key<(() -> Unit)?>(default = null)
+    /** One go only, for work that holds others up. */
+    val Once = coil3.Extras.Key(default = false)
+
+    private val WAITS = listOf(2_000L, 5_000L, 15_000L, 30_000L)
+    private val net = kotlinx.coroutines.flow.MutableStateFlow(0)
+    fun networkBack() = net.update { it + 1 }
+    /** How long (ms) another go at this picture should still keep out of the way. */
+    @Volatile var hold: (String) -> Long = { 0L }
+
     private val missing = java.util.Collections.synchronizedSet(HashSet<String>())
+
     override suspend fun intercept(chain: coil3.intercept.Interceptor.Chain): coil3.request.ImageResult {
-        var url = chain.request.data as? String ?: return chain.proceed()
-        while (url in missing) url = smallerYtimg(url) ?: break
-        var result = chain.withRequest(chain.request.newBuilder().data(url).build()).proceed()
-        while (result is coil3.request.ErrorResult) {
-            val next = smallerYtimg(url) ?: break
-            missing += url; url = next
-            result = chain.withRequest(chain.request.newBuilder().data(url).build()).proceed()
+        val original = chain.request.data as? String ?: return chain.proceed()
+        if (chain.request.getExtra(Once)) return load(chain, original, false).first
+        return keepLoading(net, WAITS, { hold(original) }, { (r, gone) -> (r !is coil3.request.ErrorResult || gone).also { if (!it) chain.request.getExtra(Waiting)?.invoke() } }) { load(chain, original, it) }.first
+    }
+
+    /** One go at every link, and whether a failure is for good. [again]: past the stored copy, in case that's what is broken. */
+    private suspend fun load(chain: coil3.intercept.Interceptor.Chain, original: String, again: Boolean): Pair<coil3.request.ImageResult, Boolean> {
+        val px = { d: coil3.size.Dimension -> (d as? coil3.size.Dimension.Pixels)?.px ?: 0 }
+        val tries = artTries(artFor(original, px(chain.size.width), px(chain.size.height)), original) { it in missing }
+        var result: coil3.request.ImageResult? = null
+        var gone = true
+        for (url in tries) {
+            val r = chain.withRequest(chain.request.newBuilder().data(url).apply { if (again) diskCachePolicy(coil3.request.CachePolicy.WRITE_ONLY) }.build()).proceed()
+            result = r
+            if (r !is coil3.request.ErrorResult) return r to false
+            if (!artGone(url, r.throwable)) gone = false else if (url != original) missing += url
         }
-        return result
+        return result!! to gone // tries always holds the original
     }
 }

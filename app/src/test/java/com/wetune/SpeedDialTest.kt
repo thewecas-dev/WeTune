@@ -55,12 +55,6 @@ class SpeedDialTest {
         assertEquals("VLRDTMAK5uy_r", (s.ordered[3] as Card).browseId)
     }
 
-    @Test fun everyTileShowsInPagesOfSixInOrder() {
-        val pages = com.wetune.ui.dialPages((1..14).toList())
-        assertEquals(listOf(6, 6, 2), pages.map { it.size })
-        assertEquals((1..14).toList(), pages.flatten())
-    }
-
     @Test fun shelfOfOnlyAnotherRendererIsStillASection() {
         val other = """{"musicSomeNewTileRenderer":{"title":{"runs":[{"text":"A"}]},"navigationEndpoint":{"watchEndpoint":{"videoId":"v1"}}}}"""
         val root = JSONObject("""{"contents":[{"gridRenderer":{"header":{"gridHeaderRenderer":{"title":{"runs":[{"text":"Speed dial"}]}}},"items":[$other]}}]}""")

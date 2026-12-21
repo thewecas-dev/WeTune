@@ -33,7 +33,7 @@ class CustomizationMigrationTest {
     }
 
     @Test fun backgroundsCutToThree() {
-        listOf("gradient", "blur", "flow").forEach { assertEquals(it, backgroundMigration(it)) }
+        listOf("gradient", "blur", "flow", "black").forEach { assertEquals(it, backgroundMigration(it)) }
         listOf("aurora", "sweep", "glow").forEach { assertEquals("flow", backgroundMigration(it)) }
         assertEquals("blur", backgroundMigration("film"))
         listOf("tone", "halo", "spotlight", "edge").forEach { assertEquals("gradient", backgroundMigration(it)) }
@@ -49,7 +49,7 @@ class CustomizationMigrationTest {
         assertEquals("start", alignMigration("end"))
         assertEquals("accent", sungMigration("vibrant"))
         assertEquals("white", sungMigration("muted"))
-        listOf("cover", "accent", "dominant", "white").forEach { assertEquals(it, sungMigration(it)) }
+        listOf("cover", "accent", "dominant", "primary", "white").forEach { assertEquals(it, sungMigration(it)) }
         assertEquals("cover", sungMigration("gone"))
         // the title colour: never saved → the sung line's; saved → its own, cut like the sung line
         assertEquals("dominant", titleColorMigration(null, "dominant"))

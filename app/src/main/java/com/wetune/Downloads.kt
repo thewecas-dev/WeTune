@@ -40,27 +40,39 @@ object Downloads {
     }
 
     private suspend fun fetch(t: Track) {
-        val url = Resolver.streamUrl(t.source, t.ref, high = true)
+        var url = Resolver.streamUrl(t.source, t.ref, high = true)
         val f = file(t)
         f.parentFile!!.mkdirs()
         val tmp = File(f.path + ".part")
-        http.newCall(Request.Builder().url(url).header("User-Agent", UA).build()).execute().use { r ->
-            if (!r.isSuccessful) throw IOException("Download failed (${r.code})")
-            val body = r.body!!
-            val total = body.contentLength().takeIf { it > 0 }
-            var done = 0L; var shown = -1
-            tmp.outputStream().use { out ->
-                body.byteStream().use { inp ->
-                    val buf = ByteArray(64 * 1024)
-                    while (true) {
-                        val n = inp.read(buf); if (n < 0) break
-                        out.write(buf, 0, n); done += n
-                        val pct = if (total != null) (done * 100 / total).toInt() else -1
-                        if (pct >= 0 && pct != shown) { shown = pct; withContext(Dispatchers.Main) { progress = progress + (t.id to pct / 100f) } }
-                    }
-                }
+        var body: okhttp3.ResponseBody? = null
+        // YouTube turns some addresses down partway (403): the rest of the same file then comes from a new one
+        fun open(range: String?) {
+            for (n in 1..4) {
+                val r = http.newCall(Request.Builder().url(url).header("User-Agent", UA).apply { if (range != null) header("Range", range) }.build()).execute()
+                if (r.isSuccessful) { body = r.body!!; return }
+                r.close()
+                if (r.code != 403 || n == 4) throw IOException("Download failed (${r.code})")
+                Resolver.forget(t.source, t.ref)
+                url = sameStream(url, Resolver.streamUrl(t.source, t.ref, high = true))
             }
         }
+        val size = youtubeSize(url)
+        // YouTube's in pieces, at full speed (see RangedSource)
+        val pieces = size?.let { Pieces(it, { at, n -> open("bytes=$at-${at + n - 1}") }, { b, o, n -> body!!.byteStream().read(b, o, n) }, { body!!.close() }) }
+        try {
+            if (pieces != null) pieces.next() else open(null)
+            val total = size ?: body!!.contentLength().takeIf { it > 0 }
+            var done = 0L; var shown = -1
+            tmp.outputStream().use { out ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val n = pieces?.read(buf, 0, buf.size) ?: body!!.byteStream().read(buf); if (n < 0) break
+                    out.write(buf, 0, n); done += n
+                    val pct = if (total != null) (done * 100 / total).toInt() else -1
+                    if (pct >= 0 && pct != shown) { shown = pct; withContext(Dispatchers.Main) { progress = progress + (t.id to pct / 100f) } }
+                }
+            }
+        } finally { body?.close() }
         if (!tmp.renameTo(f)) throw IOException("Couldn't save the download")
     }
 

@@ -33,6 +33,9 @@ object PlayStats {
     /** How many times [id] has played on this phone (0 when never). */
     fun count(id: String): Int = map[id]?.n ?: 0
 
+    /** Every song counted here (Moments picks the ones you play a lot). */
+    fun entries(): List<Entry> = map.values.toList()
+
     /** Top picks: your plays here and your YouTube Music [history], best first; [fill] tops it up when there's too little. */
     fun topPicks(history: List<Track>, fill: List<Track>, now: Long = System.currentTimeMillis()): List<Track> =
         rankPicks(map.values.toList(), history, fill, now)

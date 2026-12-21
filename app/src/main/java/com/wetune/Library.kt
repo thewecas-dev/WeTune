@@ -79,6 +79,34 @@ object Library {
 
     fun addTo(name: String, t: Track) = update(name) { it + t }
     fun removeFrom(name: String, t: Track) = update(name) { list -> list.filter { it.id != t.id } }
+    fun setTracks(name: String, tracks: List<Track>) = update(name) { tracks } // new UI: edit mode's reorder and Undo
+    fun rename(from: String, to: String) { // new UI: edit mode
+        if (to.isBlank() || playlists.any { it.name == to }) return
+        playlists = playlists.map { if (it.name == from) it.copy(name = to) else it }
+        save()
+    }
+
+    private val stayHere = HashSet<String>() // YouTube refused to make these this run: don't offer them again
+
+    /**
+     * Signed in: playlists made here while signed out move to YouTube Music, songs and all (through Sync's queue, so
+     * offline is fine). A playlist with songs from other sources (files, JioSaavn…) stays here: YouTube can't hold them.
+     */
+    fun moveToYouTube() {
+        if (!InnerTube.signedIn) return
+        val (move, keep) = playlists.partition { p -> p.name !in stayHere && p.tracks.all { it.source == "yt" } }
+        if (move.isEmpty()) return
+        move.forEach { p -> val pid = Sync.createPlaylist(p.name); p.tracks.forEach { Sync.addToPlaylist(pid, it) } }
+        playlists = keep
+        save()
+    }
+
+    /** A playlist YouTube wouldn't make: its songs come back here. */
+    fun keepHere(name: String, songs: List<Track>) {
+        stayHere += name
+        if (playlists.none { it.name == name }) playlists = playlists + Playlist(name, emptyList())
+        update(name) { have -> have + songs.filter { s -> have.none { it.id == s.id } } }
+    }
 
     private fun update(name: String, change: (List<Track>) -> List<Track>) {
         playlists = playlists.map { if (it.name == name) it.copy(tracks = change(it.tracks)) else it }

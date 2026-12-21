@@ -28,7 +28,7 @@ object AudioInfo {
     fun urlFor(id: String): String? = urls[id] ?: prefs.getString(id, null)
 
     /**
-     * Cache key for a stream address: YouTube by video + format (its URLs change every time, the content doesn't),
+     * Cache key for a stream address: YouTube by the file itself (its URLs change every time, the content doesn't),
      * everything else by host + path without the query (expiring tokens).
      */
     fun cacheKey(url: String): String = streamCacheKey(url)
@@ -51,6 +51,7 @@ object AudioInfo {
     var outBufferBytes by mutableIntStateOf(0)
     var offload by mutableStateOf(false)
     var underruns by mutableIntStateOf(0)
+    var rebuffers by mutableIntStateOf(0) // playback stalled for data while it should have been playing
     // network
     var bandwidthKbps by mutableLongStateOf(0)
 
@@ -171,7 +172,8 @@ private val volatileParams = setOf(
 )
 
 /**
- * Cache key for a stream address. YouTube: video + format (its URLs change every time, the content doesn't).
+ * Cache key for a stream address. YouTube: the file's upload stamp, size and format (its URLs, the id in them included,
+ * change with every lookup, the content doesn't).
  * Everything else: host + path + the query parameters that pick the file (e.g. Qobuz's ?eid=…&fmt=…, where every
  * song shares the same path), without the signature and expiry ones.
  */
@@ -179,9 +181,19 @@ fun streamCacheKey(url: String): String {
     val u = runCatching { java.net.URI(url) }.getOrNull() ?: return url
     val query = u.rawQuery.orEmpty().split('&').filter { it.isNotBlank() }.map { it.substringBefore('=') to it.substringAfter('=', "") }
     if (u.host?.endsWith("googlevideo.com") == true) {
-        val id = query.firstOrNull { it.first == "id" }?.second; val itag = query.firstOrNull { it.first == "itag" }?.second
+        fun q(k: String) = query.firstOrNull { it.first == k }?.second
+        val id = q("id"); val itag = q("itag"); val stamp = q("lmt"); val size = q("clen")
+        if (stamp != null && size != null && itag != null) return "gv:$stamp:$size:$itag"
         if (id != null && itag != null) return "gv:$id:$itag"
     }
     val keep = query.filter { it.first.lowercase() !in volatileParams }.sortedBy { it.first }.joinToString("&") { "${it.first}=${it.second}" }
     return "${u.scheme}://${u.host}${u.rawPath}" + if (keep.isEmpty()) "" else "?$keep"
 }
+
+/**
+ * The address to go on reading a song from, when its player opens it again partway (a seek, a dropped connection):
+ * the fresh one only if it's the same file, else the one it [started] with. A byte position means nothing in another file
+ * (the quality changes with Wi-Fi ↔ mobile data): its reader would turn those bytes into noise.
+ */
+fun sameStream(started: String?, fresh: String): String =
+    if (started == null || streamCacheKey(started) == streamCacheKey(fresh)) fresh else started

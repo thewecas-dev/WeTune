@@ -1,0 +1,860 @@
+package com.wetune.ui2.np
+
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.dp
+import com.wetune.Lyrics
+import com.wetune.ui2.Accent2
+import com.wetune.ui2.kit.CoverTail
+import java.util.Locale
+import kotlin.math.roundToInt
+
+/*
+ * The pure rules of the Now Playing room (phase 7), so they're tested: which part of the room is open and what Back
+ * does, which lyric line is sung, how the queue reorders, and where everything sits.
+ */
+
+/**
+ * One room (np4, the user's controls board 2026-12-11): resting (C3's centred stage under C2's title row), Lyrics or
+ * Queue open (the open bar at the foot, labelled tools at the top), or Audio (the resting controls stay, tabs and
+ * the audio content take the art's place). Plus full-screen lyrics and the immersive Canvas.
+ */
+object Room2 {
+    enum class Mode { Rest, Lyrics, Queue, Audio }
+
+    /**
+     * Whether a touch while the chrome is hidden only reveals it (and is taken): full screen (lyrics or the Canvas, one rule),
+     * except on the mini player ([onMini]), which never hides. Resting: never; a tap on the art also toggles cover ↔ Canvas.
+     */
+    fun revealOnly(fullScreen: Boolean, onMini: Boolean): Boolean = fullScreen && !onMini
+
+    /** Audio's three tabs at the top (board AUA: a segmented track). */
+    enum class AudioTab(val label: String) { Overview("Overview"), Source("Source"), Pipeline("Pipeline") }
+
+    /** [stepper]: the lyrics offset stepper under the tools. [immersive] only ever comes from resting. [tab]: Audio's tab. */
+    data class Ui(
+        val mode: Mode = Mode.Rest, val stepper: Boolean = false,
+        val full: Boolean = false, val immersive: Boolean = false, val tab: AudioTab = AudioTab.Overview,
+    )
+
+    enum class Back { Immersive, Full, Stepper, Rest, None }
+
+    /** Lyrics and Queue take the controls' place; Audio keeps the resting controls. */
+    fun compact(m: Mode) = m == Mode.Lyrics || m == Mode.Queue
+    fun hasTools(m: Mode) = compact(m)
+    fun canFull(m: Mode) = m == Mode.Lyrics
+
+    /** The room's buttons: Lyrics · Audio · Queue resting (and in Audio); Lyrics · Queue, either side of the mini player, with one open. */
+    fun rooms(m: Mode): List<Mode> = if (compact(m)) listOf(Mode.Lyrics, Mode.Queue) else listOf(Mode.Lyrics, Mode.Audio, Mode.Queue)
+
+    /** The one button at the top right (2026-12-17, the user): true leaves full screen (the Canvas's or the lyrics'), false enters it, null: not there. [canvas]: one shows at rest. */
+    fun corner(ui: Ui, canvas: Boolean): Boolean? = when {
+        ui.immersive -> true
+        canFull(ui.mode) -> ui.full
+        ui.mode == Mode.Rest && canvas -> false
+        else -> null
+    }
+
+    /** A room button (or the swipe up, for Lyrics): opens [m]; the one already open (lit) goes back to resting. */
+    fun open(ui: Ui, m: Mode): Ui = if (m == Mode.Rest || ui.mode == m) Ui() else Ui(mode = m)
+
+    fun stepper(ui: Ui): Ui = if (ui.mode == Mode.Lyrics) ui.copy(stepper = !ui.stepper) else ui
+    fun full(ui: Ui): Ui = if (canFull(ui.mode)) ui.copy(full = !ui.full, stepper = false) else ui
+    fun tab(ui: Ui, t: AudioTab): Ui = if (ui.mode == Mode.Audio) ui.copy(tab = t) else ui
+    fun immersive(ui: Ui, on: Boolean): Ui = if (on) Ui(immersive = true) else ui.copy(immersive = false)
+
+    /** What Back (and a swipe down) undoes first: the immersive view, full-screen lyrics, the stepper, the open room; then the shell closes the room. */
+    fun back(ui: Ui): Back = when {
+        ui.immersive -> Back.Immersive
+        ui.full -> Back.Full
+        ui.stepper -> Back.Stepper
+        ui.mode != Mode.Rest -> Back.Rest
+        else -> Back.None
+    }
+
+    fun afterBack(ui: Ui): Ui = when (back(ui)) {
+        Back.Immersive -> ui.copy(immersive = false)
+        Back.Full -> ui.copy(full = false)
+        Back.Stepper -> ui.copy(stepper = false)
+        Back.Rest -> Ui()
+        Back.None -> ui
+    }
+
+    /** A pull down past the top of a list: leaves full-screen lyrics first, else returns to resting. */
+    fun pullDown(ui: Ui): Ui = when {
+        ui.full -> ui.copy(full = false)
+        ui.mode != Mode.Rest -> Ui()
+        else -> ui
+    }
+
+    /** A room swipe let go: from resting it always lands in Lyrics (Queue and Audio open only from their buttons); else settles back. */
+    fun swipeEnd(st: Ui, lands: Boolean): Ui = when {
+        !lands -> Ui()
+        st.mode == Mode.Rest -> Ui(mode = Mode.Lyrics)
+        else -> st
+    }
+
+    /** What fills the compact room: [next]'s Lyrics or Queue, else (settling back) the last one; settled at rest it's Lyrics again. */
+    fun shown(last: Mode, next: Ui, settled: Boolean): Mode = when {
+        compact(next.mode) -> next.mode
+        settled -> Mode.Lyrics
+        else -> last
+    }
+
+    /** dp/s: a release faster than this goes the way it was flung. */
+    const val FLING_DP = 400f
+
+    /** A swipe let go at room progress [k] (0 resting … 1 risen), moving [towardRoomPxS] px/s toward the room: true lands in it. */
+    fun lands(k: Float, towardRoomPxS: Float, density: Float): Boolean {
+        val f = FLING_DP * density
+        return towardRoomPxS > f || (towardRoomPxS > -f && k > 0.5f)
+    }
+
+    /** The resting room (controls, dock) and the open one (the bar, its tools, the list) swap at the rise [k] (2026-12-17, the user: nothing shrinks, but the move must be seen): the one leaves first, sliding down [DROP], the other rises from [RISE] below; how much of each shows, always enough of one. */
+    fun rests(k: Float) = 1f - part(k, 0f, 0.6f)
+    fun opens(k: Float) = part(k, 0.2f, 0.85f)
+    /** The bar's mini player and the tools, a little after the page. */
+    fun opensLate(k: Float) = part(k, 0.35f, 1f)
+    const val DROP = 24f // dp; also how far the cover drifts up, and the late ones rise
+    const val RISE = 64f
+
+    /** [v] between [from] and [to] as 0…1. */
+    fun part(v: Float, from: Float, to: Float) = ((v - from) / (to - from)).coerceIn(0f, 1f)
+}
+
+/** Which lyric line is sung, how each line looks, and the timing offset. */
+object LyricPick {
+    /** Lines light up this much early: the eye is a beat behind the ear. */
+    const val LEAD_MS = 300L
+    const val STEP_MS = 100L
+    const val MAX_OFFSET_MS = 5000L
+
+    enum class Look { Past, Now, Upcoming, Plain }
+
+    fun synced(lines: List<Lyrics.Line>) = lines.firstOrNull()?.ms?.let { it >= 0 } == true
+
+    /** A music break's line, shown as a note ([SungText]). */
+    const val NOTE = "♪"
+    const val GAP_MS = 4_000L // music for longer than this is a break
+
+    /** No words in it: an empty line, "♪", "…". */
+    fun wordless(text: String): Boolean = text.codePoints().noneMatch(Character::isLetterOrDigit)
+
+    /**
+     * The one-line slot's lines: those with words, each with when what follows starts, and a [NOTE] wherever only music plays for more than
+     * [GAP_MS] (2026-12-17, the user: the last words stayed up): the intro, between two lines, and to the song's end at [durMs] (0: not known, no outro).
+     * A shorter break keeps the words before it.
+     */
+    fun said(lines: List<Lyrics.Line>, durMs: Long = 0): List<Pair<Lyrics.Line, Long>> {
+        val out = mutableListOf<Pair<Lyrics.Line, Long>>()
+        lines.forEachIndexed { i, l ->
+            if (wordless(l.text)) return@forEachIndexed
+            if (out.isEmpty() && l.ms > GAP_MS) out += Lyrics.Line(0, NOTE) to l.ms
+            val after = lines.getOrNull(i + 1)
+            val next = (i + 1..lines.lastIndex).firstOrNull { !wordless(lines[it].text) }?.let { lines[it].ms }
+            val end = sungEnd(l, after)
+            val next0 = after?.ms ?: (l.ms + 4_000)
+            if ((next ?: durMs) - end <= GAP_MS) { out += l to next0; return@forEachIndexed }
+            // an empty line starts the break itself; else once the words are over ([LEAD_MS] early, as every line)
+            val note = if (after != null && end == after.ms) end else end + LEAD_MS
+            out += l to minOf(next0, note)
+            out += Lyrics.Line(note, NOTE) to (next ?: durMs)
+        }
+        return out
+    }
+
+    /** When [l]'s words are over: as timed, at the empty line [after] it, or a guess from its length, slow enough for a drawn-out line. */
+    private fun sungEnd(l: Lyrics.Line, after: Lyrics.Line?): Long {
+        l.words?.lastOrNull()?.let { if (it.endMs > it.ms) return it.endMs }
+        if (after != null && wordless(after.text)) return if (l.endMs > l.ms) minOf(l.endMs, after.ms) else after.ms
+        if (l.endMs > l.ms && l.endMs != after?.ms) return l.endMs // ending as the next one starts says nothing
+        return l.ms + maxOf(4_000L, 1_500L + l.text.sumOf { (if (it.code < 0x2E80) 180 else 400).toInt() }) // a Chinese, Japanese or Korean letter is a syllable
+    }
+
+    /** A neighbour's alpha in the one-line slot, [d] lines from its place: gone before it's a line away. */
+    fun inlineAlpha(d: Float): Float = (1f - 1.4f * d).coerceIn(0f, 1f)
+
+    /** The one line dragged [dy] px from [at] (in lines), lines [row] px apart: it moves exactly with the finger. */
+    fun dragged(at: Float, dy: Float, row: Float, size: Int): Float = (at - dy / row).coerceIn(0f, (size - 1).coerceAtLeast(0).toFloat())
+
+    /** How long a line browsed to in the one-line slot still waits there at [now]: until [until], whatever is sung meanwhile (2026-12-17, the user: it slid back before the tap), or till it is the sung line itself. */
+    fun browseWait(until: Long, now: Long, browsed: Int, sung: Int): Long = if (browsed == sung) 0L else (until - now).coerceAtLeast(0L)
+
+    /** The line a tap on the one-line slot plays from: the one [browsed] to; null (the tap does nothing) when there's none or it's the [sung] one. */
+    fun tapped(browsed: Int?, sung: Int): Int? = browsed?.takeIf { it != sung }
+
+    /** Where the one line settles, let go at [at] (in lines) moving [v] lines/s: the nearest, a flick at least one past [from], the line the finger landed on. */
+    fun settle(at: Float, v: Float, from: Int, size: Int): Int {
+        val near = (at + if (kotlin.math.abs(v) > FLICK) v * 0.05f else 0f).roundToInt()
+        return (if (v > FLICK) maxOf(near, from + 1) else if (v < -FLICK) minOf(near, from - 1) else near).coerceIn(0, size - 1)
+    }
+    private const val FLICK = 10f // lines a second: about 230 dp/s
+
+    /** The sung line at [posMs] with the song's [offsetMs] (+ = earlier); −1 before the first line and for plain lyrics. */
+    fun current(lines: List<Lyrics.Line>, posMs: Long, offsetMs: Long): Int =
+        if (!synced(lines)) -1 else lines.indexOfLast { it.ms <= posMs + LEAD_MS + offsetMs }
+
+    fun look(i: Int, current: Int, synced: Boolean): Look = when {
+        !synced -> Look.Plain
+        i < current -> Look.Past
+        i == current -> Look.Now
+        else -> Look.Upcoming
+    }
+
+    /**
+     * Other lines › Blurred: the lines sung at [now] with [current] (a duet, a voice behind, a translation timed the same), itself included:
+     * they all stay sharp. Two lines only touching at their ends are not together.
+     */
+    fun together(lines: List<Lyrics.Line>, current: Int, now: Long): Set<Int> {
+        val cur = lines.getOrNull(current) ?: return emptySet()
+        return (maxOf(0, current - TOGETHER) until current).filterTo(mutableSetOf(current)) { i ->
+            val l = lines[i]
+            l.ms == cur.ms || (l.words?.lastOrNull()?.endMs ?: l.endMs).let { it > now && it > cur.ms + OVERLAP_MS }
+        }
+    }
+    private const val TOGETHER = 4 // as far back as it looks
+    private const val OVERLAP_MS = 500L
+
+    /**
+     * Blurred: a line's blur (dp), [d] lines after the sung one (− = before), [on] 0 (all sharp, a hand on them) … 1. It rests on one of four
+     * radii and passes between them in half dp steps (never a new one every frame). [afterBreak]: music plays before it, so it can be read a little while it's next.
+     */
+    fun blur(d: Float, afterBreak: Boolean, on: Float = 1f): Float {
+        val r = com.wetune.ui.player.steps(kotlin.math.abs(d), 0f, if (afterBreak && d > 0f) 1.5f else 4f, 5f, 6f)
+        return (r * on * 2f).roundToInt() / 2f
+    }
+
+    /** Blurred where the phone can't (before Android 12): the line's alpha instead of [blur]. */
+    fun blurFade(blur: Float): Float = (1f - 0.1f * blur).coerceIn(0f, 1f)
+
+    /** Tapping a line plays from it, with the song's offset taken back out. */
+    fun seekMs(line: Lyrics.Line, offsetMs: Long): Long = (line.ms - offsetMs).coerceAtLeast(0)
+
+    /** The offset stepper: [steps] tenths of a second, held within ±5 s. */
+    fun stepOffset(offsetMs: Long, steps: Int): Long = (offsetMs + steps * STEP_MS).coerceIn(-MAX_OFFSET_MS, MAX_OFFSET_MS)
+
+    fun offsetLabel(ms: Long): String = if (ms == 0L) "0.0 s" else String.format(Locale.US, "%+.1f s", ms / 1000f)
+
+    /** Lines scrolled by hand stay put this long after the hand lets go. */
+    const val HAND_MS = 4000L
+
+    /**
+     * How long the list waits before gliding back to the sung line [sung]: until [handUntil] (4 s after the hand let go),
+     * or not at all once the next line has started since then ([sungAtHand] was sung when the hand last scrolled).
+     */
+    fun followWait(handUntil: Long, now: Long, sungAtHand: Int, sung: Int): Long =
+        if (sung != sungAtHand) 0L else (handUntil - now).coerceAtLeast(0L)
+}
+
+/**
+ * The resting room's lyric line slot (2026-12-17, the user: the cover jumped on every song). While a song's lyrics are
+ * looked up the slot is kept for them (the cover's height never changes once a song has started); then timed lyrics keep it, none (or untimed, or a failed
+ * lookup, which comes back empty) close it. Gaps between lines never matter. Pure, so it's tested.
+ */
+object LyricSlot {
+    const val SETTLE_MS = 200L // a song skipped past within this never moves it
+    const val FINDING_MS = 300L // a lookup this long says so; cached lyrics never flash it
+
+    /** [on]: the setting; [lines]: the song's lyrics, null while they're looked up. */
+    fun want(on: Boolean, lines: List<Lyrics.Line>?): Boolean = on && (lines == null || LyricPick.synced(lines))
+
+    /** Whether a tap [y] down lands in the row ([top], [h] tall; [shown]: it's there): never the cover's, whatever the row shows (2026-12-17, the user: it switched to the Canvas). */
+    fun takes(y: Float, top: Float, h: Float, shown: Boolean): Boolean = shown && y >= top && y < top + h
+
+    /** How far along a line too long for the slot is at [now] (0 its start … 1 its end), sung from [from] to [to] ms: it waits at both ends. [reduced]: one step halfway. */
+    fun slide(now: Long, from: Long, to: Long, reduced: Boolean): Float {
+        val t = (now - from).toFloat() / (to - from).coerceAtLeast(1)
+        return if (reduced) (if (t < 0.5f) 0f else 1f) else ((t - SLIDE_WAIT) / (1f - 2 * SLIDE_WAIT)).coerceIn(0f, 1f)
+    }
+    private const val SLIDE_WAIT = 0.2f
+}
+
+/** The queue room's reorder: the list moves on screen under the finger; the player gets one move on release. */
+object QueueOrder {
+    /** Where a row picked up at [from] lands after being dragged [dragPx] in rows [rowPx] tall, in a list of [size]. */
+    fun target(from: Int, dragPx: Float, rowPx: Float, size: Int): Int =
+        if (size <= 0 || rowPx <= 0f) from else (from + (dragPx / rowPx).roundToInt()).coerceIn(0, size - 1)
+
+    fun <T> move(list: List<T>, from: Int, to: Int): List<T> =
+        if (from == to || from !in list.indices || to !in list.indices) list else list.toMutableList().apply { add(to, removeAt(from)) }
+
+    /**
+     * Swipe right (Play next) inside the queue moves the row (it's already queued) to just after the playing song at
+     * [cur]: from above it the index is [cur] (the playing song shifts up one). Null when it's the playing or next song.
+     */
+    fun playNextTo(idx: Int, cur: Int): Int? = when {
+        idx == cur || idx == cur + 1 -> null
+        idx < cur -> cur
+        else -> cur + 1
+    }
+
+    /** The queue opens at the top (header first) when the playing song [index] fits there in [rows] rows; else one above it. */
+    fun restItem(index: Int, rows: Int): Int = if (index + 2 <= rows) 0 else index.coerceAtLeast(0)
+
+    /** Row keys that survive moves (a dragged row keeps its gesture); a song queued twice gets a counter. */
+    fun keys(ids: List<String>): List<String> {
+        val seen = HashMap<String, Int>()
+        return ids.map { id -> val n = seen.merge(id, 1, Int::plus)!!; "$id#$n" }
+    }
+}
+
+
+/**
+ * Where the room's pieces sit, in dp, in a room [w] × [h] with the system bars' [top], [bottom], [left], [right]
+ * insets. [panelFull] / [panelSlim]: the controls' height resting / risen; [extras]: the current lyric line and Up next
+ * above the title (0 with both toggles off).
+ * Portrait: the art fills the room from its very top, side to side, down to [GUTTER] over the text (the lyric line, or the title),
+ * centre-cropped; Lyrics or Queue open, it fades where it is. Landscape: the art fills the room's height on the left and fades to the right; the bar,
+ * content and controls share the right column.
+ */
+class RoomGeo(
+    val w: Float, val h: Float, val top: Float, val bottom: Float, val left: Float, val right: Float,
+    val panelFull: Float, val panelSlim: Float, extras: Float, val square: Boolean = false, edge: Boolean = false,
+    font: Float = 1f,
+) {
+    val wide = w > h
+    /** Look › Cover style › Edge to edge (portrait only; sideways it falls back to Full width): the cover ends on the screen's
+     *  corner, no fade. */
+    val edge = edge && !wide
+    /** Full width (portrait): Edge to edge's very frame (2026-12-17, the user), but its foot melts into the background ([CoverTail]). */
+    val foot = !wide && !square && !edge
+    /** Where the text starts: the lyric line, or the controls. */
+    val textTop: Float
+    val bottomEdge = h - com.wetune.ui2.BarGeometry.rowBottom(bottom) // the bottom row's foot, as the shell places it
+    val restTop = bottomEdge - panelFull
+    /** The open bar in two rows, where one has no room for the title ([NpControls.OpenBar]). */
+    val twoRow: Boolean
+    val slimTop: Float
+    val barTop = top + BAR_GAP
+    val barBottom = barTop + BAR
+    val colLeft: Float
+    val colRight: Float
+    /** The art's region resting: the picture fills it and fades out at its foot (portrait) or its right edge. */
+    val art: Rect
+    /** The square the picture is drawn in (cropped to [art]). */
+    val image: Rect
+    /**
+     * The sharp cover: [art] (Full width), or with [square] (Look › Cover style › Square) a framed square [FRAME] in from
+     * the art region's sides, centred between the status bar and the title; the blurred band still fills [art] behind it.
+     */
+    val cover: Rect
+    /** Whether the extras fit at all (a short landscape screen leaves them out). */
+    val extrasShown: Boolean
+    val extrasTop: Float
+
+    init {
+        val artW = minOf(h, w * WIDE_SHARE)
+        colLeft = if (wide) maxOf(artW - OVERLAP, left + GUTTER) else left + GUTTER
+        colRight = w - right - GUTTER
+        twoRow = NpControls.openBar(colRight - colLeft, font).twoRow
+        slimTop = bottomEdge - panelSlim - (if (twoRow) com.wetune.ui2.BarGeometry.HEIGHT - DOCK else 0f)
+        if (!wide) {
+            extrasShown = extras > 0f
+            extrasTop = restTop - GUTTER - extras
+            textTop = if (extrasShown) extrasTop else restTop
+            val lo = minOf(w, h * MIN_SHARE) // Square: the band it is centred in
+            val artH = (textTop + OVERLAP).coerceIn(lo, maxOf(lo, w * MAX_TALL))
+            art = Rect(0f, 0f, w, if (square) artH else (textTop - GUTTER).coerceAtLeast(1f))
+        } else {
+            art = Rect(0f, 0f, artW, h)
+            extrasShown = extras > 0f && restTop - GUTTER - (top + GUTTER) >= extras
+            extrasTop = restTop - GUTTER - extras
+            textTop = restTop
+        }
+        cover = if (!square) art else {
+            // portrait: between the status bar's place and the art's faded tail; sideways: the left half
+            val area = Rect(art.left, if (wide) art.top else top, art.right - if (wide) OVERLAP else 0f, if (wide) art.bottom else minOf(art.bottom - OVERLAP, textTop)) // a framed cover has no fade: on a short screen it shrinks, never runs under the text
+            val s = (minOf(area.width, area.height) - 2 * FRAME).coerceAtLeast(1f)
+            Rect(area.center.x - s / 2, area.center.y - s / 2, area.center.x + s / 2, area.center.y + s / 2)
+        }
+        image = if (square) cover else square(art)
+    }
+
+    /** Where Capsule's and Split's pill starts and ends under the cover, in the picture's widths, as [com.wetune.ui2.kit.CoverTail] counts. */
+    fun pillRows(): List<Float> = (bottomEdge - DOCK - GUTTER).let { listOf(it - PILL, it) }.map { (it - cover.bottom) / image.width }
+
+    /** How much of the square picture shows, from its top: all of it, unless the art is wider than tall. */
+    val share = (cover.bottom - image.top) / image.height
+
+    /** The sung line rests a third of the way down the space between the bar and the slim controls. */
+    val anchor = barBottom + (slimTop - barBottom) / 3f
+
+    companion object {
+        const val GUTTER = 16f
+        private const val PILL = 72f // the pill at its tallest, about
+        const val BAR = 64f
+        const val BAR_GAP = 8f
+        const val DOCK = com.wetune.ui2.BarGeometry.CIRCLE // the room dock and the open bar: the navbar's height
+        const val OVERLAP = 48f // the art's faded tail runs this far under the title (or the right column)
+        const val MAX_TALL = 1.5f // Square's band is at most 1.5× as tall as wide
+        const val MIN_SHARE = 0.5f // and at least half the room's height
+        const val WIDE_SHARE = 0.5f
+        const val FRAME = 24f // the Square cover's inset from the art region's sides
+
+        /** How big (px) the room will ask for its cover: as it last did ([known], 0: never), unless that was the smaller Square's and it isn't now; then the screen's long side, which serves any of them. */
+        fun coverPx(known: Int, square: Boolean, w: Int, h: Int): Int = if (known > 0 && (square || known >= minOf(w, h))) known else maxOf(w, h)
+
+        /** The square a cropped square picture fills [r] with: as big as its longer side, centred on it. */
+        fun square(r: Rect): Rect {
+            val s = maxOf(r.width, r.height)
+            return Rect(r.center.x - s / 2, r.center.y - s / 2, r.center.x + s / 2, r.center.y + s / 2)
+        }
+    }
+}
+
+/**
+ * How the art bleeds into the page (ref 27): the field is the colour of the art's own edge (its foot, or sideways its
+ * right side), deepened so white reads on it, and the picture fades into it along an eased ramp, so no band shows.
+ */
+object Bleed {
+    /** The share of the art (from its foot, or its right edge) that fades. */
+    const val FADE = 0.45f
+    const val MIN_L = 0.06f // never pure black: the art still has somewhere to fade
+    const val MIN_CONTRAST = 4.5f
+
+    /** The average colour (ARGB) of the last [band] rows of a [w] × [h] ARGB picture, or with [right] its last columns. */
+    fun edge(px: IntArray, w: Int, h: Int, right: Boolean, band: Int = 3): Int {
+        var r = 0L; var g = 0L; var b = 0L; var n = 0
+        val bw = band.coerceIn(1, if (right) w else h)
+        for (y in 0 until h) for (x in 0 until w) {
+            if (if (right) x < w - bw else y < h - bw) continue
+            val p = px[y * w + x]
+            r += p shr 16 and 0xFF; g += p shr 8 and 0xFF; b += p and 0xFF; n++
+        }
+        if (n == 0) return 0xFF000000.toInt()
+        return (0xFF shl 24) or ((r / n).toInt() shl 16) or ((g / n).toInt() shl 8) or (b / n).toInt()
+    }
+
+    /**
+     * The field for an [edge] colour (2026-12-11, the user: the art must run on into it): the edge itself, its hue and
+     * saturation kept, darkened only as far as white text needs ([MIN_CONTRAST] : 1), never below [MIN_L].
+     */
+    fun field(edge: Int): Color {
+        val r = (edge shr 16 and 0xFF) / 255f; val g = (edge shr 8 and 0xFF) / 255f; val b = (edge and 0xFF) / 255f
+        val mx = maxOf(r, g, b); val mn = minOf(r, g, b); val l = (mx + mn) / 2
+        val d = mx - mn
+        val s = (if (d == 0f) 0f else d / (1f - kotlin.math.abs(2 * l - 1f))).coerceIn(0f, 1f)
+        val hue = com.wetune.ui2.Accent2.hue(edge)
+        val top = maxOf(l, MIN_L)
+        if (whiteContrast(Color.hsl(hue, s, top)) >= MIN_CONTRAST) return Color.hsl(hue, s, top)
+        var lo = 0f; var hi = top // the lightest lightness white still reads on
+        repeat(18) { val m = (lo + hi) / 2; if (whiteContrast(Color.hsl(hue, s, m)) >= MIN_CONTRAST) lo = m else hi = m }
+        return Color.hsl(hue, s, maxOf(lo, MIN_L))
+    }
+
+    fun whiteContrast(c: Color): Float = 1.05f / (c.luminance() + 0.05f)
+
+    /** The average colours (ARGB) of the last [band] rows of a [w] × [h] picture in [parts] columns, left to right. */
+    fun feet(px: IntArray, w: Int, h: Int, parts: Int = 3, band: Int = 3): List<Int> = (0 until parts).map { p ->
+        val x0 = w * p / parts; val x1 = maxOf(x0 + 1, w * (p + 1) / parts)
+        val bw = band.coerceIn(1, h)
+        var r = 0L; var g = 0L; var b = 0L; var n = 0
+        for (y in h - bw until h) for (x in x0 until minOf(x1, w)) { val c = px[y * w + x]; r += c shr 16 and 0xFF; g += c shr 8 and 0xFF; b += c and 0xFF; n++ }
+        if (n == 0) 0xFF000000.toInt() else (0xFF shl 24) or ((r / n).toInt() shl 16) or ((g / n).toInt() shl 8) or (b / n).toInt()
+    }
+
+    /** The fade's alpha (0 the picture … 1 the field) at [t] along it: smoothstep, so it starts and ends without an edge. */
+    fun ramp(t: Float): Float { val x = t.coerceIn(0f, 1f); return x * x * (3f - 2f * x) }
+
+    /** Eight stops of [ramp] for a gradient brush. */
+    val STOPS: List<Pair<Float, Float>> = (0..7).map { val t = it / 7f; t to ramp(t) }
+}
+
+
+/** The seek bar's extras and the title's quality pill. Pure, so it's tested. */
+object NpBits {
+    /** HI-RES / LOSSLESS / HQ (256 kbps and up) / SQ from the playing stream's label (ported from 1.4.0's qualityBadge). */
+    fun qualityBadge(label: String): String {
+        val l = label.lowercase()
+        val bits = Regex("""(\d+)-bit""").find(l)?.groupValues?.get(1)?.toIntOrNull()
+        if ("flac" in l || bits != null) return if ((bits ?: 16) > 16 || (Regex("""([\d.]+) khz""").find(l)?.groupValues?.get(1)?.toFloatOrNull() ?: 0f) > 48f) "HI-RES" else "LOSSLESS"
+        val kbps = Regex("""(\d+) kbps""").find(l)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+        return if (kbps >= 256) "HQ" else "SQ"
+    }
+
+    /** The best part [fromMs]..[toMs] as fractions of a [durationMs] song, held in 0..1; null with no length or an empty stretch. */
+    fun bestSpan(fromMs: Long, toMs: Long, durationMs: Long): Pair<Float, Float>? {
+        if (durationMs <= 0) return null
+        val a = (fromMs.toFloat() / durationMs).coerceIn(0f, 1f)
+        val b = (toMs.toFloat() / durationMs).coerceIn(0f, 1f)
+        return if (b > a) a to b else null
+    }
+}
+
+/** The queue's swipe on letting go at [dx] px (+ = right): Play next, Remove (only when [canRemove]), or nothing. */
+fun NpBits.queueSwipe(dx: Float, reach: Float, canRemove: Boolean): com.wetune.ui2.kit.Swipe.Act = when {
+    dx >= reach -> com.wetune.ui2.kit.Swipe.Act.PlayNext
+    dx <= -reach && canRemove -> com.wetune.ui2.kit.Swipe.Act.Remove
+    else -> com.wetune.ui2.kit.Swipe.Act.None
+}
+
+/**
+ * The top of Now Playing (dp, 2026-12-12, the user): the boundary, then the grabber, then [GAP], then "Playing from".
+ * The boundary is the status bar's bottom when it shows ([statusBar], 0 when hidden), else the screen's top + [EDGE].
+ * The cutout counts only when it reaches lower than the status bar would ([bar]: its height even when hidden); it used
+ * to be added whenever there was one, so with the bar hidden everything hung a whole bar lower. Pure, so it's tested.
+ */
+object PillGap {
+    const val GAP = 8f // between the grabber and the pill
+    const val EDGE = 16f // off the screen's top with the status bar hidden: closer sat in the screen's corner curve
+    const val GRABBER = 24f // the grabber's touch row (its 4 dp bar centred in it)
+    /** Where the grabber starts. [statusBar]: the visible status bar's height (0 hidden); [bar]: its height even when hidden; [cutout]: the cutout's. */
+    fun boundary(statusBar: Float, bar: Float, cutout: Float): Float {
+        val low = if (cutout > bar) cutout else 0f
+        return if (statusBar > 0f) maxOf(statusBar, low) else maxOf(EDGE, low)
+    }
+    /** Where "Playing from" starts: under the grabber, [GAP] apart. */
+    fun pill(statusBar: Float, bar: Float, cutout: Float): Float = boundary(statusBar, bar, cutout) + GRABBER + GAP
+    /**
+     * The room's one top row: "Playing from", the full-screen button and the open rooms' tools. [hides]: the setting that hides the
+     * status bar at rest. Never whether it shows just now, so the row never moves (2026-12-17, the user); and never inside the bar.
+     */
+    fun row(hides: Boolean, bar: Float, cutout: Float): Float = if (hides) maxOf(pill(0f, bar, cutout), bar) else pill(bar, bar, cutout)
+}
+
+/**
+ * What the Look settings mean in this room (2026-12-11, the user: they must reach the new Now Playing). Pure, so tested.
+ * Title colour and Sung line: White = the ink, any other choice (Gradient, Accent, Dominant) = the cover's accent.
+ */
+object NpLook {
+    /** Title colour and Sung line, in the settings' order ([sung]). */
+    val INKS = listOf("cover" to "Gradient", "dominant" to "Dominant", "accent" to "Accent", "primary" to "Primary", "white" to "White")
+
+    /** The hue of a cover's accent: its liveliest other colour's, or its own one's neighbour; null: a grey cover, or not known yet. */
+    fun accentHue(hues: com.wetune.ui.CoverTone.Hues?): Float? {
+        val own = hues?.own.orEmpty().map { it.toArgb() }.firstOrNull { !Accent2.greyish(it) } ?: return null
+        return hues?.accent?.let { Accent2.hue(it.toArgb()) } ?: Accent2.neighbour(Accent2.hue(own))
+    }
+
+    /**
+     * Title colour and Sung line: the colours choice [key] wears for a cover of these [hues] ([com.wetune.ui.CoverTone.hues]) on [bg],
+     * what is really behind it: Gradient = the first and those near it on the wheel (opposites meet in grey), Dominant = the first (the seek bar's and the moments' too), Primary = its calm
+     * version, near white, Accent = the liveliest other hue, or on a one-hue cover its neighbour; White, a grey cover or not known yet = null (the plain ink).
+     */
+    fun sung(key: String, hues: com.wetune.ui.CoverTone.Hues?, bg: Color): List<Color>? {
+        val own = hues?.own.orEmpty().map { it.toArgb() }.filterNot(Accent2::greyish)
+        if (own.isEmpty()) return null
+        fun ink(argb: Int) = Accent2.accent(Accent2.hue(argb), dark = true)
+        return when (com.wetune.sungMigration(key)) {
+            "white" -> null
+            "dominant" -> listOf(ink(own[0]))
+            "primary" -> ink(own[0]).let { main -> // on a bright ground Dominant is lifted towards this one: it steps on towards white
+                listOf(Accent2.calm(Accent2.hue(own[0])).let { if (Accent2.on(main, bg) == main) it else androidx.compose.ui.graphics.lerp(it, Color.White, 0.3f) })
+            }
+            "accent" -> listOf(hues?.accent?.let { Accent2.lively(Accent2.hue(it.toArgb())) } ?: Accent2.accent(Accent2.neighbour(Accent2.hue(own[0])), dark = true))
+            else -> own.filter { Accent2.apart(it, own[0]) <= 90f }.map(::ink).let { if (it.size > 1) it else it + androidx.compose.ui.graphics.lerp(it[0], Color.White, 0.5f) } // one colour: into its lighter self
+        }?.map { Accent2.on(it, bg) }
+    }
+
+    /** [sung] as a brush: a gradient for several stops, a plain fill for one; null = White. */
+    fun sungBrush(stops: List<Color>?): androidx.compose.ui.graphics.Brush? =
+        stops?.let { if (it.size >= 2) androidx.compose.ui.graphics.Brush.horizontalGradient(it) else androidx.compose.ui.graphics.SolidColor(it.single()) }
+
+    fun seekCover(key: String): Boolean = key == "cover"
+
+    /**
+     * Look › Background: Blurred art (T4, the default: the whole room the cover, blurred and dimmed, the sharp art dissolving into it), Gradient (a still mesh of the cover's palette, Mesh), Colour flow (the mesh drifting), Midnight
+     * (pure black #000000, in the light theme too; neutral frost, no cover tint).
+     */
+    enum class Background(val haze: Boolean) { Blur(true), Gradient(false), Flow(false), Black(false) }
+    fun background(key: String): Background = when (com.wetune.backgroundMigration(key)) { "gradient" -> Background.Gradient; "flow" -> Background.Flow; "black" -> Background.Black; else -> Background.Blur }
+    /** Full width: the cover melts into the background ([CoverTail]), over Midnight into the black. */
+    fun footed(cover: String): Boolean = cover != "square" && cover != "edge"
+    const val HAZE_FADE = 0.5f // Blurred art, sideways: the sharp art dissolves over its lower half (the board's ease 50 → 100 %)
+
+    /** Settings › Look › Seek bar: Line (2 dp + a thumb), Thick (6 dp, the thumb only while dragging), Wave (the played part one moving wave), Layered waves (two: a crisp front wave over a soft back one). */
+    enum class SeekShape(val lineDp: Float, val waves: Int, val thumb: Boolean) { Line(2f, 0, true), Thick(6f, 0, false), Wave(3f, 1, false), Waves(2.75f, 2, false) }
+    fun seekShape(key: String): SeekShape = when (com.wetune.seekStyleMigration(key)) {
+        "thin" -> SeekShape.Line; "wave" -> SeekShape.Wave; "waves" -> SeekShape.Waves; else -> SeekShape.Thick
+    }
+
+    /**
+     * Lyrics › Animation: Focus (lines scale and blur by their distance from the sung one, the words fill with a hard edge),
+     * Wipe (lines stand still, a soft edge sweeps the colour across), Word bloom (each word lifts and brightens as it's sung).
+     */
+    enum class LyricMotion(val key: String, val scales: Boolean) { Focus("focus", true), Wipe("wipe", false), Bloom("bloom", false) }
+    fun motion(key: String): LyricMotion = when (com.wetune.lyricAnimMigration(key)) { "wipe" -> LyricMotion.Wipe; "bloom" -> LyricMotion.Bloom; else -> LyricMotion.Focus }
+
+    /** Light up word by word: a synced line's word timings when it's on, else null (the line lights as one). */
+    fun words(line: Lyrics.Line, on: Boolean, synced: Boolean): List<Lyrics.Word>? = line.words?.takeIf { on && synced && it.isNotEmpty() }
+    fun centred(align: String): Boolean = com.wetune.alignMigration(align) == "center"
+    /** Lyrics › Size (Small 24 · Medium 30 · Large 36 sp) and its line height. */
+    fun lyricSp(size: Int): Float = size.coerceIn(24, 36).toFloat()
+    fun lyricLineSp(size: Int): Float = lyricSp(size) * LINE
+    private const val LINE = 1.24f
+}
+
+/**
+ * Look › Now Playing › Controls (2026-12-12): Centred (C3/B3, the default), Capsule (ref 52: Prev | a big seek capsule
+ * with the white Play inside it | Next, then Lyrics | Audio | Queue) and Split (ref 53: Play | seek capsule | Like,
+ * then Prev | Lyrics | Audio | Queue | Next). Capsule and Split are all full pills (2026-12-14, the user: corner = half the
+ * height, circles for square buttons, whatever the screen corner) at full size: 56+ targets, Play 72+, the seek capsule
+ * 72+ tall, 12 between buttons ([pill], [play]). Centred keeps the screen-corner rule ([corner]).
+ * The bottom row is the room dock ([rest]), or with Lyrics or Queue open the bar ([openBar]).
+ */
+object NpControls {
+    enum class Style(val key: String, val label: String) { Centred("centred", "Centred"), Capsule("capsule", "Capsule"), Split("split", "Split") }
+    fun style(key: String): Style = Style.entries.firstOrNull { it.key == key } ?: Style.Centred
+
+    // slimmer (2026-12-17, the user: the seek capsule read too thick)
+    const val ROW = 72f // Capsule's seek capsule: the 56 white Play inside it, 8 round it
+    const val SPLIT_ROW = 64f // Split's transport row: its seek capsule and the Play · Like circles
+    const val SIDE = 56f // Capsule's Previous / Next circles, Split's dock circles
+    const val SMALL = 44f // Like · More by the title in Centred and Capsule (2026-12-17, the user: they felt too big), the icon 20 …
+    const val BETWEEN = 8f // … and between Capsule's two: their [TOUCH] targets, centred on them, never meet
+    // every other Capsule / Split button (Split's Like and bare More, Previous, Next, the resting dock's Lyrics · Audio · Queue): one 56 pill, one 24 icon
+    const val ICON = 24f
+    const val PLAY_INSET = 8f // the white Play inside the capsule
+    const val GAP = 12f // between buttons in a row
+    const val MIN_TARGET = 56f
+
+    /** A surface [h] tall at the gutter: the screen's concentric corner ([screen] − the gutter), a capsule at most. */
+    fun corner(screen: Float, h: Float): Float = com.wetune.ui2.BarGeometry.corner(screen, h)
+
+    /** A surface [h] tall nested [inset] inside one with corner [outer]: outer − inset (floor 4), a capsule at most. */
+    fun inner(outer: Float, inset: Float, h: Float): Float = minOf(h / 2, com.wetune.ui2.Shape2.concentric(outer.dp, inset.dp).value)
+
+    /** Capsule / Split: a full pill [h] tall (a circle when square), independent of the screen corner. */
+    fun pill(h: Float): Float = h / 2
+
+    /** The white Play inside Capsule's seek capsule: its size, and its corner (a circle). */
+    const val PLAY = ROW - 2 * PLAY_INSET
+    fun play(): Float = pill(PLAY)
+
+    // ---- narrow rows (under 480 dp less the gutters, [BarGeometry.WIDE]; 2026-12-17, the user: the title, the total time and the
+    // Split labels were cut off). One order everywhere: gaps, then sizes (never under 48), then text, then another place.
+    // Text widths are Geist's, measured, with [SLACK] over them.
+    const val TITLE_SHARE = 0.6f // of the title's row
+    private const val TIGHT = 8f
+    const val TOUCH = 48f
+    private const val SLACK = 1.04f
+    private const val DIGIT = 0.627f; private const val COLON = 0.303f; private const val SLASH = 0.967f // em, tnum 600
+    private const val LABEL = 41f // "Queue" at 13 sp, the wider of the two dock labels
+    private const val USUAL = "00:00 / 00:00" // sizes hold for any song under an hour; only a longer one changes its time text
+
+    /** The title row: Like · More [cell] wide each, [gap] from the title, as two circles or [joined] in Centred's capsule (Split: More alone); [badgeBelow]: the quality badge by the artist. */
+    data class TitleFit(val cell: Float, val gap: Float, val joined: Boolean, val badgeBelow: Boolean)
+    fun titleRoom(style: Style, w: Float, f: TitleFit): Float = when {
+        style == Style.Split -> w - 2 * (f.cell + f.gap) // centred: More's room kept on both sides
+        f.joined -> w - 2 * f.cell - f.gap
+        else -> w - 2 * f.cell - BETWEEN - f.gap
+    }
+    fun titleFit(style: Style, w: Float): TitleFit {
+        val cell = when (style) { Style.Centred -> TOUCH; Style.Capsule -> SMALL; Style.Split -> SIDE }
+        val full = TitleFit(cell, if (style == Style.Centred) 16f else GAP, joined = style == Style.Centred, badgeBelow = w < com.wetune.ui2.BarGeometry.WIDE)
+        return if (!full.badgeBelow || titleRoom(style, w, full) >= TITLE_SHARE * w) full
+        else full.copy(cell = minOf(cell, TOUCH), gap = if (style == Style.Split) TIGHT else GAP)
+    }
+
+    /** How wide [time] is at [sp], dp. */
+    fun timeW(time: String, sp: Float, font: Float): Float =
+        sp * font * SLACK * (time.count { it.isDigit() } * DIGIT + time.count { it == ':' } * COLON + (if ('/' in time) SLASH else 0f))
+
+    /** The transport row: the circles at its ends [side], [gap] between, Capsule's white [play], the time's [pad]s, its [sp], on two lines when [stacked]. */
+    data class SeekFit(val side: Float, val gap: Float, val play: Float, val padStart: Float, val padEnd: Float, val row: Float, val sp: Float = 0f, val stacked: Boolean = false)
+    fun timeRoom(style: Style, w: Float, f: SeekFit): Float =
+        w - 2 * f.side - 2 * f.gap - f.padStart - f.padEnd - (if (style == Style.Split) 0f else f.play + 2 * PLAY_INSET)
+
+    /**
+     * [text]: what the pill holds, dp tall ([NpStyleLook.seekText]); [time]: the total over itself ("2:41 / 2:41"), so nothing moves as
+     * it plays. [bar]: the seek bar lies under the time, and Up next beside it takes only what the time leaves; else (Thick) Up next is under the time.
+     */
+    fun seekFit(style: Style, w: Float, font: Float, text: Float, time: String, bar: Boolean = true): SeekFit {
+        val split = style == Style.Split
+        fun step(gap: Float, size: Float, start: Float, end: Float): SeekFit { // [size]: Split's circles, else Capsule's circles and Play
+            val row = maxOf(if (split) size else size + 2 * PLAY_INSET, text + 2 * PLAY_INSET)
+            return SeekFit(if (split) row else size, gap, size, start, end, row)
+        }
+        val big = if (split && !bar) SPLIT_TIME else TIME
+        val full = step(GAP, if (split) SPLIT_ROW else SIDE, if (split && bar) BAR_END else GAP, if (bar) BAR_END else GAP)
+        if (w >= com.wetune.ui2.BarGeometry.WIDE) return full.copy(sp = big)
+        // the bar's end stays clear of the pill's curve
+        val start = if (split && bar) GAP else TIGHT
+        val end = if (bar) GAP else if (split) TIGHT else 4f
+        val steps = listOf(full, step(TIGHT, full.play, start, end), step(TIGHT, if (split) SIDE else TOUCH, start, end))
+        val fit = steps.firstOrNull { timeRoom(style, w, it) >= timeW(USUAL, big, font) } ?: steps.last()
+        val room = timeRoom(style, w, fit)
+        val small = if (split && !bar) TIME else TIME_SMALL
+        return when {
+            timeW(time, big, font) <= room -> fit.copy(sp = big)
+            timeW(time, small, font) <= room -> fit.copy(sp = small)
+            else -> fit.copy(sp = small, stacked = true, row = maxOf(fit.row, 2 * STACK_LH * font + if (bar) BAR_BOX else 2 * PLAY_INSET))
+        }
+    }
+    private const val BAR_END = 24f // the bar's air from the pill's end
+    private const val BAR_BOX = 24f // [Line2]'s own height
+    /** [time] as [f] shows it: one line, or the total on a second ([STACK_LH] apart) with Up next left out. */
+    fun timeText(time: String, f: SeekFit): String = if (f.stacked) time.replace(" / ", "\n/ ") else time
+    const val STACK_LH = 16f
+    const val TIME = 15f
+    const val SPLIT_TIME = 20f // Split's, with Thick
+    const val TIME_SMALL = 13f
+
+    /** The resting dock's circles [side] and [gap], and whether Lyrics and Queue have room for their [labels]: whole words or the icon alone. */
+    data class DockFit(val side: Float, val gap: Float, val labels: Boolean)
+    private fun dockWide(style: Style, w: Float, f: DockFit) = if (style == Style.Split) (w - 3 * f.side - 4 * f.gap) / 2 else (w - f.side - 2 * f.gap) / 2
+    fun dockFit(style: Style, w: Float, font: Float): DockFit {
+        val full = DockFit(SIDE, GAP, style != Style.Centred)
+        if (style == Style.Centred || w >= com.wetune.ui2.BarGeometry.WIDE) return full
+        val need = ICON + 8f + LABEL * SLACK * font + GAP
+        return listOf(full, full.copy(gap = TIGHT), DockFit(TOUCH, TIGHT, true)).firstOrNull { dockWide(style, w, it) >= need }
+            ?: listOf(full, full.copy(side = TOUCH)).firstOrNull { dockWide(style, w, it) >= it.side }?.copy(labels = false)
+            ?: DockFit(TOUCH, TIGHT, false)
+    }
+
+    /** The dock's Lyrics (0) · Audio (1) · Queue (2) resting in a row [w] wide, [h] tall (Centred: three 48s in a centred capsule). */
+    fun rest(style: Style, w: Float, i: Int, h: Float = RoomGeo.DOCK, font: Float = 1f): com.wetune.ui2.Slot {
+        val fit = dockFit(style, w, font)
+        val side = fit.side; val gap = fit.gap; val y = (h - side) / 2
+        val inset = com.wetune.ui2.BarGeometry.INSET
+        val cell = h - 2 * inset
+        return when (style) {
+            Style.Centred -> {
+                val restW = 3 * cell + 2 * 16f + 2 * inset
+                com.wetune.ui2.Slot((w - restW) / 2 + inset + i * (cell + 16f), inset, cell, cell)
+            }
+            else -> {
+                val wide = dockWide(style, w, fit)
+                val x0 = if (style == Style.Split) side + gap else 0f
+                listOf(com.wetune.ui2.Slot(x0, y, wide, side), com.wetune.ui2.Slot(x0 + wide + gap, y, side, side), com.wetune.ui2.Slot(x0 + wide + side + 2 * gap, y, wide, side))[i]
+            }
+        }
+    }
+
+    /** Split's Previous (0) and Next (1) at the dock row's ends. */
+    fun splitEnds(w: Float, i: Int, h: Float = RoomGeo.DOCK, font: Float = 1f) =
+        dockFit(Style.Split, w, font).side.let { com.wetune.ui2.Slot(if (i == 0) 0f else w - it, (h - it) / 2, it, it) }
+
+    /** With Lyrics or Queue open (2026-12-17, the user): three things only, Lyrics | the mini player | Queue. */
+    class OpenBar(val lyrics: com.wetune.ui2.Slot, val mini: com.wetune.ui2.Slot, val queue: com.wetune.ui2.Slot) {
+        val twoRow get() = mini.y != lyrics.y
+        val h get() = lyrics.y + lyrics.h
+    }
+
+    /**
+     * [OpenBar] in a row [w] wide: the scrolled navbar's own row (two circles, the mini player filling what they leave, [com.wetune.ui2.BarGeometry.row]).
+     * Too narrow for the title to read ([com.wetune.ui2.BarGeometry.merges]): the mini player over the two, half the row each.
+     */
+    fun openBar(w: Float, font: Float = 1f): OpenBar {
+        val bar = com.wetune.ui2.BarGeometry
+        if (bar.merges(w, font)) return bar.row(w, 1f).let { OpenBar(it.tabs.copy(y = 0f), it.mini.copy(y = 0f), it.search.copy(y = 0f)) }
+        val half = (w - bar.GAP) / 2; val y = bar.CIRCLE + bar.GAP
+        return OpenBar(com.wetune.ui2.Slot(0f, y, half, bar.CIRCLE), fullMini(w), com.wetune.ui2.Slot(half + bar.GAP, y, half, bar.CIRCLE))
+    }
+
+    /** Lyrics (0) or Queue (1) on its way from the resting dock to its place in the open bar, [k] of the way, in that bar's box. */
+    fun fly(style: Style, w: Float, i: Int, k: Float, font: Float = 1f): com.wetune.ui2.Slot {
+        val bar = openBar(w, font)
+        val from = rest(style, w, i * 2, font = font)
+        return com.wetune.ui2.BarGeometry.lerp(from.copy(y = from.y + bar.h - RoomGeo.DOCK), if (i == 0) bar.lyrics else bar.queue, k)
+    }
+
+    /** The mini player alone in its row (the full-screen Canvas): the resting navbar's. */
+    fun fullMini(w: Float): com.wetune.ui2.Slot = com.wetune.ui2.BarGeometry.row(w, 0f).mini
+
+    /** The dock capsule's x and width resting: Centred's capsule round its three; the other styles' span of the row. */
+    fun capsule(style: Style, w: Float, font: Float = 1f): Pair<Float, Float> {
+        val inset = com.wetune.ui2.BarGeometry.INSET
+        val a = rest(style, w, 0, font = font); val b = rest(style, w, 2, font = font)
+        return if (style == Style.Centred) (a.x - inset) to (b.x + b.w + inset - a.x + inset) else a.x to (b.x + b.w - a.x)
+    }
+
+    /** The transport row's height: its own, or more when large text ([text]: the time and Up next, dp) needs it. */
+    fun row(style: Style, text: Float): Float = maxOf(if (style == Style.Split) SPLIT_ROW else ROW, text + 2 * PLAY_INSET)
+
+    /** A drag across the seek capsule: from [from] (0..1), [dx] px across a capsule [width] px wide, held to 0..1. */
+    fun scrub(from: Float, dx: Float, width: Float): Float = if (width <= 0f) from else (from + dx / width).coerceIn(0f, 1f)
+
+    /** Where [f] (0..1) of the song is in Thick's capsule, [w] × [h] px. Capsule's song starts where its round end, the white Play's, is over ([play]), so no part of it lies under the button (2026-12-17, the user). */
+    fun seekX(f: Float, w: Float, h: Float, play: Boolean): Float = (if (play) h else 0f).let { it + (w - it) * f.coerceIn(0f, 1f) }
+
+    /** Thick's best part, a line [th] thick low in a capsule [row] tall holding [text] (dp): how far its middle is over the foot: nearer that than the words, or it would underline them … */
+    fun markUp(row: Float, text: Float): Float = minOf(5f, (row - text) / 5)
+    /** … and the least its ends keep from the capsule's, so it stays [MARK_AIR] inside the round ones. */
+    fun markEnd(row: Float, up: Float, th: Float): Float {
+        val r = row / 2
+        val reach = r - th / 2 - MARK_AIR; val down = r - up
+        return r - th / 2 - kotlin.math.sqrt((reach * reach - down * down).coerceAtLeast(0f))
+    }
+    private const val MARK_AIR = 3f
+
+    /** "2:00 / 2:41". */
+    fun time(posMs: Long, durMs: Long): String = "${com.wetune.ui2.kit.clock(posMs)} / ${com.wetune.ui2.kit.clock(durMs)}"
+}
+
+/**
+ * Look › Now Playing, mapped once for every controls style (2026-12-14, the user: some options worked only in Centred),
+ * so the three can't drift. Pure, so it's tested.
+ */
+object NpStyleLook {
+    /* "Up next · …" sits in every style's progress element (2026-12-14, the user): Capsule beside its Play, Split under the
+     * time in its capsule, Centred under the seek bar; never a row of its own, so the sung line stays the block's top. */
+
+    /** The controls over the dock row: 24 Centred, 16 the others (never under 16: the user, let them breathe). */
+    fun ctlGap(style: NpControls.Style): Float = if (style == NpControls.Style.Centred) 24f else 16f
+
+    /** Look › Seek bar in Capsule / Split's seek capsule: Thick fills the whole capsule as the song plays; Line, Wave and Layered waves are Centred's own bar inside it. */
+    fun fills(seekKey: String): Boolean = NpLook.seekShape(seekKey) == NpLook.SeekShape.Thick
+
+    /** What the seek capsule (Capsule, Split) holds, in dp, at text height [row]: the time over the bar (whose box is mostly air), or (Thick) over Up next ([under], its height). Sizes the row ([NpControls.row]). */
+    fun seekText(row: Float, under: Float = 12f): Float = row + under
+
+    /** Thick's capsule: [rest], the buttons' own fill, the [played] part over it, and the inks (the time, Up next) on either part. */
+    class Thick(val rest: Color, val played: Color, val onPlayed: Pair<Color, Color>, val onRest: Pair<Color, Color>)
+
+    /**
+     * [Thick] in [ink] on [ground], what is really drawn behind the pill ([pillGround]). The unplayed part is never darkened and its words
+     * are always light, like the buttons beside it (2026-12-17, the user); its fill gives way if they need it. On the played part they go
+     * dark only where it is too bright for light ones. 4.5:1 on each. The white Play lies on it with no ring (2026-12-17, the user): a fill too near white goes deeper.
+     */
+    fun thick(ink: Color, ground: Color, c: com.wetune.ui2.Colors2): Thick {
+        fun reads(i: Color, on: Color) = com.wetune.ui.contrast(i.compositeOver(on), on) >= READS
+        val fill = (8 downTo 0).map { Color.White.copy(alpha = it / 100f) }.let { f -> f.firstOrNull { reads(Color.White, it.compositeOver(ground)) } ?: f.last() }
+        val rest = fill.compositeOver(ground)
+        val fills = ((55..95 step 5) + (50 downTo 20 step 5)).map { ink.copy(alpha = it / 100f) }.filter { com.wetune.ui.contrast(it.compositeOver(rest), rest) >= APART }
+        val played = fills.firstOrNull { com.wetune.ui.contrast(Color.White, it.compositeOver(rest)) >= PLAY } ?: fills.firstOrNull() ?: c.text.copy(alpha = 0.55f)
+        val on = played.compositeOver(rest)
+        fun List<Color>.on(under: Color) = firstOrNull { reads(it, under) }
+        return Thick(
+            fill, played,
+            (listOf(c.text, Color.White, c.bg).on(on) ?: Color.Black) to (listOf(c.text2, c.text, Color.White, c.bg.copy(alpha = 0.75f), c.bg).on(on) ?: Color.Black),
+            (listOf(c.text).on(rest) ?: Color.White) to (listOf(c.text2, c.text).on(rest) ?: Color.White),
+        )
+    }
+
+    /** What lies behind the controls in [bg]: the dimmed blur, black, or the mesh at its lightest; white reads on each. [haze] null: not known yet. Full width's surface lies over it ([FootArt.over]). */
+    fun pillGround(bg: NpLook.Background, haze: com.wetune.ui2.kit.Haze?, base: Color): Color = when {
+        neutralFrost(bg) -> Color.Black
+        haze == null -> base
+        bg.haze -> com.wetune.ui2.kit.HazeMath.dim(haze.avg.toArgb(), haze.veilFoot)
+        else -> haze.pal.map { Color(it) }.maxByOrNull { it.luminance() } ?: base
+    }
+
+    private const val READS = 4.5f // black or white always reaches it
+    private const val APART = 1.6f // the played part against the unplayed
+    private const val PLAY = 2f // the white Play against the played part
+
+    /**
+     * The best part once it has played, one colour in every seek bar and controls style (2026-12-17, the user): the cover's accent hue ([NpLook.accentHue]), at the
+     * tone furthest from both things it can lie on, the bar in its own [ink] and Thick's pill ([thick] on [ground]). A cover without colour: [BEST_GREY].
+     */
+    fun best(hues: com.wetune.ui.CoverTone.Hues?, ink: Color, ground: Color, c: com.wetune.ui2.Colors2): Color {
+        val mesh = com.wetune.ui2.kit.Mesh
+        fun lab(x: Color) = mesh.lab(x.toArgb())
+        val hue = NpLook.accentHue(hues)?.let { h -> lab(Color.hsl(h, 0.6f, 0.7f)).let { kotlin.math.atan2(it[2], it[1]) } } ?: return BEST_GREY
+        val on = thick(ink, ground, c).let { listOf(lab(ink), lab(it.played.compositeOver(it.rest.compositeOver(ground)))) }
+        return (24..34).map { Color(mesh.lch(it / 40f, 0.2f, hue)) }.maxBy { x -> // lightness 0.6 to 0.85: never near black
+            val a = lab(x); on.minOf { b -> (0..2).sumOf { i -> ((a[i] - b[i]) * (a[i] - b[i])).toDouble() } }
+        }
+    }
+    val BEST_GREY = Color(0xFF6B6B73)
+
+    /** Look › Seek bar colour, in every style: the cover's accent, or the plain ink. */
+    fun seekCover(seekColor: String): Boolean = NpLook.seekCover(seekColor)
+
+    /** Look › Background › Midnight: the frost and fills go neutral (no cover tint) on the black. */
+    fun neutralFrost(bg: NpLook.Background): Boolean = bg == NpLook.Background.Black
+}

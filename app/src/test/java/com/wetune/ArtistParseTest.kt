@@ -1,7 +1,13 @@
 package com.wetune
 
+import com.wetune.youtube.CAROUSEL
+import com.wetune.youtube.MULTI
+import com.wetune.youtube.PANEL
+import com.wetune.youtube.ROW
 import com.wetune.youtube.YouTube
 import com.wetune.youtube.findFirst
+import com.wetune.youtube.items
+import com.wetune.youtube.sections
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -26,6 +32,14 @@ class ArtistParseTest {
         val sub = findFirst(root, "subscribeButtonRenderer") as JSONObject
         assertEquals("UCtFOW7jJXChfFNoucRFqRmw", sub.optString("channelId"))
         assertEquals(false, sub.optBoolean("subscribed"))
+    }
+
+    /** The page's own songs (Top songs, and its Download card): the song shelf alone, never the videos' carousel. */
+    @Test fun topSongsAreTheSongShelfOnly() {
+        val top = items(root, setOf(ROW, PANEL, CAROUSEL, MULTI)).tracks // as YouTube.page reads them
+        assertEquals(5, top.size)
+        val videos = sections(root).filter { it.title.contains("video", ignoreCase = true) }.flatMap { it.tracks }
+        assertTrue(videos.isNotEmpty() && videos.none { v -> top.any { it.id == v.id } })
     }
 
     @Test fun noInfoIsNull() = assertNull(YouTube.about(JSONObject()))

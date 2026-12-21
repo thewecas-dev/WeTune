@@ -25,6 +25,13 @@ class App : Application() {
         Settings.migrate()
         // Covers fade in instead of popping.
         coil3.SingletonImageLoader.setSafe { coil3.ImageLoader.Builder(it).crossfade(200).components { add(com.wetune.youtube.ArtFallback) }.build() }
+        // a cover that failed is asked for again when the network is back, but never in another song's first seconds
+        getSystemService(android.net.ConnectivityManager::class.java)?.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: android.net.Network) { com.wetune.youtube.ArtFallback.networkBack() }
+        })
+        var songAt = 0L
+        appScope.launch { androidx.compose.runtime.snapshotFlow { Playback.current?.id }.collect { songAt = android.os.SystemClock.uptimeMillis() } }
+        com.wetune.youtube.ArtFallback.hold = { art -> if (art == Playback.current?.art) 0L else songAt + 3_000L - android.os.SystemClock.uptimeMillis() }
         NewPipe.init(NewPipeDownloader)
         InnerTube.cookieProvider = { Settings.cookie }
         InnerTube.onAuthError = { Sync.expired = true }

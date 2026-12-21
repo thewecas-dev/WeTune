@@ -79,30 +79,6 @@ import kotlin.math.sin
 /** Backdrop styles, in the order the picker lists them: value to label. Three, each clearly its own kind of picture. */
 val Backdrops = listOf("gradient" to "Gradient", "blur" to "Blurred art", "flow" to "Colour flow")
 
-/** The chosen backdrop; a retired style reads as the nearest one left ([com.wetune.backgroundMigration]). */
-val backdrop: String get() = com.wetune.backgroundMigration(Settings.npBackground)
-
-/** What's behind the cover (Settings.npBackground), cross-fading 600 ms between songs and styles. [live]: animate the mesh. */
-@Composable
-fun Backdrop(t: Track, style: String = backdrop, live: Boolean = true) {
-    // A new song or style is shown only once its colours and blurred image are loaded, then faded in as a whole: started
-    // early it drew a fallback first and filled in step by step (a bright flash, a sharp image, then blur and dimming).
-    val ctx = LocalContext.current
-    var shown by remember { mutableStateOf(t.art to style) }
-    LaunchedEffect(t.art, style) {
-        withTimeoutOrNull(1500) { prepare(ctx, t.art) } // offline or slow: show what there is rather than wait forever
-        shown = t.art to style
-    }
-    Crossfade(shown, animationSpec = tween(Motion.GLOW), label = "backdrop") { (art, s) ->
-        when (s) {
-            "flow" -> Flow(art, live)
-            "blur" -> BlurredArt(art)
-            else -> Gradient(art)
-        }
-    }
-    ReadableVeil(shown.first, shown.second)
-}
-
 /** Loads what a backdrop needs before it shows: the cover's colours and the small image the blurred styles draw. */
 private suspend fun prepare(ctx: android.content.Context, art: String?) {
     if (art == null) return
@@ -113,129 +89,12 @@ private suspend fun prepare(ctx: android.content.Context, art: String?) {
 }
 
 /** The cover's sampled colours (cached), and its own width / height into [ratios]. */
-private suspend fun loadColors(ctx: android.content.Context, art: String): List<Color>? = colorCache[art] ?: withContext(Dispatchers.IO) {
+internal suspend fun loadColors(ctx: android.content.Context, art: String, on: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO): List<Color>? = colorCache[art] ?: withContext(on) {
     runCatching {
-        val r = SingletonImageLoader.get(ctx).execute(ImageRequest.Builder(ctx).data(art).size(12).allowHardware(false).build())
+        val r = SingletonImageLoader.get(ctx).execute(ImageRequest.Builder(ctx).data(art).decoderCoroutineContext(on).size(12).allowHardware(false).build())
         (r as? SuccessResult)?.image?.toBitmap()?.also { ratios[art] = it.width.toFloat() / it.height.coerceAtLeast(1) }?.let(::sample)
     }.getOrNull()
 }?.also { colorCache[art] = it }
-
-/**
- * Keeps Now Playing's text readable on any artwork: a bright cover (white, grey) makes a bright backdrop, and the text
- * is white. Measures the cover's brightness and lays just enough black over the backdrop to bring it under the level
- * white text needs (light theme: white over a dark cover, for black text). Nothing on covers already dark enough.
- * Below that, over the controls, the scrim [behindControls] asks for when there is no card (with a card it's in the card).
- */
-@Composable
-private fun ReadableVeil(art: String?, style: String) {
-    val c = WT.c
-    val target = veilFor(coverColors(art), c.dark)
-    val veil by androidx.compose.animation.animateColorAsState(target, tween(Motion.GLOW), label = "veil")
-    val scrim by androidx.compose.animation.animateColorAsState(behindControls(art, style).scrim.takeIf { !controlsCardOn() } ?: Color.Transparent, tween(Motion.GLOW), label = "scrim")
-    Box(Modifier.fillMaxSize().drawBehind {
-        if (veil.alpha > 0f) drawRect(veil)
-        // full strength over the whole controls area (from 55 % down), eased in above it: no edge
-        if (scrim.alpha > 0f) drawRect(Brush.verticalGradient(0.4f to scrim.copy(alpha = 0f), CONTROLS_TOP to scrim))
-    })
-}
-
-/** The veil [ReadableVeil] lays over the whole backdrop for a cover sampled as [cs]. */
-internal fun veilFor(cs: List<Color>?, dark: Boolean): Color {
-    val lum = cs?.let { l -> l.sumOf { it.luminance().toDouble() }.toFloat() / l.size } ?: (if (dark) 0f else 1f)
-    return if (dark) {
-        // overlaying black at a: brightness → lum·(1 − a); keep it ≤ 0.16
-        Color.Black.copy(alpha = if (lum > 0.16f) (1f - 0.16f / lum).coerceIn(0f, 0.8f) else 0f)
-    } else {
-        // white at a: brightness → lum + (1 − lum)·a; keep it ≥ 0.62
-        Color.White.copy(alpha = if (lum < 0.62f) ((0.62f - lum) / (1f - lum)).coerceIn(0f, 0.8f) else 0f)
-    }
-}
-
-// ---- what the controls read on ------------------------------------------------------------------------------------
-
-/** Where the controls area starts, as a fraction of the screen's height: they take its bottom ~45 %. */
-private const val CONTROLS_TOP = 0.55f
-
-/** Near-black ink for light surfaces (as [readableOn]'s). */
-val INK_DARK = Color(0xFF111114)
-
-/** The faint ink-coloured fill of the controls' tiles, pills and chips (≤ 10 %): ink is checked on it too. */
-private const val INK_FILL = 0.1f
-
-/**
- * What the controls read on: [bg], the hardest spot of the controls area for the chosen ink ([light] surface = dark
- * ink), with any [scrim] and a faint ink-coloured tile fill already over it; and [scrim], the least extra shade (black
- * under white ink, white under dark) that brings that spot to 4.5:1 for plain text, laid over the card's tint (or, with
- * no card, over the backdrop's lower part).
- */
-data class Behind(val bg: Color, val light: Boolean, val scrim: Color)
-
-/** [top] at [a] over [under] (an sRGB mix, as a drawn layer blends). */
-private fun over(top: Color, a: Float, under: Color) = top.copy(alpha = a).compositeOver(under)
-
-/** [c] made [s]× more saturated the way [saturation]'s colour matrix does it. */
-private fun saturate(c: Color, s: Float): Color {
-    val l = 0.213f * c.red + 0.715f * c.green + 0.072f * c.blue
-    fun ch(x: Float) = (l + s * (x - l)).coerceIn(0f, 1f)
-    return Color(ch(c.red), ch(c.green), ch(c.blue))
-}
-
-/**
- * The colours [style] draws across the controls area (the screen's bottom ~45 %), at its top and bottom, from the
- * cover's sampled colours [cs] on the page background [bg]; before [ReadableVeil]. Busy styles (the blurred cover ones)
- * give each of the cover's colours, since any of them may sit under the controls. Mirrors the drawing code below.
- */
-internal fun controlsArea(style: String, cs: List<Color>?, bg: Color): List<Color> {
-    val y = CONTROLS_TOP
-    return when (style) {
-        "gradient" -> listOf(over(bg, y / 0.7f, vivid(cs, bg, 0.25f)), bg)
-        "blur" -> (cs?.drop(2) ?: listOf(bg)).map { saturate(it, 1.2f) }.flatMap { listOf(over(bg, 0.34f + 0.3f * y, it), over(bg, 0.64f, it)) }
-        // colour flow: the cover's colours turn everywhere, 1.7× saturated, under the wash
-        else -> (cs ?: listOf(vivid(cs, bg, 0.25f))).map { saturate(it, 1.7f) }.flatMap { listOf(over(bg, 0.2f + 0.3f * y, it), over(bg, 0.5f, it)) }
-    }
-}
-
-/**
- * What the controls read on (see [Behind]) for [style] over a cover sampled as [cs], on the theme ([dark]), under the
- * card's [card] tint (transparent: no card). Takes the ink (white or near-black) that needs the least scrim, ties going
- * to the one that reads best.
- */
-fun behindControls(style: String, cs: List<Color>?, dark: Boolean, card: Color, under: List<Color>? = null): Behind {
-    val veil = veilFor(cs, dark)
-    // [under]: what a material lays its tint over ([underCard]); else the backdrop's controls area under its veil
-    val points = (under ?: controlsArea(style, cs, if (dark) com.wetune.ui.Dark.bg else com.wetune.ui.Light.bg).map { veil.compositeOver(it) }).map { card.compositeOver(it) }
-    fun surfaces(ink: Color, a: Float) = points.map { ink.copy(alpha = INK_FILL).compositeOver(over(if (ink == Color.White) Color.Black else Color.White, a, it)) }
-    fun worst(ink: Color, a: Float) = surfaces(ink, a).minBy { contrast(ink, it) }
-    fun scrimFor(ink: Color): Float {
-        if (contrast(ink, worst(ink, 0f)) >= 4.5f) return 0f
-        var lo = 0f; var hi = 1f
-        repeat(14) { val mid = (lo + hi) / 2f; if (contrast(ink, worst(ink, mid)) >= 4.5f) hi = mid else lo = mid }
-        return hi
-    }
-    val (ink, a) = listOf(Color.White, INK_DARK).map { it to scrimFor(it) }
-        .minWith(compareBy<Pair<Color, Float>> { it.second }.thenByDescending { contrast(it.first, worst(it.first, it.second)) })
-    val light = ink != Color.White
-    return Behind(worst(ink, a), light, (if (light) Color.White else Color.Black).copy(alpha = a))
-}
-
-/** Whether a controls card is drawn (Customize › Card). */
-fun controlsCardOn(): Boolean = Settings.npCardOn
-
-/** [behindControls] for the current card and theme. */
-@Composable
-fun behindControls(art: String?, style: String = backdrop): Behind {
-    val cs = coverColors(art)
-    val dark = WT.c.dark
-    val material = cardMaterial()
-    val tone = cardTone(art, material, style)
-    if (tone != null) return remember(material, style, cs, dark, tone) { materialBehind(material, style, cs, dark, tone) }
-    return remember(style, cs, dark) { behindControls(style, cs, dark, Color.Transparent) }
-}
-
-/** What Now Playing's controls read on, for the layer's controls ([seekColors], [sungBrush], the accent). Null outside. */
-val LocalBehind = androidx.compose.runtime.staticCompositionLocalOf<Behind?> { null }
-
-// ---- cover colours ------------------------------------------------------------------------------------------------
 
 /** Four corners (top-left, top-right, bottom-left, bottom-right) and the bottom edge, averaged from a 12px copy. */
 private val colorCache = ConcurrentHashMap<String, List<Color>>()
@@ -243,19 +102,12 @@ private val colorCache = ConcurrentHashMap<String, List<Color>>()
 /** Width / height of each artwork seen, for the "original" cover shape (filled in by the same tiny fetch). */
 private val ratios = androidx.compose.runtime.mutableStateMapOf<String, Float>()
 
-/** The artwork's own width / height (1 until known). */
-@Composable
-fun coverRatio(art: String?): Float { coverColors(art); return art?.let { ratios[it] } ?: 1f }
-
+/** [art]'s colours, at once when cached; until they're known the last picture's stay (2026-12-17, the user: the title flashed white). Null: it has none. */
 @Composable
 fun coverColors(art: String?): List<Color>? {
     val ctx = LocalContext.current
-    return produceState(art?.let { colorCache[it] }, art) {
-        // produceState keeps the previous song's value across a key change: start from this artwork's own
-        value = art?.let { colorCache[it] }
-        if (art == null || value != null) return@produceState
-        value = loadColors(ctx, art)
-    }.value
+    val v by produceState(art?.let { colorCache[it] }, art) { value = if (art == null) null else loadColors(ctx, art) }
+    return if (art == null) null else colorCache[art] ?: v
 }
 
 private fun sample(b: Bitmap): List<Color> {
@@ -274,100 +126,24 @@ private fun sample(b: Bitmap): List<Color> {
 /** Size (px) of the cover copy the blurred backgrounds draw; [prepare] loads this same size so it's ready on the first frame. */
 private const val BLUR_PX = 128
 
-/** A cover image of [px] pixels: backgrounds blur it heavily, so a small copy looks the same and costs far less. */
-@Composable
-private fun small(art: String?, px: Int): ImageRequest {
-    val ctx = LocalContext.current
-    return remember(art, px) { ImageRequest.Builder(ctx).data(art).size(px).build() }
-}
-
-private fun saturation(s: Float) = ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(s) })
-
-/** The cover's most colourful corner (the "vivid" tone), darkened by [dark] (0..1). */
-internal fun vivid(cs: List<Color>?, fallback: Color, dark: Float): Color {
-    val best = cs?.take(4)?.maxByOrNull { c -> maxOf(c.red, c.green, c.blue) - minOf(c.red, c.green, c.blue) } ?: return fallback // by HSV saturation × value
-    return lerp(best, Color.Black, dark)
-}
-
-/** A top-to-bottom wash in the page's background colour (black in dark mode), from [top] to [bottom] strength. */
-private fun Modifier.wash(bg: Color, top: Float, bottom: Float) = drawBehind { drawRect(Brush.verticalGradient(listOf(bg.copy(alpha = top), bg.copy(alpha = bottom)))) }
-
-/**
- * Colour flow (default; Apple Music / Metrolist "Liquid" style): three copies of the cover, blurred 46 and 1.7× more
- * saturated, turning slowly at 130 s, 90 s (the other way) and 70 s per turn over the cover's vivid tone, under a wash
- * from 20 % to 50 %. Turns only while music plays; otherwise it holds still.
- */
-private class Layer(val angle: State<Float>, val dir: Float, val dx: Float, val dy: Float, val alpha: Float)
-
-@Composable
-private fun Flow(art: String?, live: Boolean) {
-    val bg = WT.c.bg
-    val cs = coverColors(art)
-    val img = small(art, BLUR_PX)
-    val sat = remember { saturation(1.7f) }
-    val moving = live && Playback.playing
-    @Composable fun turn(ms: Int): State<Float> = turning(ms, moving, start = ms / 1000f) // a different starting angle per layer
-    // (turn, direction, nudge off centre as a fraction of the screen width, alpha)
-    val layers = listOf(Layer(turn(130_000), 1f, 0f, 0f, 0.85f), Layer(turn(90_000), -1f, -0.1f, 0.12f, 0.7f), Layer(turn(70_000), 1f, 0.1f, -0.12f, 0.55f))
-    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().background(vivid(cs, bg, 0.25f)), contentAlignment = Alignment.Center) {
-        // each copy is a square wider than the screen's diagonal (plus its nudge), so no edge or corner ever turns into view
-        val side = kotlin.math.hypot(maxWidth.value, maxHeight.value).dp * 1.4f
-        val w = maxWidth
-        layers.forEach { l ->
-            AsyncImage(
-                img, null, contentScale = ContentScale.Crop, colorFilter = sat,
-                modifier = Modifier.requiredSize(side).offset(w * l.dx, w * l.dy).graphicsLayer {
-                    rotationZ = l.angle.value * l.dir; alpha = l.alpha
-                }.then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(46.dp, BlurredEdgeTreatment.Unbounded) else Modifier),
-            )
-        }
-        Box(Modifier.fillMaxSize().wash(bg, 0.2f, 0.5f))
-    }
-}
-
-/** Gradient (Spotify style): the cover's most colourful corner, darkened 25 %, fading into the page colour by 70 % down. */
-@Composable
-private fun Gradient(art: String?) {
-    val bg = WT.c.bg
-    val top = vivid(coverColors(art), bg, 0.25f)
-    Box(Modifier.fillMaxSize().drawBehind { drawRect(Brush.verticalGradient(0f to top, 0.7f to bg, 1f to bg)) })
-}
-
-/** Blurred art: a small copy of the cover enlarged 1.4×, blurred 58 and 1.2× more saturated, under a wash from 34 % to 64 %. */
-@Composable
-private fun BlurredArt(art: String?) {
-    val bg = WT.c.bg
-    val sat = remember { saturation(1.2f) }
-    Box(Modifier.fillMaxSize()) {
-        AsyncImage(
-            small(art, if (Build.VERSION.SDK_INT >= 31) BLUR_PX else 24), null, contentScale = ContentScale.Crop, colorFilter = sat,
-            modifier = Modifier.fillMaxSize().graphicsLayer { scaleX = 1.4f; scaleY = 1.4f }
-                .then(if (Build.VERSION.SDK_INT >= 31) Modifier.blur(58.dp, BlurredEdgeTreatment.Unbounded) else Modifier),
-        )
-        Box(Modifier.fillMaxSize().wash(bg, 0.34f, 0.64f))
-    }
-}
-
-/** Where the cover sits by default, as a fraction of the screen (the tiles centre their sketches on it). */
-internal const val COVER_Y = 0.36f
-
-
 /**
  * The moving cover's player, kept while Now Playing is closed so reopening shows the video at once (no new lookup, no
  * new buffering). Let go when the song changes or is cleared ([keepVideoCoverFor]).
  */
-private object HeldVideo {
+internal object HeldVideo {
     var id: String? = null; private var url: String? = null
     var covers: Pair<String?, String?>? = null // the held song's (Spotify, Apple) lookup, so reopening keeps the source option
     var player: androidx.media3.exoplayer.ExoPlayer? = null; private set
     var aspect by mutableFloatStateOf(0f) // width / height, once the video says
     var shown by androidx.compose.runtime.mutableStateOf(false) // its first frame has been drawn
+    var view: android.view.TextureView? = null // where it plays
+    var level by androidx.compose.runtime.mutableStateOf<androidx.compose.runtime.State<Float>?>(null) // how much of it shows over the cover now: what lies under the two fades with it
 
     fun take(ctx: android.content.Context, id: String, u: String): androidx.media3.exoplayer.ExoPlayer {
         player?.let { if (this.id == id && url == u) return it }
         release()
         this.id = id; url = u
-        return androidx.media3.exoplayer.ExoPlayer.Builder(ctx.applicationContext).build().apply {
+        return com.wetune.ui2.moments.lightVideoPlayer(ctx).apply { // 720p at most, a short buffer: never competes with the music
             volume = 0f
             repeatMode = androidx.media3.common.Player.REPEAT_MODE_ONE
             // Apple's covers are HLS streams (said so, as their addresses don't always end in .m3u8); Spotify's Canvas is a plain MP4
@@ -385,7 +161,7 @@ private object HeldVideo {
     /** The held song's moving covers for song [id], when it's the one held. */
     fun coversFor(id: String): Pair<String?, String?>? = covers.takeIf { this.id == id && player != null }
 
-    fun release() { player?.release(); player = null; id = null; url = null; covers = null; aspect = 0f; shown = false }
+    fun release() { player?.release(); player = null; id = null; url = null; covers = null; aspect = 0f; shown = false; view = null }
 }
 
 /**
@@ -395,8 +171,18 @@ private object HeldVideo {
 var videoCheckedFor by androidx.compose.runtime.mutableStateOf<String?>(null)
     private set
 
-/** Lets go of the held moving cover once [id] (the current song) is no longer its song; null = the queue was cleared. */
-fun keepVideoCoverFor(id: String?) { if (HeldVideo.id != null && HeldVideo.id != id) HeldVideo.release() }
+/**
+ * The moving cover's frame on screen now, [w] px wide, as [VideoCover] shows it in a frame of [ratio] (width / height); null until
+ * there is one. A small copy the GPU makes, a few ms: on the main thread, as the view is asked.
+ */
+fun canvasFrame(w: Int, ratio: Float): android.graphics.Bitmap? {
+    val v = HeldVideo.view?.takeIf { HeldVideo.shown && it.isAvailable && it.width > 0 && it.height > 0 } ?: return null
+    val h = (w / ratio).toInt().coerceAtLeast(1)
+    val a = v.width.toFloat() / v.height // the view is the whole video; what its frame crops goes here too
+    val (bw, bh) = if (a > ratio) (h * a).toInt().coerceAtLeast(w) to h else w to (w / a).toInt().coerceAtLeast(h)
+    val all = runCatching { v.getBitmap(bw, bh) }.getOrNull() ?: return null
+    return android.graphics.Bitmap.createBitmap(all, (bw - w) / 2, (bh - h) / 2, w, h)
+}
 
 /**
  * A moving cover in place of the artwork (source: [animatedCoverUrl]): muted, looping,
@@ -448,14 +234,17 @@ fun VideoCover(t: Track, modifier: Modifier = Modifier, active: Boolean = true) 
     // closing Now Playing pauses the held video; it's let go only when the song changes or is cleared
     DisposableEffect(player) { onDispose { player.playWhenReady = false } }
     // paused while the artwork shows, and while a panel covers it ([active])
-    LaunchedEffect(player, Playback.playing, on, active) { player.playWhenReady = Playback.playing && on && active }
-    val fade by androidx.compose.animation.core.animateFloatAsState(if (shown && on && !swapping) 1f else 0f, tween(Motion.GLOW), label = "video")
+    // and while Moments' viewer is open: one video decoder at a time (2026-12-14, the Moments lag)
+    val moments = com.wetune.ui2.moments.MomentOverlay.shown != null
+    LaunchedEffect(player, Playback.playing, on, active, moments) { player.playWhenReady = Playback.playing && on && active && !moments }
+    val fade = androidx.compose.animation.core.animateFloatAsState(if (shown && on && !swapping) 1f else 0f, tween(Motion.GLOW), label = "video")
+    DisposableEffect(fade) { HeldVideo.level = fade; onDispose { if (HeldVideo.level === fade) HeldVideo.level = null } }
     val screen = androidx.compose.ui.platform.LocalView.current
     // a view per player: the factory runs once, so a player swapped in (the other service's Canvas) needs its own
     // TextureView, or it renders to nothing and the artwork stays (the "switch does nothing" bug)
     Box(modifier.fillMaxSize().clipToBounds()) { androidx.compose.runtime.key(player) {
         androidx.compose.ui.viewinterop.AndroidView(
-            factory = { android.view.TextureView(it).also(player::setVideoTextureView) },
+            factory = { android.view.TextureView(it).also { v -> player.setVideoTextureView(v); HeldVideo.view = v } },
             modifier = Modifier
                 .layout { m, cs ->
                     // fill the cover's frame at the video's own shape, centred (the overflow is clipped): never stretched
@@ -469,7 +258,7 @@ fun VideoCover(t: Track, modifier: Modifier = Modifier, active: Boolean = true) 
                     val pl = m.measure(androidx.compose.ui.unit.Constraints.fixed(bw, bh))
                     layout(w, h) { pl.placeWithLayer((w - bw) / 2, (h - bh) / 2) { scaleX = vw.toFloat() / bw; scaleY = vh.toFloat() / bh } }
                 }
-                .graphicsLayer { alpha = fade },
+                .graphicsLayer { alpha = fade.value },
         )
     } }
 }

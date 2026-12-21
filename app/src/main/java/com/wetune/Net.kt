@@ -39,6 +39,10 @@ fun JSONArray?.objects(): List<JSONObject> =
 /** org.json returns "null" for JSON null; this returns a real null. */
 fun JSONObject.str(key: String): String? = if (isNull(key)) null else optString(key).ifBlank { null }
 
+/** A short message: the one in-app message (Toasts) when it is hosted, never a second system toast; else the system toast. */
 fun toast(msg: String) {
-    Handler(Looper.getMainLooper()).post { Toast.makeText(App.ctx, msg, Toast.LENGTH_SHORT).show() }
+    Handler(Looper.getMainLooper()).post {
+        val inApp = com.wetune.ui2.kit.Toasts.active?.takeIf { it.hosted }
+        if (inApp != null) inApp.show(msg) else Toast.makeText(App.ctx, msg, Toast.LENGTH_SHORT).show()
+    }
 }

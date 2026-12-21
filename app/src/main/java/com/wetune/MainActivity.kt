@@ -13,7 +13,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
-import com.wetune.ui.Root
 import com.wetune.youtube.Sync
 
 class MainActivity : ComponentActivity() {
@@ -54,7 +53,7 @@ class MainActivity : ComponentActivity() {
             LaunchedEffect(Settings.autoRotate) {
                 requestedOrientation = if (Settings.autoRotate) ActivityInfo.SCREEN_ORIENTATION_USER else ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
-            Root()
+            com.wetune.ui2.Root2()
             var showSplash by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(splash) }
             if (showSplash) com.wetune.ui.Splash { showSplash = false }
         }

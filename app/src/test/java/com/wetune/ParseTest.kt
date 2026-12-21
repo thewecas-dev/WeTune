@@ -57,4 +57,37 @@ class ParseTest {
             org.json.JSONArray().put(chip("All", null)).put(chip("Energize", "ggMPOg1")).put(chip("Relax", "ggMPOg2")).put(chip("Energize", "ggMPOg1")))))
         assertEquals(listOf("Energize" to "ggMPOg1", "Relax" to "ggMPOg2"), homeChips(root).map { it.title to it.params })
     }
+
+    @Test fun rowColumnsDoNotRunTogether() {
+        // an artist page's top song: artists | plays | album, three columns with no " • " between them
+        fun col(vararg runs: JSONObject) = JSONObject().put("musicResponsiveListItemFlexColumnRenderer", JSONObject().put("text", JSONObject().put("runs", org.json.JSONArray(runs.toList()))))
+        val row = JSONObject()
+            .put("flexColumns", org.json.JSONArray(listOf(
+                col(run("Tere Bina")),
+                col(run("A.R. Rahman", "MUSIC_PAGE_TYPE_ARTIST"), run(", "), run("Qadir Khan")),
+                col(run("801M plays")),
+                col(run("Guru", "MUSIC_PAGE_TYPE_ALBUM")),
+            )))
+            .put("playlistItemData", JSONObject().put("videoId", "v1"))
+        val t = com.wetune.youtube.parseRow(row) as Track
+        assertEquals("A.R. Rahman, Qadir Khan", t.artist)
+        assertEquals("Guru", t.album)
+    }
+
+    private fun tile(sub: String, nav: String, overlay: String? = null) = JSONObject(
+        """{"title":{"runs":[{"text":"T"}]},"subtitle":{"runs":[{"text":"$sub"}]},"navigationEndpoint":$nav""" +
+            (overlay?.let { ""","thumbnailOverlay":{"musicItemThumbnailOverlayRenderer":{"content":{"musicPlayButtonRenderer":{"playNavigationEndpoint":$it}}}}""" } ?: "") + "}"
+    )
+
+    @Test fun playlistTilesStayPlaylists() {
+        // the page link wins over a play button that starts the first song
+        val viaPage = com.wetune.youtube.parseCard(tile("Playlist • You", """{"watchEndpoint":{"videoId":"v1","playlistId":"PL1"}}""", """{"browseEndpoint":{"browseId":"VLPL1"}}"""))
+        assertEquals("VLPL1", (viaPage as com.wetune.sources.Card).browseId)
+        // only a watch link, but it carries the list and the tile says it's a mix
+        val mix = com.wetune.youtube.parseCard(tile("Mix • A, B", """{"watchEndpoint":{"videoId":"v1","playlistId":"RDCLAK1"}}"""))
+        assertEquals("VLRDCLAK1", (mix as com.wetune.sources.Card).browseId)
+        // a song played in a list context stays a song
+        val song = com.wetune.youtube.parseCard(tile("Song • A", """{"watchEndpoint":{"videoId":"v2","playlistId":"RDAMVMv2"}}"""))
+        assertEquals("v2", (song as Track).ref)
+    }
 }
