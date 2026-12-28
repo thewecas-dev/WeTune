@@ -19,17 +19,18 @@ object Settings {
     var subsonicUrl by Str("subsonic_url", "")
     var subsonicUser by Str("subsonic_user", "")
     var subsonicPass by Str("subsonic_pass", "")
-    var spotifyDc by Str("spotify_dc", "") // the Spotify login cookie (sp_dc), only for Canvas; only ever sent to Spotify
+    var spotifyDc by Str("spotify_dc", "") // the Spotify login cookie (sp_dc), for Canvas and lyrics; only ever sent to Spotify
     var theme by Str("theme", "system") // system | light | dark
     var bgWash by Bool("bg_wash", true) // the cover's colour wash at the top of every page (bg_color folded in, see migrate)
-    var lyricsRoman by Bool("lyrics_roman", false) // lyrics in Latin letters on every screen (full lyrics: a reading under each line)
+    var lyricsRoman by Bool("lyrics_roman", false) // lyrics in Latin letters on every screen (full lyrics: the original small under each line)
+    var lyricsTranslate by Bool("lyrics_translate", false) // English under every lyric line, by Gemini with the user's own key (kept apart: GeminiKey)
     var romanKeep by Str("roman_keep", "") // scripts the reader knows, left as written (comma-separated, see lyricScript): TAMIL,DEVANAGARI,…
     var lyricsWords by Bool("lyrics_words", true) // prefer word-by-word lyrics and light them up letter by letter
     var lyricsOrder by Str("lyrics_order", "") // lyric sources in the order to prefer, comma-separated; "" = automatic (best match)
     var cacheV2 by Bool("cache_v2", false) // audio cache re-keyed by stream (see PlaybackService)
     var cacheMb by IntPref("cache_mb", 512) // audio cache limit; read when the cache opens (the next start)
     var radioSeed by Str("radio_seed", "") // YouTube id the current radio started from, so auto-added songs stay related
-    var lastFrom by Str("last_from", "") // what the current queue was started from, kind + NUL + name
+    var lastFrom by Str("last_from", "") // what the current queue was started from ([PlayedFrom])
     // Now Playing look (np2_ keys: the 0.x app left differently typed np_* keys on devices)
     var npHideStatus by Bool("np2_hide_status", true)
     var npPlayingFrom by Bool("np2_playing_from", true) // "Playing from" (album, playlist, radio…) at the top of Now Playing
@@ -45,17 +46,20 @@ object Settings {
     var recordVariant by Str("np2_record_variant", "centre") // the Record cover: centre (disc) | sleeve
     var coverAspect by Str("np2_cover_aspect", "9:16") // 1:1 | 3:4 | 9:16 | fill (down to the controls) (see aspectMigration)
     var npCover by Str("np3_cover", "full") // the new Now Playing's cover: full (Full width, melting into the colour below) | square (framed, inset 24) | edge (Edge to edge: top and sides, filling down to the controls)
+    var npCoverDrift by Bool("np3_cover_drift", false) // Moving cover: Full width and Edge to edge drift slowly in their frame (CoverDrift)
     var coverStyle by Str("np2_cover_style", "edge") // plain | record | edge (Full width) (see CoverStyles, coverCutMigration)
     var npCardOn by Bool("np2_card_on", true) // the controls card in Vibrant frost; off: no card (np2_card_material / _tint folded in, see migrate)
     var seekStyle by Str("np2_seek", "thick") // thin (Line) | thick | wave | waves (Layered waves) (see seekStyleMigration)
-    var npRoomControls by Str("np5_controls", "centred") // the new Now Playing's controls: centred | capsule | split (NpControls.Style)
+    var npRoomControls by Str("np5_controls", "centred") // the new Now Playing's controls: centred | capsule | split | wide (NpControls.Style)
     var npControls by Str("np2_controls", "default") // Now Playing control layout: default (Classic) | tiles | capsule | pale (see ControlLayouts)
-    var seekColor by Str("np2_seek_color", "theme") // theme (white / black) | cover (the cover's accent tone)
+    var seekColor by Str("np2_seek_ink", "white") // the same choices as the lyrics (NpLook.INKS); before 2026-12-28 np2_seek_color (see seekColorMigration)
     var titleColor by Str("np2_title_color", "cover") // the Now Playing title: the same choices as the sung line (see titleColorMigration)
     // the lyrics' look (full lyrics and the lines under the title)
     var lyricsAlign by Str("lyrics_align", "start") // start | center
+    var lyricsCover by Bool("lyrics_cover", true) // Cover in lyrics: the whole cover on top of the Lyrics page, the lines under it (upright only)
     var lyricsSize by IntPref("lyrics_size", 30) // full lyrics, sp: 24 | 30 | 36
-    var lyricsSung by Str("lyrics_sung", "cover") // the sung line: cover (gradient) | dominant | accent | primary | white (see NpLook.INKS)
+    var lyricsSung by Str("lyrics_sung", "cover") // the lyrics: cover (blend) | seek (main colour) | dominant (light main) | best (accent colour) | accent (light accent) | white (see NpLook.INKS)
+    var lyricsLineEnglish by Bool("lyrics_line_english", true) // with Translate on: the English under the one line too (Now Playing, the full-screen Canvas, Standby)
     var lyricsAnim by Str("lyrics_anim", "focus") // the sung line's animation: focus | wipe | bloom (see LyricAnims)
     var lyricsOthers by Str("lyrics_others", "dim") // the lines not being sung, on the Lyrics page and in Moments: dim | blur
     // the best quality to reach per network: data (≈70 kbps) | high (best YouTube, ≈160 kbps) | max (JioSaavn 320 kbps when found)
@@ -68,8 +72,14 @@ object Settings {
     var normalize by Bool("normalize", true)
     var skipSilence by Bool("skip_silence", SKIP_SILENCE_DEFAULT)
     const val SKIP_SILENCE_DEFAULT = false // off (2026-12-12, the user); a saved choice is kept as it was
+    // the equalizer (EqState): the chosen preset's name ("" = the unsaved curve), that curve ("5,5,4,…" dB) and the user's own presets (JSON)
+    var eqOn by Bool("eq_on", false)
+    var eqPreset by Str("eq_preset", Eq.AS_RECORDED)
+    var eqCustom by Str("eq_custom", "")
+    var eqOwn by Str("eq_own", "")
     var seenVersion by Str("seen_version", "") // the version whose "What's new" was shown (or skipped)
     var updateCheckedDay by Str("update_checked_day", "") // the day (epoch days) GitHub was last asked for a new release
+    var updateHow by Str("update_how", "app") // app (download and install inside WeTune) | page (open the release on GitHub)
     // the screen while Now Playing is open: sleeps (as the phone does) | on (stays on) | 30 (seconds, then Standby)
     var npScreen by Str("np_screen", "sleeps")
     var aodStyle by Str("aod_style", "record") // record | disc_rising | tiles | poster (see standbyStyleMigration)
@@ -79,9 +89,12 @@ object Settings {
     var aodLandscape by Bool("aod_landscape", false) // standby always opens sideways
     var autoDownloadLiked by Bool("auto_download_liked", false) // liked songs download by themselves on Wi-Fi
     var bestPartMarker by Bool("best_part_marker", true) // the most replayed stretch drawn brighter on the seek bar
+    var frostSheets by Bool("frost_sheets", false) // Look › Bottom sheet background: Frosted (glass over the page), off: Gradient (the cover's colours)
     var startAtBestPart by Bool("start_at_best_part", false) // every song (with one) starts at its best part
     var crossfade by Str("crossfade", "6") // seconds the end of a song overlaps the next one: 0 (off) | 3 | 6 | 9 | 12
     var autoplay by Bool("autoplay", true)
+    // a song tapped on its own (not in a list): on = plays now, the queue stays after it; off = replaces the queue with its radio
+    var keepQueue by Bool("keep_queue", false)
     var autoplayMix by Str("autoplay_mix", "radio") // what autoplay adds: radio (songs like the seed) | artist (more by this artist)
     var pauseOnUnplug by Bool("pause_on_unplug", true) // pause when headphones or Bluetooth audio disconnect
     var stopOnSwipe by Bool("stop_on_swipe", false) // swiping WeTune out of recents stops playback too
@@ -119,6 +132,16 @@ object Settings {
 
     fun addRecent(x: Any) { recentItems = pushRecent(recents(), x, 20, ::recentKey).joinToString("\n", transform = ::recentJson) }
 
+    /** [f] on every song in Recents and Search's picks. */
+    fun fillArt(f: (Track) -> Track) {
+        fun new(all: List<Any>) = all.joinToString("\n") { x -> recentJson(when (x) { is Track -> f(x); is Video -> Video(f(x.track)); else -> x }) }
+        new(recents()).let { if (it != recentItems) recentItems = it }
+        new(picks()).let { if (it != searchPicks) searchPicks = it }
+    }
+
+    /** [card] was opened by a link that carried no cover; now it has one. */
+    fun fillArt(card: Card) { recentItems = recents().joinToString("\n") { recentJson(if (it is Card && it.browseId == card.browseId && it.art == null) card else it) } }
+
     /** The value [key] has when the user never changed it (null for an unknown key). */
     fun defaultOf(key: String): Any? = all[key]?.default
 
@@ -140,6 +163,7 @@ object Settings {
     fun importJson(text: String): Int {
         // an older file's merged keys (LEGACY) are applied too, so migrate() folds them in as it does at start
         val values = parseSettingsJson(text, all.mapValues { it.value.kind } + LEGACY).filterKeys { it !in PRIVATE }
+            .mapValues { (k, v) -> if (k == "eq_own") Eq.merged(v as String, eqOwn) else v } // your own presets are never replaced by a file's
         val e = prefs.edit()
         values.forEach { (k, v) -> when (v) { is String -> e.putString(k, v); is Boolean -> e.putBoolean(k, v); is Int -> e.putInt(k, v) } }
         // a file from before the Record merge: its cover style ("record" = the old sleeve) must be read the old way
@@ -155,7 +179,7 @@ object Settings {
     // keys older versions saved that were merged into others: read once by migrate(), then removed (kinds for importJson)
     private val LEGACY = mapOf(
         "np2_card" to 'b', "np_keep_on" to 'b', "aod_after" to 's', "roman_inline" to 'b', "aod_system_brightness" to 'b',
-        "bg_color" to 'i', "np2_card_material" to 's', "np2_card_tint" to 's',
+        "bg_color" to 'i', "np2_card_material" to 's', "np2_card_tint" to 's', "np2_seek_color" to 's',
     )
     // keys nothing reads any more: removed. The option cuts' settings are fixed at the value their users get (see the cut functions below)
     private val DEAD = listOf(
@@ -193,10 +217,14 @@ object Settings {
         cut({ npScreen }, { npScreen = it }, ::screenCutMigration)
         cut({ lyricsAlign }, { lyricsAlign = it }, ::alignMigration)
         cut({ lyricsSung }, { lyricsSung = it }, ::sungMigration)
+        p.getString("np2_seek_color", null)?.let { seekColor = seekColorMigration(it) }
+        cut({ seekColor }, { seekColor = it }, ::sungMigration)
         // the title colour, once split from the sung line again: seeded from it; an old saved value is cut like the sung line
         titleColorMigration(p.getString("np2_title_color", null), lyricsSung).let { if (!p.contains("np2_title_color") || it != titleColor) titleColor = it }
         cut({ lyricsAnim }, { lyricsAnim = it }, ::lyricAnimMigration)
         listOf(24, 30, 36).minBy { kotlin.math.abs(it - lyricsSize) }.let { if (it != lyricsSize) lyricsSize = it } // the size slider became Small · Medium · Large
+        // the equalizer: what can't be read (a settings file changed by hand) goes, so it's never applied
+        EqState.now().store()
         // the Look, once: from the cover style; every other setting stays as the user had it
         if (!p.contains("np2_look")) npLook = lookMigration(coverStyle)
         if (p.contains("np2_card_material") || p.contains("np2_card_tint") || p.contains("np2_card"))
@@ -333,8 +361,11 @@ fun screenCutMigration(s: String): String = cutTo(s, setOf("sleeps", "on", "30")
 /** Lyrics alignment: Left and Centre stay; Right → Left. */
 fun alignMigration(a: String): String = cutTo(a, setOf("start", "center"), emptyMap(), "start")
 
-/** The sung line (and title): Gradient, three cover colours (Dominant, Accent, Primary) and White; Vibrant → Accent, Muted → White. */
-fun sungMigration(k: String): String = cutTo(k, setOf("cover", "accent", "dominant", "primary", "white"), mapOf("vibrant" to "accent", "muted" to "white"), "cover")
+/** The lyrics, song title and seek bar colour (NpLook.INKS); Vibrant → Light accent, Muted and Pale main colour (it looked white) → White. */
+fun sungMigration(k: String): String = cutTo(k, setOf("cover", "seek", "dominant", "best", "accent", "white"), mapOf("vibrant" to "accent", "muted" to "white", "primary" to "white"), "cover")
+
+/** The seek bar's old two: the cover's colour → Main colour, the text's → White. */
+fun seekColorMigration(old: String): String = if (old == "cover") "seek" else "white"
 
 /** The title colour: its own saved choice (cut like the sung line), or, when it was never saved, the sung line's. */
 fun titleColorMigration(saved: String?, sung: String): String = sungMigration(saved ?: sung)

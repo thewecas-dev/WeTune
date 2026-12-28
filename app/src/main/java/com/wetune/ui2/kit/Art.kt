@@ -3,13 +3,11 @@ package com.wetune.ui2.kit
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
@@ -17,9 +15,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.compositeOver
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.scale
@@ -44,7 +46,7 @@ object ArtDims {
     val VIDEO_W = 288.dp
     val MIX_W = 172.dp
     val MIX_H = 224.dp
-    val ENTRY_H = 112.dp
+    val ENTRY_H = 96.dp // Library's Liked songs and Downloads cards
     val MOOD_H = 112.dp
     val TOP_ART = 96.dp
     val HERO_ART = 120.dp // Search's top result, the hero of the results
@@ -233,7 +235,7 @@ fun MoodTile(url: String?, title: String, modifier: Modifier = Modifier, pressed
 
 /** Home quick picks, two per line: a Surface card at the gutter, 64 tall; its 48 art 8 in, at the sixth rule (8), never concentric. */
 @Composable
-fun SpeedDialCell(url: String?, title: String, modifier: Modifier = Modifier, playing: Color? = null, pressed: Boolean? = null, thread: String? = null, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
+fun SpeedDialCell(url: String?, title: String, modifier: Modifier = Modifier, sub: String = "", playing: Color? = null, pressed: Boolean? = null, thread: String? = null, onLongClick: (() -> Unit)? = null, onClick: () -> Unit) {
     val c = T2.c
     val r = Shape2.card(LocalScreenCorner.current, Space2.row)
     val source = remember { MutableInteractionSource() }
@@ -241,48 +243,66 @@ fun SpeedDialCell(url: String?, title: String, modifier: Modifier = Modifier, pl
     val s = pressScale(down)
     Row(
         modifier.height(Space2.row).graphicsLayer { scaleX = s; scaleY = s }
-            // 2026-12-11, the user: cleaner, a faint neutral frost and no outline (as the other Home shelves, which have none); pressed = the plain fill
-            .background(if (down) c.fill else c.fill.copy(alpha = c.fill.alpha * 0.5f), Shape2.rounded(r))
+            .background(homeCardFill(down), Shape2.rounded(r))
             .tap(source, title, true, onLongClick = onLongClick, onClick = onClick).padding(Space2.s),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (narrowScreen()) Space2.s else Space2.m),
     ) {
-        TileArt(url, thread, RowDims.ART, Shape2.cover(RowDims.ART))
-        BasicText(title, Modifier.weight(1f), style = Type2.row.copy(color = playing ?: c.text), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // a video: its whole 16:9 picture letterboxed in the square slot, so every title starts at the same place (2026-12-24, the user)
+        if (com.wetune.youtube.isVideoArt(url)) Box(Modifier.size(RowDims.ART), contentAlignment = Alignment.Center) {
+            ArtImage(url, Modifier.size(RowDims.ART, RowDims.ART * 9 / 16), Shape2.cover(RowDims.ART * 9 / 16))
+        } else TileArt(url, thread, RowDims.ART, Shape2.cover(RowDims.ART))
+        Column(Modifier.weight(1f)) {
+            BasicText(title, style = Type2.row.copy(color = playing ?: c.text), maxLines = if (sub.isBlank()) 2 else 1, overflow = TextOverflow.Ellipsis)
+            if (sub.isNotBlank()) BasicText(sub, style = Type2.secondary.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
     }
 }
 
+/** Home's card material (the Speed dial cells; 2026-12-11, the user: a faint neutral frost, no outline; the Continue strip above takes the plain fill); pressed = the plain fill. */
+@Composable
+fun homeCardFill(down: Boolean): Color = T2.c.fill.let { if (down) it else it.copy(alpha = it.alpha * 0.5f) }
+
 /**
- * The top of Library (2026-12-15, the user: the text over the cover mosaic didn't read): a card at the gutter, 112 tall,
- * its corner concentric with the screen's, on one calm opaque tone ([EntryLook.fill]: the surface with a little of the
- * page tint, so the ink always reads), the glyph in a square at the top left, up to three of [covers] stacked at the top
- * right, the name and count at the foot.
+ * Liked songs and Downloads (direction C, 2026-12-24, the user): a full-width card at the gutter on Home's frost
+ * ([homeCardFill], no cover tint), [height] tall (96 in Library, 140 opening the page), its corner concentric with the
+ * screen's; at the right a strip of the newest [covers] (up to three, filled from the right) fading into the frost toward
+ * the left, so no text sits on art; the [glyph] and name in the title step, the count under it. [onClick] null: not a button.
  */
 @Composable
-fun EntryTile(ic: Ic2, title: String, sub: String, modifier: Modifier = Modifier, covers: List<String> = emptyList(), pressed: Boolean? = null, onClick: () -> Unit) {
+fun EntryTile(glyph: Ic2, glyphTint: Color, title: String, sub: String, modifier: Modifier = Modifier, covers: List<String> = emptyList(), height: Dp = ArtDims.ENTRY_H, pressed: Boolean? = null, onClick: (() -> Unit)? = null) {
     val c = T2.c
     val source = remember { MutableInteractionSource() }
-    val down = pressedOf(source, pressed)
+    val down = pressedOf(source, pressed) && onClick != null
     val s = pressScale(down)
-    val r = Shape2.card(LocalScreenCorner.current, ArtDims.ENTRY_H)
-    val shape = Shape2.rounded(r)
-    val tint = LocalFrostTint.current
-    val small = Space2.xl + Space2.xs // the glyph square and each cover: 36
-    val inner = Shape2.rounded(Shape2.concentric(r, Space2.m))
-    // narrow: the count may take two lines, so the card is tall enough for both under the glyph
-    val narrow = narrowScreen()
-    val h = if (!narrow) ArtDims.ENTRY_H else with(androidx.compose.ui.platform.LocalDensity.current) { maxOf(ArtDims.ENTRY_H, Space2.m * 2 + small + Space2.s + Type2.row.lineHeight.toDp() + Type2.secondary.lineHeight.toDp() * 2) }
+    val shape = Shape2.rounded(Shape2.card(LocalScreenCorner.current, height))
+    val n = minOf(covers.size, 3)
     Box(
-        modifier.height(h).graphicsLayer { scaleX = s; scaleY = s; this.shape = shape; clip = true }
-            .drawBehind { drawRect(EntryLook.fill(if (down) c.raised else c.surface, tint(), c)) } // tint read at draw time
-            .tap(source, title, true, onClick = onClick),
+        modifier.fillMaxWidth().height(height).graphicsLayer { scaleX = s; scaleY = s; this.shape = shape; clip = true }
+            .background(homeCardFill(down))
+            .then(if (onClick != null) Modifier.tap(source, title, true, onClick = onClick) else Modifier)
+            .semantics(mergeDescendants = true) {},
     ) {
-        Box(Modifier.padding(Space2.m).size(small).background(c.fill, inner), contentAlignment = Alignment.Center) { Icon2(ic, c.text, Ctl.SMALL) }
-        CoverStack(minOf(covers.size, 3), small, Modifier.align(Alignment.TopEnd).padding(Space2.m)) { i, m -> ArtImage(covers[i], m, inner, size = small, solid = true) }
-        Column(Modifier.align(Alignment.BottomStart).padding(Space2.m)) {
-            BasicText(title, style = Type2.row.copy(color = c.text, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            BasicText(sub, style = Type2.secondary.copy(color = c.text2), maxLines = if (narrow) 2 else 1, overflow = TextOverflow.Ellipsis)
+        if (n > 0) Row(
+            // each third of 62% of the card (96 wide in Library's card); the mask runs over the covers there are
+            Modifier.align(Alignment.CenterEnd).fillMaxWidth(EntryStrip.WIDTH * n / 3).fillMaxHeight()
+                .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                .drawWithContent { drawContent(); drawRect(EntryStrip.mask, blendMode = BlendMode.DstIn) },
+        ) { covers.take(n).asReversed().forEach { ArtImage(it, Modifier.weight(1f).fillMaxHeight(), RectangleShape, size = height, note = false) } }
+        Column(Modifier.align(Alignment.CenterStart).padding(horizontal = Space2.gutter).fillMaxWidth(EntryStrip.TEXT)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.s)) {
+                Icon2(glyph, glyphTint, Ctl.TINY)
+                BasicText(title, style = Type2.title.copy(color = c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            BasicText(sub, Modifier.padding(top = 2.dp), style = Type2.secondary.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
+}
+
+/** [EntryTile]'s cover strip: its share of the card's width, and the mask that fades it in from the left (clear to solid by 60%). */
+object EntryStrip {
+    const val WIDTH = 0.62f
+    const val TEXT = 0.5f // the name and count stop at half the card, where the art is still mostly frost
+    val mask = Brush.horizontalGradient(0f to Color.Transparent, 0.6f to Color.Black)
 }
 
 /** A small stack ([EntryTile], Search's explore cards): [n] squares of [size], the first on top at the right, each a [step] to the left under the one before. */
@@ -297,7 +317,7 @@ object EntryLook {
     const val MIN_CONTRAST = 4.5f
 
     fun fill(base: Color, tint: Color?, c: Colors2): Color {
-        if (tint == null) return base
+        val tint = com.wetune.ui2.Tint.calm(tint, c.frost) ?: return base
         var k = TINT
         while (k > 0f) {
             val f = androidx.compose.ui.graphics.lerp(base, tint.copy(alpha = 1f), k)
@@ -327,7 +347,7 @@ fun TopResultFrame(art: String?, modifier: Modifier = Modifier, round: Boolean =
     val small = remember(art) { coil3.request.ImageRequest.Builder(ctx).data(art).size(96).build() }
     CompositionLocalProvider(LocalFrostTint provides { tint }) {
         Box(modifier.fillMaxWidth().clip(shape).background(field).then(if (onClick != null) Modifier.press2(label, onClick) else Modifier)) {
-            if (Glass2.FROST && art != null) AsyncImage(small, null, Modifier.matchParentSize().blur(HeaderDims.GLOW_BLUR, androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle).graphicsLayer { alpha = 0.7f }, contentScale = ContentScale.Crop)
+            if (Glass2.FROST && art != null) AsyncImage(small, null, Modifier.matchParentSize().lowBlur(HeaderDims.GLOW_BLUR).graphicsLayer { alpha = 0.7f }, contentScale = ContentScale.Crop)
             Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to field.copy(alpha = 0.25f), 1f to field.copy(alpha = 0.8f))))
             Column(Modifier.padding(Space2.gutter), verticalArrangement = Arrangement.spacedBy(Space2.gutter)) {
                 // the cover pinned at the card's 16 inset, top and left alike (concentric), whatever the text's length or the

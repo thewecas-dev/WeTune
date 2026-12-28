@@ -82,16 +82,17 @@ fun StandbyHost(open: Boolean) {
         val a = view.context as? android.app.Activity
         val w = a?.window
         val brightness = w?.attributes?.screenBrightness ?: WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        val mode = w?.attributes?.preferredDisplayModeId ?: 0 // MainActivity asks for the fastest refresh rate; Standby is still, the default does
         val orientation = a?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         if (on && w != null) {
-            if (low) w.attributes = w.attributes.apply { screenBrightness = LOW_BRIGHTNESS }
+            w.attributes = w.attributes.apply { if (low) screenBrightness = LOW_BRIGHTNESS; preferredDisplayModeId = 0 }
             WindowCompat.getInsetsController(w, view).hide(WindowInsetsCompat.Type.systemBars())
             a.requestedOrientation = if (Settings.aodLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 else ActivityInfo.SCREEN_ORIENTATION_USER // follows the phone's rotation lock
         }
         onDispose {
             if (on && w != null) {
-                w.attributes = w.attributes.apply { screenBrightness = brightness }
+                w.attributes = w.attributes.apply { screenBrightness = brightness; preferredDisplayModeId = mode }
                 WindowCompat.getInsetsController(w, view).show(WindowInsetsCompat.Type.systemBars())
                 a.requestedOrientation = orientation
             }

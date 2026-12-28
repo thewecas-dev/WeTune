@@ -35,7 +35,7 @@ fun LoginPage2(pad: PaddingValues, onDone: () -> Unit) = Web(pad, GOOGLE, clear 
     true
 }
 
-/** Spotify sign-in, only for Canvas: keeps the sp_dc cookie (sent only to Spotify, never written to a settings file). */
+/** Spotify sign-in, for Canvas and lyrics: keeps the sp_dc cookie (sent only to Spotify, never written to a settings file). */
 @Composable
 fun SpotifyLoginPage2(pad: PaddingValues, onDone: () -> Unit) = Web(pad, SPOTIFY, clear = false) { url ->
     if (!url.startsWith("https://open.spotify.com")) return@Web false
@@ -43,7 +43,7 @@ fun SpotifyLoginPage2(pad: PaddingValues, onDone: () -> Unit) = Web(pad, SPOTIFY
         .split(';').map { it.trim() }.firstOrNull { it.startsWith("sp_dc=") }?.removePrefix("sp_dc=")
     if (dc.isNullOrBlank()) return@Web false
     Settings.spotifyDc = dc
-    com.wetune.toast("Signed in to Spotify: Canvas will show on covers that have one")
+    com.wetune.toast("Signed in to Spotify for Canvas videos and lyrics")
     onDone()
     true
 }

@@ -26,6 +26,19 @@ class Ui2NarrowTest {
     private val fonts = listOf(0.9f, 1f, 1.3f)
     private val times = listOf("2:41 / 2:41", "12:41 / 12:41", "74:05 / 74:05", "134:05 / 134:05", "1:14:05 / 1:14:05", "2:14:05 / 2:14:05")
     private fun each(f: (String, Float, Float) -> Unit) = screens.forEach { s -> fonts.forEach { k -> f("$s dp × $k", s - 32f, k) } }
+    @Test fun wideKeepsItsPillsEqualAndItsNamesWhole() {
+        for (w in listOf(254f, 262f, 288f, 328f, 361f, 379f, 448f, 469f)) for (k in listOf(0.9f, 1f, 1.15f, 1.3f, 1.5f, 2f)) {
+            val f = NpControls.dockFit(Style.Wide, w, k)
+            val cells = (0..2).map { NpControls.rest(Style.Wide, w, it, font = k) }
+            assertTrue("$w $k", cells.all { it.w == cells[0].w && it.w >= 48f && it.h >= 48f } && cells[2].x + cells[2].w <= w + 0.01f)
+            assertTrue("$w $k", (1..2).all { cells[it].x - cells[it - 1].x - cells[it - 1].w >= 7.99f })
+            if (f.labels) assertTrue("$w $k", f.icon + f.space + 41f * k * f.sp / 13f + 16f <= cells[0].w) // "Queue" at 13 sp is 41 wide
+            assertTrue("$w $k Play", w - 2 * NpControls.wideSide(w) - 2 * NpControls.GAP >= NpControls.wideSide(w) * 1.5f)
+        }
+        assertTrue(NpControls.dockFit(Style.Wide, 328f, 1.3f).let { it.labels && it.sp == 13f }) // a 360 dp phone with large text: full-size names
+        assertFalse(NpControls.dockFit(Style.Wide, 254f, 2f).labels)
+    }
+
     private fun text(k: Float, bar: Boolean = true) = if (bar) NpStyleLook.seekText(20f * k) else NpStyleLook.seekText(20f * k, 14f * k) // the time over the bar, or (Thick) over Up next
 
     @Test fun bothTimesAlwaysFit() = each { at, w, k ->
@@ -80,18 +93,20 @@ class Ui2NarrowTest {
     @Test fun thickFillReads() {
         val steps = listOf(0, 64, 128, 192, 255)
         val room = steps.flatMap { r -> steps.flatMap { g -> steps.map { b -> Bleed.field((0xFF shl 24) or (r shl 16) or (g shl 8) or b) } } } + Color.Black + Dark2.bg
-        for (ground in room) for (ink in listOf(Dark2.text) + (0 until 360 step 30).map { Accent2.accent(it.toFloat(), true) }) {
+        for (ground in room) for (ink in listOf(listOf(Dark2.text)) + (0 until 360 step 30).flatMap { h -> NpLook.INKS.mapNotNull { (k, _) -> NpLook.sung(k, CoverTone.Hues(listOf(Color.hsl(h.toFloat(), 0.7f, 0.5f)))) } }) {
             val t = NpStyleLook.thick(ink, ground, Dark2)
-            val off = t.rest.compositeOver(ground); val on = t.played.compositeOver(off)
+            val off = t.rest.compositeOver(ground)
+            for (on in t.played.map { it.compositeOver(off) }) {
             for ((part, inks) in listOf(on to t.onPlayed, off to t.onRest)) for (i in listOf(inks.first, inks.second))
                 assertTrue("$ink on $ground", contrast(i.compositeOver(part), part) >= 4.5f)
             assertTrue("$ink on $ground apart", contrast(on, off) >= 1.6f)
             assertTrue("$ink on $ground: the white Play shows, with no ring", contrast(Color.White, on) >= 1.9f)
+            }
             assertTrue("$ink on $ground light", t.onRest.first.luminance() > 0.7f && t.onRest.second.luminance() > 0.7f)
         }
-        assertEquals(Color.White, NpStyleLook.thick(Dark2.text, Color.White, Dark2).onRest.first) // even where the estimate is wrong
+        assertEquals(Color.White, NpStyleLook.thick(listOf(Dark2.text), Color.White, Dark2).onRest.first) // even where the estimate is wrong
         // light on the dark part, dark on a bright one
-        val t = NpStyleLook.thick(Dark2.text, Color(0xFF2A211E), Dark2)
+        val t = NpStyleLook.thick(listOf(Dark2.text), Color(0xFF2A211E), Dark2)
         assertEquals(com.wetune.ui2.np.B3.FILL, t.rest)
         assertEquals(Dark2.text, t.onRest.first); assertEquals(Dark2.text2, t.onRest.second); assertEquals(Dark2.bg, t.onPlayed.first)
     }
@@ -121,21 +136,28 @@ class Ui2NarrowTest {
         }
     }
 
-    /** The best part once played: the cover's accent hue, never near black or grey, told apart from the bar and from Thick's pill whatever their colours; a grey cover has the one neutral. */
-    @Test fun bestPartShowsOnEveryBar() {
+    /** The best part: darker than the bar in every colour it can have, and told apart from it, the track (buffered or not) and what's behind; Thick's pill the same, on both its parts. */
+    @Test fun bestPartIsDarkerThanTheBarAndShows() {
         fun lab(c: Color) = com.wetune.ui2.kit.Mesh.lab(c.toArgb())
         fun far(a: Color, b: Color) = lab(a).zip(lab(b)).sumOf { (x, y) -> ((x - y) * (x - y)).toDouble() }.let(Math::sqrt)
-        for (ground in listOf(Color.Black, Dark2.bg, Color(0xFF2A0F08), Color(0xFF3B391F), Color(0xFF28304B), Color(0xFF5F6F95))) for (h in 0 until 360 step 15) for (ink in listOf(Dark2.text, Accent2.accent(h.toFloat(), true))) {
-            val own = Color.hsl(h.toFloat(), 0.7f, 0.5f)
-            for (hues in listOf(CoverTone.Hues(listOf(own)), CoverTone.Hues(listOf(own), Color.hsl((h + 60f) % 360f, 0.8f, 0.5f)))) {
-                val best = NpStyleLook.best(hues, ink, ground, Dark2)
-                val t = NpStyleLook.thick(ink, ground, Dark2)
-                val pill = t.played.compositeOver(t.rest.compositeOver(ground))
-                assertTrue("$h on $ground in $ink: ${far(best, ink)} ${far(best, pill)}", minOf(far(best, ink), far(best, pill)) >= 0.11)
-                assertTrue("$h dark or grey", best.luminance() > 0.1f && !Accent2.greyish(best.toArgb()))
-            }
+        val covers = (0 until 360 step 15).map { it.toFloat() }.flatMap { h -> val own = Color.hsl(h, 0.7f, 0.5f)
+            listOf(CoverTone.Hues(listOf(own)), CoverTone.Hues(listOf(own), Color.hsl((h + 60f) % 360f, 0.8f, 0.5f))) } + CoverTone.Hues(emptyList())
+        for (ground in listOf(Color.Black, Dark2.bg, Color(0xFF2A0F08), Color(0xFF3B391F), Color(0xFF28304B), Color(0xFF444444), Color(0xFF505050), Color(0xFF5F6F95))) for (hues in covers) for ((key, _) in NpLook.INKS) {
+            val at = "$key of ${hues.own} on $ground"
+            val inks = NpLook.sung(key, hues) ?: listOf(Dark2.text)
+            val near = NpStyleLook.lineNear(inks, ground, Dark2.text)
+            val line = NpStyleLook.best(hues, key, near)
+            for (bar in inks) assertTrue("$at: darker than the line", lab(line)[0] <= lab(bar)[0] - 0.13f)
+            for (n in near) assertTrue("$at: seen on $n, ${far(line, n)}", far(line, n) >= 0.08)
+            val t = NpStyleLook.thick(inks, ground, Dark2)
+            val rest = t.rest.compositeOver(ground); val pill = t.played.map { it.compositeOver(rest) }
+            val on = NpStyleLook.best(hues, key, pill)
+            val off = NpStyleLook.best(hues, key, listOf(rest) + pill, t.played.first().alpha).compositeOver(rest)
+            for (p in pill) assertTrue("$at: darker than the pill, ${lab(p)[0]} ${lab(on)[0]} ${lab(off)[0]}", lab(on)[0] <= lab(p)[0] - 0.13f && lab(off)[0] < lab(p)[0] - 0.02f)
+            assertTrue("$at: seen on the pill's rest, ${far(off, rest)}", far(off, rest) >= 0.08)
+            // the bar's own hue; a white bar's or a grey cover's is grey
+            if (key == "white" || hues.own.isEmpty()) assertTrue(at, Accent2.greyish(line.toArgb())) else assertTrue(at, Accent2.apart(line.toArgb(), inks.first().toArgb()) < 25f)
         }
-        for (hues in listOf(null, CoverTone.Hues(emptyList()))) assertEquals(NpStyleLook.BEST_GREY, NpStyleLook.best(hues, Dark2.text, Dark2.bg, Dark2))
     }
 
     /** The pill's ground is the background as drawn there: white reads on it for every cover colour, bright ones too. */
@@ -159,7 +181,7 @@ class Ui2NarrowTest {
     }
 
     @Test fun toolsFitOrGoIconOnly() = each { at, w, k ->
-        for (ls in listOf(listOf(46f, 41f, 62f), listOf(81f, 41f, 62f), listOf(47f, 72f, 53f))) {
+        for (ls in listOf(listOf(46f, 41f, 62f, 60f), listOf(81f, 41f, 62f, 60f), listOf(47f, 72f, 53f))) {
             val l = ls.map { it * k }
             assertTrue("$at $ls", ToolFit.width(ToolFit.of(w, l), l) <= w)
             // beside the top-right button: clear of it, whatever the width
@@ -199,6 +221,7 @@ class Ui2NarrowTest {
             assertEquals(NpControls.SeekFit(row, 12f, 64f, 12f, 12f, row, 20f), NpControls.seekFit(Style.Split, w, k, text, t, false))
         }
         assertEquals(NpControls.TitleFit(48f, 16f, true, false), NpControls.titleFit(Style.Centred, w))
+        assertEquals(NpControls.titleFit(Style.Centred, w), NpControls.titleFit(Style.Wide, w))
         for (st in listOf(Style.Capsule, Style.Split)) {
             assertEquals(NpControls.TitleFit(if (st == Style.Capsule) 44f else 56f, 12f, false, false), NpControls.titleFit(st, w))
             assertEquals(NpControls.DockFit(56f, 12f, true), NpControls.dockFit(st, w, k))
@@ -208,4 +231,12 @@ class Ui2NarrowTest {
         assertFalse(NpControls.openBar(w, k).twoRow)
         assertEquals((w + 32f) * 0.7f, MomentsGeo.cardW(w + 32f), 0.01f)
     } }
+
+    /** Look's pickers: a tile in full view stays, a cut one goes to the middle. */
+    @Test fun aCutPickerTileComesToTheMiddle() {
+        val nudge = com.wetune.ui2.PickRow::nudge
+        assertEquals(0, nudge(0, 200, 469)); assertEquals(0, nudge(269, 200, 469))
+        assertEquals(424 + 100 - 234, nudge(424, 200, 469)) // cut on the right: on
+        assertEquals(-50 + 100 - 234, nudge(-50, 200, 469)) // cut on the left: back
+    }
 }

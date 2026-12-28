@@ -5,6 +5,8 @@ import com.wetune.ui2.BarMerge
 import com.wetune.ui2.Nav2
 import com.wetune.ui2.RoomSettle
 import com.wetune.ui2.Route2
+import com.wetune.ui2.SleepLeft
+import com.wetune.ui2.ShellState
 import com.wetune.ui2.SyncLine
 import com.wetune.ui2.Tab2
 import com.wetune.ui2.kit.SyncState
@@ -114,6 +116,31 @@ class Ui2ShellTest {
         assertEquals(Tab2.Library, n.tab)
     }
 
+    @Test fun leavingSearchForAnotherTabClearsItOnceOutOfSight() {
+        val n = Nav2(); val home = n.route
+        n.select(Tab2.Search); val search = n.route
+        assertFalse(n.searchGone(home)); assertFalse(n.searchGone(search))
+        n.push(Route2.Group("liked", "Liked songs")) // a result opened from Search: kept, and after Back
+        assertFalse(n.searchGone(search)); assertFalse(n.searchGone(n.route))
+        val result = n.route
+        n.select(Tab2.Library) // from the result page
+        assertFalse(n.searchGone(result)) // still sliding away
+        assertTrue(n.searchGone(n.route))
+        n.select(Tab2.Search); n.back()
+        n.back() // Back out of Search
+        assertEquals(Tab2.Library, n.tab)
+        assertFalse(n.searchGone(search))
+        n.select(Tab2.Search) // back mid-slide: kept
+        assertFalse(n.searchGone(search))
+    }
+
+    @Test fun clearedSearchIsAsFirstOpened() {
+        val s = ShellState()
+        s.query = "abc"; s.submitted = "abc"; s.filter = "abc" to 2; s.results = "abc" to Triple(null, null, emptyMap())
+        s.clearSearch()
+        assertEquals("", s.query); assertEquals("", s.submitted); assertEquals("" to 0, s.filter); assertEquals(null, s.results)
+    }
+
     @Test fun searchFieldOpensOnlyOnTheSearchPageItself() {
         val n = Nav2()
         assertFalse(n.onSearchPage)
@@ -144,5 +171,17 @@ class Ui2ShellTest {
         assertEquals("Synced with YouTube Music · 2 min ago", SyncLine.of(true, false, false, 0, 2).second)
         assertEquals("Synced with YouTube Music · just now", SyncLine.of(true, false, false, 0, 0).second)
         assertEquals(SyncState.Off, SyncLine.of(true, true, false, 0, 1).first)
+    }
+
+    @Test fun sleepMinutesLeft() {
+        val now = 1_000_000L
+        assertEquals(null, SleepLeft.minutes(0, now)) // off
+        assertEquals(null, SleepLeft.minutes(now, now)) // over
+        assertEquals(1, SleepLeft.minutes(now + 1, now))
+        assertEquals(30, SleepLeft.minutes(now + 30 * 60_000, now)) // just set
+        // waiting for the next change always lands on the next minute, then on off
+        var at = now + 1234; val ends = now + 3 * 60_000
+        val seen = generateSequence(SleepLeft.minutes(ends, at)) { at += SleepLeft.next(ends, at); SleepLeft.minutes(ends, at) }.toList()
+        assertEquals(listOf(3, 2, 1), seen)
     }
 }

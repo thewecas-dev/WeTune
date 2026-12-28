@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- layout/widget.xml on a dark phone: only the visibilities are swapped. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" xmlns:tools="http://schemas.android.com/tools"
+    android:id="@android:id/background" android:layout_width="match_parent" android:layout_height="match_parent"
+    android:background="@drawable/widget_shape" android:clipToOutline="true" android:layoutDirection="ltr" tools:targetApi="31">
+    <FrameLayout android:id="@+id/widget_day" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone" />
+    <FrameLayout android:id="@+id/widget_night" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="visible" />
+</FrameLayout>

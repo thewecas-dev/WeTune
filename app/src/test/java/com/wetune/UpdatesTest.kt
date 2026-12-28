@@ -13,4 +13,10 @@ class UpdatesTest {
         assertFalse(Updates.newer("1.2", "1.2.0"))
         assertFalse(Updates.newer("1.2.0", "1.2.1"))
     }
+
+    @Test fun updateChoiceMapsToAction() {
+        assertTrue(Updates.inApp("app")) // default: download and install in the app
+        assertTrue(Updates.inApp("")) // unknown or missing value keeps the in-app path
+        assertFalse(Updates.inApp("page")) // open the release page instead
+    }
 }

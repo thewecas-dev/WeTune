@@ -41,7 +41,6 @@ import com.wetune.ui2.LocalFrostTint
 import com.wetune.ui2.Pane
 import com.wetune.ui2.T2
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 
@@ -173,7 +172,7 @@ internal fun Modifier.videoFrost(vf: VideoFrost, panes: Density.(Size) -> List<P
     }.drawBehind {
         val f = vf.cur.takeIf { !vf.failed }
         val k = vf.mix.value
-        val tint = (cover() ?: c.frost).copy(alpha = Glass2.TINT_ALPHA)
+        val tint = (com.wetune.ui2.Tint.calm(cover(), c.frost) ?: c.frost).copy(alpha = Glass2.TINT_ALPHA)
         for (p in panes(size)) {
             if (p.rect.width <= 0f || p.rect.height <= 0f) continue
             val r = CornerRadius(p.corner)

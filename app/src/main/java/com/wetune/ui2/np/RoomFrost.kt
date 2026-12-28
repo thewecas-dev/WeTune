@@ -1,6 +1,5 @@
 package com.wetune.ui2.np
 
-import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -9,18 +8,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
@@ -43,6 +37,9 @@ import coil3.toBitmap
 import com.wetune.AudioInfo
 import com.wetune.Playback
 import com.wetune.Settings
+import com.wetune.shownAt
+import com.wetune.shownLength
+import com.wetune.songFraction
 import com.wetune.youtube.BestPart
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -63,7 +60,6 @@ import com.wetune.ui2.kit.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.launch
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
@@ -90,16 +86,18 @@ internal val LocalRoomGround = staticCompositionLocalOf<() -> Color?> { { null }
 /** What is drawn behind the seek capsule ([NpStyleLook.pillGround]): its words' inks are judged on it. */
 internal val LocalPillGround = staticCompositionLocalOf<() -> Color?> { { null } }
 
-/** The navbar's frost behind this element, at [corner] (capsule: half its height); the plain fill outside the room. */
-internal fun Modifier.roomGlass(corner: Dp, segment: () -> Pair<androidx.compose.ui.geometry.Rect, Float>? = { null }): Modifier = composed {
+/** The navbar's frost behind this element, at [corner] (capsule: half its height); the plain fill outside the room. [neutral]: plain frost, no cover tint. */
+internal fun Modifier.roomGlass(corner: Dp, neutral: Boolean = false, segment: () -> Pair<androidx.compose.ui.geometry.Rect, Float>? = { null }): Modifier = composed {
     val bd = LocalRoomBackdrop.current
-    if (bd == null) background(T2.c.fill, Shape2.rounded(corner)) else glass(bd, corner, segment, LocalRoomGlassTint.current)
+    if (bd == null) background(T2.c.fill, Shape2.rounded(corner)) else glass(bd, corner, segment, if (neutral) NO_TINT else LocalRoomGlassTint.current)
 }
+
+private val NO_TINT: () -> Color? = { null }
 
 /** A frosted surface at [corner] holding [content] (clipped to it). */
 @Composable
-internal fun Frost(corner: Dp, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) =
-    Box(modifier.roomGlass(corner).clip(Shape2.rounded(corner)), content = content)
+internal fun Frost(corner: Dp, modifier: Modifier = Modifier, neutral: Boolean = false, content: @Composable BoxScope.() -> Unit) =
+    Box(modifier.roomGlass(corner, neutral = neutral).clip(Shape2.rounded(corner)), content = content)
 
 /** The field colours from [art]'s own edge pixels ([Bleed]): its foot, its right edge, and its foot in three (left · centre · right). */
 internal class Edges(val foot: Color, val right: Color, val feet: List<Color>)
@@ -165,20 +163,22 @@ internal const val PREPARE_MS = 3_000L // the next songs are made ready well cle
 
 /** A song's ink easing to the next song's; White to a colour and back is at once. */
 @Composable
-internal fun easeInk(to: List<Color>?): List<Color>? = to?.mapIndexed { i, c -> key(i, to.size) { animateColorAsState(c, Motion2.fade(), label = "ink").value } }
+internal fun easeInk(to: List<Color>?, ms: Int = 180): List<Color>? = to?.mapIndexed { i, c -> key(i, to.size) { animateColorAsState(c, tween(ms), label = "ink").value } }
 
-/** The best part's played stretch on a seek bar in [ink] ([NpStyleLook.best]), easing from song to song. */
+/** The best part on this cover's seek bar ([NpStyleLook.best]), easing from song to song. */
 @Composable
-private fun bestPlayed(art: String?, ink: Color): Color {
+private fun bestInk(art: String?, near: List<Color>, alpha: Float = 1f): Color {
     val hues = rememberHues(art)
-    val ground = LocalPillGround.current() ?: T2.c.bg
-    val c = T2.c
-    return easeInk(listOf(remember(hues, ink, ground, c) { NpStyleLook.best(hues, ink, ground, c) }))!!.single()
+    val key = Settings.seekColor
+    return easeInk(listOf(remember(hues, key, near, alpha) { NpStyleLook.best(hues, key, near, alpha) }))!!.single()
 }
 
-/** The cover's accent for the seek bar ([on]: Look › Seek bar colour), else the plain ink; easing from song to song. */
+/** Look › Seek bar colour [key] for this cover (a blend: its stops), else the plain ink; easing from song to song. */
 @Composable
-private fun seekInk(art: String?, on: Boolean): Color = (if (on) rememberAccent(art) else null)?.let { easeInk(listOf(it)) }?.single() ?: T2.c.text
+private fun seekInk(art: String?, key: String): List<Color> {
+    val hues = rememberHues(art)
+    return easeInk(remember(key, hues) { NpLook.sung(key, hues) }) ?: listOf(T2.c.text)
+}
 
 private val edges = ConcurrentHashMap<String, Edges>()
 private const val EDGE_PX = 24
@@ -195,20 +195,17 @@ internal fun RoomControls(
     style: NpControls.Style = NpControls.Style.Centred, w: Float, // [w]: the row they get, dp
 ) {
     when (style) {
-        NpControls.Style.Centred -> CentredControls(t, w, modifier, openPage, onArtist)
+        NpControls.Style.Centred, NpControls.Style.Wide -> CentredControls(t, w, modifier, openPage, onArtist, wide = style == NpControls.Style.Wide)
         else -> SplitCapsuleControls(t, style, w, modifier, openPage, onArtist)
     }
 }
 
-/** The song's title brush: Look › Title colour (Gradient, Accent, Dominant or White, lifted to read on the field). */
+/** The song's title colours: Look › Title colour, or the plain ink; the artist under it wears them [Accent2.softer]. */
 @Composable
-private fun titleBrush(t: Track): androidx.compose.ui.graphics.Brush {
-    val c = T2.c
+private fun titleInk(t: Track): List<Color> {
     val hues = rememberHues(t.art)
-    val field = LocalRoomGround.current() ?: LocalFrostTint.current() ?: c.bg
     val key = Settings.titleColor
-    val stops = easeInk(remember(key, hues, field) { NpLook.sung(key, hues, field) })
-    return remember(stops) { NpLook.sungBrush(stops) } ?: androidx.compose.ui.graphics.SolidColor(c.text)
+    return easeInk(remember(key, hues) { NpLook.sung(key, hues) }) ?: listOf(T2.c.text)
 }
 
 /**
@@ -224,30 +221,31 @@ private fun SplitCapsuleControls(
     val c = T2.c
     val split = style == NpControls.Style.Split
     val sheets = LocalSheets.current
-    val more: () -> Unit = { sheets?.show { SongSheet(t, open = openPage) } }
+    val more: () -> Unit = { sheets?.show { SongSheet(t, open = openPage, sleep = true) } }
     // full pills, whatever the screen corner (2026-12-14, the user), at full size; a narrow row steps down ([NpControls.seekFit])
     val dens = LocalDensity.current
-    val dur = (Playback.knownDuration.takeIf { it > 0 } ?: t.durationMs).coerceAtLeast(1)
+    val dur = Playback.knownDuration.takeIf { it > 0 } ?: t.durationMs // 0: not known yet
     val bar = !NpStyleLook.fills(Settings.seekStyle)
-    val fit = NpControls.seekFit(style, w, dens.fontScale, with(dens) { if (bar) NpStyleLook.seekText(Type2.row.lineHeight.toDp().value) else NpStyleLook.seekText(Type2.row.lineHeight.toDp().value, Type2.caption.lineHeight.toDp().value) }, NpControls.time(dur, dur), bar)
+    val fit = NpControls.seekFit(style, w, dens.fontScale, with(dens) { if (bar) NpStyleLook.seekText(Type2.row.lineHeight.toDp().value) else NpStyleLook.seekText(Type2.row.lineHeight.toDp().value, Type2.caption.lineHeight.toDp().value) }, shownLength(dur, t.durationMs).let { NpControls.time(it, it.coerceAtLeast(1)) }, bar)
     val top = NpControls.titleFit(style, w)
     val rowCorner = NpControls.pill(fit.row).dp
     val sideCorner = NpControls.pill(fit.side).dp
     Column(modifier) {
-        val title = Type2.title.copy(brush = titleBrush(t))
+        val ink = titleInk(t)
+        val title = Type2.title.copy(brush = NpLook.sungBrush(ink))
         val artistSource = remember { MutableInteractionSource() }
         val artistTap = if (onArtist != null) Modifier.tap(artistSource, "Go to ${t.artist}", true, onClick = onArtist) else Modifier
         if (split) Box(Modifier.fillMaxWidth()) {
             Column(Modifier.fillMaxWidth().padding(horizontal = (top.cell + top.gap).dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 TitleLine(t.title, title, centre = true, badge = !top.badgeBelow)
-                ArtistLine(t.artist, artistTap, top.badgeBelow)
+                ArtistLine(t.artist, ink, artistTap, top.badgeBelow)
             }
             // bare: the icon alone on the field, the same 56 target (2026-12-14, the user)
             IconButton2(Icons2.More, "More for ${t.title}", Modifier.align(Alignment.CenterEnd).size(top.cell.dp), size = NpControls.ICON.dp, onClick = more)
         } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(top.gap.dp)) {
             Column(Modifier.weight(1f)) {
                 TitleLine(t.title, title, badge = !top.badgeBelow)
-                ArtistLine(t.artist, artistTap, top.badgeBelow)
+                ArtistLine(t.artist, ink, artistTap, top.badgeBelow)
             }
             Row(horizontalArrangement = Arrangement.spacedBy(NpControls.BETWEEN.dp)) {
                 val corner = NpControls.pill(top.cell).dp
@@ -268,10 +266,10 @@ private fun SplitCapsuleControls(
 
 /** The artist under the title, with the quality badge after it when the title's row has no room for both. */
 @Composable
-private fun ArtistLine(artist: String, tap: Modifier, badge: Boolean) = Row(
+private fun ArtistLine(artist: String, title: List<Color>, tap: Modifier, badge: Boolean) = Row(
     Modifier.padding(top = Space2.xs), horizontalArrangement = Arrangement.spacedBy(Space2.s), verticalAlignment = Alignment.CenterVertically,
 ) {
-    BasicText(artist, Modifier.weight(1f, fill = false).then(tap), style = Type2.secondary.copy(color = T2.c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+    BasicText(artist, Modifier.weight(1f, fill = false).then(tap), style = NpArtist.copy(brush = NpLook.sungBrush(title.map { Accent2.softer(it) })), maxLines = 1, overflow = TextOverflow.Ellipsis)
     if (badge) Badge()
 }
 
@@ -322,32 +320,33 @@ private fun PlaySquare(size: Dp, corner: Dp, white: Boolean) {
 private fun SeekCapsule(t: Track, corner: Dp, withPlay: Boolean, fit: NpControls.SeekFit, modifier: Modifier) {
     val c = T2.c
     val pos by rememberSeconds()
-    val dur = (Playback.knownDuration.takeIf { it > 0 } ?: t.durationMs).coerceAtLeast(1)
-    val best by produceState<BestPart.Range?>(null, t.id) {
-        value = null
-        if (t.source == "yt") value = withContext(Dispatchers.IO) { runCatching { BestPart.of(t.ref) }.getOrNull() }
-    }
+    val dur = Playback.knownDuration.takeIf { it > 0 } ?: t.durationMs // 0: not known yet
+    val best = bestPart(t)
     val span = best?.let { NpBits.bestSpan(it.from, it.to, dur) }?.takeIf { Settings.bestPartMarker }
     val jump by rememberUpdatedState(best?.let { b -> { Playback.seek(b.jump) } })
     // Look › Seek bar colour and Seek bar, as in Centred (NpStyleLook)
-    val ink = seekInk(t.art, NpStyleLook.seekCover(Settings.seekColor))
+    val ink = seekInk(t.art, Settings.seekColor)
     val ground = LocalPillGround.current() ?: c.bg
     val thick = if (NpStyleLook.fills(Settings.seekStyle)) remember(ink, ground, c) { NpStyleLook.thick(ink, ground, c) } else null
-    val bestInk = primaryFill()
-    val played = bestPlayed(t.art, ink)
+    val rest = thick?.rest?.compositeOver(ground) ?: ground
+    val pill = thick?.played?.map { it.compositeOver(rest) }.orEmpty()
+    val bestPlayed = bestInk(t.art, pill.ifEmpty { NpStyleLook.lineNear(ink, B3.FILL.compositeOver(ground), c.text) })
+    val bestRest = if (thick == null) bestPlayed else bestInk(t.art, listOf(rest) + pill, thick.played.first().alpha) // as see-through as the fill: darker than it too
     val light = rememberBarLight()
     val lineW = remember { floatArrayOf(0f) } // the song's width, px: the finger moves it one to one
     val bar = rememberBarPosition { lineW[0] }
-    var drag by remember { mutableStateOf<Float?>(null) }
-    val f = { drag ?: (bar.value.toFloat() / dur) } // read while drawing: it glides, and only the words recompose
+    var drag by remember(t.id) { mutableStateOf<Float?>(null) }
+    val end = shownLength(dur, t.durationMs) // the times' total; the bar and seeks go by the exact length
+    val f = { drag ?: songFraction(bar.value, dur) } // read while drawing: it glides, and only the words recompose
     val fNow by rememberUpdatedState(f)
-    val at = drag?.let { (it * dur).toLong() } ?: pos
+    val length by rememberUpdatedState(dur)
+    val at = shownAt(drag?.let { (it * dur).toLong() } ?: pos, dur, end)
     Box(
         modifier.clip(Shape2.rounded(corner)).background(thick?.rest ?: B3.FILL)
             .drawBehind {
                 if (thick == null) return@drawBehind
                 val x = NpControls.seekX(f(), size.width, size.height, withPlay)
-                drawRect(thick.played, size = size.copy(width = x))
+                drawRect(NpLook.sungBrush(thick.played)!!, size = size.copy(width = x))
                 if (light.k.value > 0f) drawRect(light.brush(c.text.copy(alpha = PILL_LIGHT), 0f, size.width)) // under the words
                 span?.let { (from, to) -> // Line's own mark, low in the pill, under the words
                     val th = BEST_LINE.toPx(); val row = size.height.toDp().value
@@ -356,8 +355,8 @@ private fun SeekCapsule(t: Track, corner: Dp, withPlay: Boolean, fit: NpControls
                     val a = NpControls.seekX(from, size.width, size.height, withPlay).coerceIn(end, size.width - end - th)
                     val b = NpControls.seekX(to, size.width, size.height, withPlay).coerceIn(a + th, size.width - end)
                     val y = size.height - up.dp.toPx()
-                    clipRect(left = x) { bestLine(bestInk, a, b, y, th) }
-                    clipRect(right = x) { bestLine(played, a, b, y, th) }
+                    clipRect(left = x) { bestLine(bestRest, a, b, y, th) }
+                    clipRect(right = x) { bestLine(bestPlayed, a, b, y, th) }
                 }
             }
             .then(if (thick == null) Modifier else Modifier.onSizeChanged { lineW[0] = it.width - NpControls.seekX(0f, it.width.toFloat(), it.height.toFloat(), withPlay) }),
@@ -366,26 +365,26 @@ private fun SeekCapsule(t: Track, corner: Dp, withPlay: Boolean, fit: NpControls
         // the finger's part, right of Play: a touch that begins on that never seeks
         Spacer(
             Modifier.matchParentSize().padding(start = if (withPlay) (NpControls.PLAY_INSET + fit.play).dp else 0.dp)
-                .pointerInput(dur) {
+                .pointerInput(t.id) { // not restarted when the length comes in (a drag then would never end); another song ends it, seeking nothing
                     var from = 0f
                     var dx = 0f
                     detectHorizontalDragGestures(
-                        onDragStart = { from = fNow(); dx = 0f; drag = from },
-                        onDragEnd = { drag?.let { Playback.seek((it * dur).toLong()) }; drag = null },
+                        onDragStart = { from = fNow(); dx = 0f; drag = from.takeIf { length > 0 } }, // no length yet: nowhere to seek to
+                        onDragEnd = { drag?.let { if (length > 0) Playback.seek((it * length).toLong()) }; drag = null },
                         onDragCancel = { drag = null },
-                    ) { ch, d -> ch.consume(); dx += d; drag = NpControls.scrub(from, dx, lineW[0]) }
+                    ) { ch, d -> ch.consume(); dx += d; if (drag != null) drag = NpControls.scrub(from, dx, lineW[0]) }
                 }
                 .doubleTap { jump?.invoke() }
                 .semantics {
-                    contentDescription = "Seek, ${clock(at)} of ${clock(dur)}"
-                    progressBarRangeInfo = androidx.compose.ui.semantics.ProgressBarRangeInfo((at.toFloat() / dur).coerceIn(0f, 1f), 0f..1f)
-                    setProgress { v -> Playback.seek((v.coerceIn(0f, 1f) * dur).toLong()); true }
+                    contentDescription = seekLabel(at, end)
+                    progressBarRangeInfo = androidx.compose.ui.semantics.ProgressBarRangeInfo(drag ?: songFraction(pos, dur), 0f..1f)
+                    setProgress { v -> if (dur > 0) Playback.seek((v.coerceIn(0f, 1f) * dur).toLong()); dur > 0 }
                     if (best != null) customActions = listOf(CustomAccessibilityAction("Play the best part") { jump?.invoke(); true })
                 },
         )
         val time = Type2.row.copy(color = c.text, fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum", fontSize = fit.sp.sp)
             .let { if (fit.stacked) it.copy(lineHeight = NpControls.STACK_LH.sp) else it }
-        val times = NpControls.timeText(NpControls.time(at, dur), fit)
+        val times = NpControls.timeText(NpControls.time(at, end), fit)
         val lines = if (fit.stacked) 2 else 1
         val pads = Modifier.padding(start = fit.padStart.dp, end = fit.padEnd.dp)
         if (thick != null) {
@@ -414,7 +413,7 @@ private fun SeekCapsule(t: Track, corner: Dp, withPlay: Boolean, fit: NpControls
                     if (!fit.stacked) UpNextLine(Modifier.weight(1f).padding(start = Space2.m).clearBelow(NEXT_MIN), align = TextAlign.End, long = light.long)
                 }
                 Box(Modifier.fillMaxWidth().onSizeChanged { lineW[0] = it.width.toFloat() }.clearAndSetSemantics {}) { // the pill speaks
-                    SeekLine(f, drag != null, ink, played, span, Playback.buffered().toFloat() / dur, light)
+                    SeekLine(f, drag != null, ink, bestPlayed, span, songFraction(Playback.buffered(), dur), light)
                 }
             }
         }
@@ -442,15 +441,17 @@ private const val PILL_LIGHT = 0.2f // the loading light through Thick's pill: t
 private val NEXT_MIN = 72.dp // "Up next · " and a little of the title
 private val NEXT_CLEAR = 56.dp // Centred's Up next keeps clear of the times at either end
 
-/** Centred (C3/B3): see [RoomControls]. */
+/** Centred (C3/B3): see [RoomControls]. [wide] (Wide): the same down to the seek bar, then its own row of buttons ([WideRow]). */
 @Composable
-private fun CentredControls(t: Track, w: Float, modifier: Modifier, openPage: (com.wetune.sources.Card) -> Unit, onArtist: (() -> Unit)?) {
+private fun CentredControls(t: Track, w: Float, modifier: Modifier, openPage: (com.wetune.sources.Card) -> Unit, onArtist: (() -> Unit)?, wide: Boolean) {
     val c = T2.c
     val top = NpControls.titleFit(NpControls.Style.Centred, w)
+    val ink = titleInk(t)
+    val soft = ink.map { Accent2.softer(it) }
     Column(modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(top.gap.dp)) {
             Column(Modifier.weight(1f)) {
-                TitleLine(t.title, Type2.title.copy(brush = titleBrush(t)), badge = !top.badgeBelow)
+                TitleLine(t.title, Type2.title.copy(brush = NpLook.sungBrush(ink)), badge = !top.badgeBelow)
                 Row(Modifier.padding(top = Space2.xs), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.s)) {
                     // the artist opens the artist's page (YouTube songs)
                     val artistSource = remember { MutableInteractionSource() }
@@ -458,36 +459,56 @@ private fun CentredControls(t: Track, w: Float, modifier: Modifier, openPage: (c
                         Modifier.weight(1f, fill = false).then(if (onArtist != null) Modifier.tap(artistSource, "Go to ${t.artist}", true, onClick = onArtist) else Modifier),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        BasicText(t.artist, Modifier.weight(1f, fill = false), style = Type2.secondary.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (onArtist != null) Icon2(Icons2.Chevron, c.text2, Ctl.TINY)
+                        BasicText(t.artist, Modifier.weight(1f, fill = false), style = Type2.secondary.copy(brush = NpLook.sungBrush(soft)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (onArtist != null) Icon2(Icons2.Chevron, soft.last(), Ctl.TINY)
                     }
                     if (top.badgeBelow) Badge()
                 }
             }
             // C2: Like and the song's sheet beside the title, one B3 capsule (2026-12-12, the user's pick: plain white 8 %)
             val sheets = LocalSheets.current
-            LikeMore(t, top.cell.dp) { sheets?.show { SongSheet(t, open = openPage) } }
+            LikeMore(t, top.cell.dp) { sheets?.show { SongSheet(t, open = openPage, sleep = true) } }
         }
         Spacer(Modifier.height(Space2.l))
         Seek(t, w)
         Spacer(Modifier.height(Space2.l))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(TRANSPORT_GAP, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
+        if (wide) WideRow(t.art, w)
+        else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(TRANSPORT_GAP, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
             GlassCircle(Icons2.Prev, "Previous") { Playback.prev() }
-            BigPlay()
+            BigPlay(t.art)
             GlassCircle(Icons2.Next, "Next") { Playback.next() }
         }
     }
 }
 
+/**
+ * Wide's transport (2026-12-27, the user): Previous | Play | Next, flat full pills filling the row. Play is solid: only the cover's hue, at the
+ * fixed next-to-white tone ([Accent2.Role.Pale]); a grey cover's is white.
+ */
+@Composable
+private fun WideRow(art: String?, w: Float) {
+    val hues = rememberHues(art)
+    val fill = easeInk(listOf(remember(hues) { NpLook.mainHue(hues)?.let { Accent2.of(it, Accent2.Role.Pale) } ?: Color.White }))!!.single()
+    val corner = NpControls.pill(NpControls.ROW).dp
+    val side = Modifier.width(NpControls.wideSide(w).dp).fillMaxHeight()
+    val playing = Playback.wanted
+    Row(Modifier.fillMaxWidth().height(NpControls.ROW.dp), horizontalArrangement = Arrangement.spacedBy(NpControls.GAP.dp)) {
+        B3Square(Icons2.Prev, "Previous", corner, side, icon = NpControls.ICON.dp) { Playback.prev() }
+        B3Square(if (playing) Icons2.Pause else Icons2.Play, if (playing) "Pause" else "Play", corner, Modifier.weight(1f).fillMaxHeight(), fill = fill, ink = T2.c.bg, icon = PLAY_ICON) { Playback.toggle() }
+        B3Square(Icons2.Next, "Next", corner, side, icon = NpControls.ICON.dp) { Playback.next() }
+    }
+}
+
 /** The 76 Play: the primary fill, the ink on it, a 32 glyph (24 is lost in a circle this big). */
 @Composable
-private fun BigPlay() {
+private fun BigPlay(art: String?) {
+    val main = rememberHues(art)?.let { NpLook.mainHue(it) }?.let { Accent2.of(it, Accent2.Role.Fill) } // the seek bar's hue, not the field's average
     val source = remember { MutableInteractionSource() }
     val down = pressedOf(source, null)
     val s = pressScale(down)
     val playing = Playback.wanted
     Box(
-        Modifier.size(PLAY_BIG).graphicsLayer { scaleX = s; scaleY = s }.background(primaryFill(down), Shape2.capsule)
+        Modifier.size(PLAY_BIG).graphicsLayer { scaleX = s; scaleY = s }.background(primaryFill(down, main), Shape2.capsule)
             .tap(source, if (playing) "Pause" else "Play", true) { Playback.toggle() },
         contentAlignment = Alignment.Center,
     ) { Icon2(if (playing) Icons2.Pause else Icons2.Play, T2.c.bg, PLAY_ICON) }
@@ -504,46 +525,53 @@ private fun Seek(t: Track, w: Float) {
     val pos by rememberSeconds()
     val wide = with(LocalDensity.current) { w.dp.toPx() }
     val bar = rememberBarPosition { wide }
-    val dur = (Playback.knownDuration.takeIf { it > 0 } ?: t.durationMs).coerceAtLeast(1)
-    val best by produceState<BestPart.Range?>(null, t.id) {
-        value = null // never the last song's stretch while this one's is looked up
-        if (t.source == "yt") value = withContext(Dispatchers.IO) { runCatching { BestPart.of(t.ref) }.getOrNull() }
-    }
-    val fill = seekInk(t.art, NpLook.seekCover(Settings.seekColor)) // Look › Seek bar colour
+    val dur = Playback.knownDuration.takeIf { it > 0 } ?: t.durationMs // 0: not known yet
+    val best = bestPart(t)
+    val fill = seekInk(t.art, Settings.seekColor) // Look › Seek bar colour
     val span = best?.let { NpBits.bestSpan(it.from, it.to, dur) }?.takeIf { Settings.bestPartMarker }
     val light = rememberBarLight()
     val jump by rememberUpdatedState(best?.let { b -> { Playback.seek(b.jump) } })
-    var drag by remember { mutableStateOf<Float?>(null) }
-    val f = { drag ?: (bar.value.toFloat() / dur) } // read while drawing
+    var drag by remember(t.id) { mutableStateOf<Float?>(null) }
+    val end = shownLength(dur, t.durationMs) // the times' total; the bar and seeks go by the exact length
+    val f = { drag ?: songFraction(bar.value, dur) } // read while drawing
     Column(Modifier.fillMaxWidth()) {
         SeekLine(
-            f, drag != null, fill, bestPlayed(t.art, fill), span, Playback.buffered().toFloat() / dur, light,
+            f, drag != null, fill, bestInk(t.art, NpStyleLook.lineNear(fill, LocalPillGround.current() ?: c.bg, c.text)), span, songFraction(Playback.buffered(), dur), light,
             Modifier.doubleTap { jump?.invoke() }
                 .then(if (best != null) Modifier.semantics { customActions = listOf(CustomAccessibilityAction("Play the best part") { jump?.invoke(); true }) } else Modifier),
-            label = "Seek, ${clock(pos)} of ${clock(dur)}", onChange = { drag = it }, onDone = { drag = null; Playback.seek((it * dur).toLong()) },
+            label = seekLabel(shownAt(pos, dur, end), end), onChange = { if (dur > 0) drag = it }, onDone = { drag = null; if (dur > 0) Playback.seek((it * dur).toLong()) },
         )
         Box(Modifier.fillMaxWidth().padding(top = Space2.xs)) {
             val time = Type2.caption.copy(color = if (drag != null) c.text else c.text3, fontFeatureSettings = "tnum")
-            val at = drag?.let { (it * dur).toLong() } ?: pos
+            val at = shownAt(drag?.let { (it * dur).toLong() } ?: pos, dur, end)
             BasicText(clock(at), Modifier.align(Alignment.CenterStart), style = time)
-            BasicText("−" + clock(dur - at), Modifier.align(Alignment.CenterEnd), style = time)
+            BasicText(leftClock(at, end), Modifier.align(Alignment.CenterEnd), style = time)
             // Centred: Up next directly under the bar, centred between the times (no row of its own: nothing moves)
             UpNextLine(Modifier.align(Alignment.Center).padding(horizontal = NEXT_CLEAR * (if (w < BarGeometry.WIDE) maxOf(1f, LocalDensity.current.fontScale) else 1f)), align = TextAlign.Center, long = light.long)
         }
     }
 }
 
+/** YouTube's most replayed stretch of [t], once looked up; keyed whole, so never the last song's, not even for a frame. */
+@Composable
+private fun bestPart(t: Track): BestPart.Range? = key(t.id) {
+    produceState<BestPart.Range?>(null) {
+        if (t.source == "yt") value = withContext(Dispatchers.IO) { runCatching { BestPart.of(t.ref) }.getOrNull() }
+    }.value
+}
+
+private fun seekLabel(at: Long, dur: Long) = "Seek, ${clock(at)}" + if (dur > 0) " of ${clock(dur)}" else ""
+
 /**
  * The seek bar itself in the chosen Look › Seek bar, at [f] (0..1, read while drawing), the same in every controls style: Centred's own, and inside
- * Capsule / Split's pill (no [onChange]: the pill takes the finger). [span]: the best part's stretch, in [played] once the song has passed it.
+ * Capsule / Split's pill (no [onChange]: the pill takes the finger). [span]: the best part's stretch, in [best].
  */
 @Composable
 private fun SeekLine(
-    f: () -> Float, dragging: Boolean, fill: Color, played: Color, span: Pair<Float, Float>?, buffered: Float, light: BarLight, modifier: Modifier = Modifier,
+    f: () -> Float, dragging: Boolean, fill: List<Color>, best: Color, span: Pair<Float, Float>?, buffered: Float, light: BarLight, modifier: Modifier = Modifier,
     label: String = "", onChange: ((Float) -> Unit)? = null, onDone: ((Float) -> Unit)? = null,
 ) {
     val ink = T2.c.text
-    val bestInk = primaryFill()
     val shape = NpLook.seekShape(Settings.seekStyle)
     val lineW = shape.lineDp.dp
     // the waves move while playing (read in draw only); still otherwise
@@ -554,24 +582,23 @@ private fun SeekLine(
     val phase = { (if (run == null) from else (from + run.value) % 1f).also { stood[0] = it } }
     val swell = animateFloatAsState(if (Playback.playing || Playback.loading) 1f else 0f, tween(WAVE_SETTLE_MS), label = "swell") // paused: the waves ease flat
     Line2(
-        0f, fill, ink.copy(alpha = Alpha2.TRACK),
+        0f, NpLook.sungBrush(fill)!!, ink.copy(alpha = Alpha2.TRACK),
         modifier
             .then(if (span == null || shape.waves > 0) Modifier else Modifier.drawWithContent {
                 val line = shape == NpLook.SeekShape.Line
                 val th = BEST_LINE.toPx() // a little wider than Line's line, half of Thick's
                 val a = size.width * span.first; val b = size.width * span.second; val y = size.height / 2
                 val x = size.width * f().coerceIn(0f, 1f)
-                if (line) clipRect(left = x) { bestLine(bestInk, a, b, y, th) }
                 drawContent()
                 val clear = if (dragging) Ctl.LINE_DRAG.toPx() else if (line) Ctl.LINE_DRAG.toPx() / 2 + lineW.toPx() / 2 else 0f // the thumb
-                clipRect(right = (x - clear).coerceAtLeast(0f)) { bestLine(played, a, b, y, th) }
-                if (!line) clipRect(left = x + clear) { bestLine(bestInk, a, b, y, th) }
+                clipRect(right = (x - clear).coerceAtLeast(0f)) { bestLine(best, a, b, y, th) }
+                clipRect(left = x + clear) { bestLine(best, a, b, y, th) }
             }),
         buffered = buffered, bufferedColor = ink.copy(alpha = Alpha2.BUFFERED), dragging = dragging, // a faint neutral, never the tint
         label = label, thickness = lineW, waves = shape.waves, thumb = shape.thumb, phase = phase, swell = { swell.value },
         onChange = onChange, onDone = onDone, moving = f, light = light,
         // the waves' best part is a stretch of themselves: the same wave and track, stronger
-        mark = span?.takeIf { shape.waves > 0 }?.let { (a, b) -> LineMark(a, b, played, ink.copy(alpha = BEST_REST)) },
+        mark = span?.takeIf { shape.waves > 0 }?.let { (a, b) -> LineMark(a, b, best) },
     )
 }
 
@@ -608,23 +635,22 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.bestLine(ink: Color
 internal const val BEST_THICK = 1.5f // the best part: only slightly thicker than the line (4 → 6 dp; 2026-12-11, the user: 2× was too thick)
 private const val WAVE_MS = 1600
 private const val WAVE_SETTLE_MS = 300
-private const val BEST_REST = 0.6f // the best part's unplayed stretch: the waves' track
 
 /**
- * The room's foot on the navbar's line, resting (and in Audio): Lyrics · Audio · Queue in one capsule, centred (Capsule, Split: a
+ * The room's foot on the navbar's line, resting (and in Audio): Lyrics · Audio · Queue in one capsule, centred (Capsule, Split, Wide: a
  * pill each, Split's Previous and Next at the ends). [live]: it takes the touches. [audio]: Audio is open, its segment lit.
  * [k]: as Lyrics or Queue open, those two glide to their places in [OpenRoomBar], where its own two take over on the way.
  */
 @Composable
 internal fun RoomDock(audio: Boolean, live: Boolean, style: NpControls.Style, k: () -> Float, modifier: Modifier = Modifier, onRoom: (Room2.Mode) -> Unit) {
     val centred = style == NpControls.Style.Centred
-    // Capsule / Split: each button its own B3 surface, a full pill (2026-12-14, the user), whatever the screen corner
+    // Capsule / Split / Wide: each button its own B3 surface, a full pill (2026-12-14, the user), whatever the screen corner
     val ownCorner = NpControls.pill(RoomGeo.DOCK)
     val cellCorner = Shape2.concentric(BarGeometry.corner(LocalScreenCorner.current.value).dp, BarGeometry.INSET.dp).value
     val font = LocalDensity.current.fontScale
     BoxWithConstraints(modifier.fillMaxWidth().height(RoomGeo.DOCK.dp)) {
         val w = maxWidth.value
-        val labels = NpControls.dockFit(style, w, font).labels
+        val fit = NpControls.dockFit(style, w, font)
         val (capX, capW) = NpControls.capsule(style, w, font)
         val still = reducedMotion() // only the fade
         val litIn = animateFloatAsState(if (audio) 1f else 0f, Motion2.glide(), label = "litIn")
@@ -647,7 +673,7 @@ internal fun RoomDock(audio: Boolean, live: Boolean, style: NpControls.Style, k:
             val up = NpControls.openBar(w, font).h - RoomGeo.DOCK // the bar's box starts this much higher
             RoomButton(
                 m, audio && m == Room2.Mode.Audio, live, Modifier.slot { if (i == 1) sl else NpControls.fly(style, w, i / 2, if (still) 0f else k(), font).let { it.copy(y = it.y - up) } }, bare = true,
-                own = !centred, ownCorner = ownCorner.dp, label = m != Room2.Mode.Audio && labels, // where the whole word fits
+                own = !centred, ownCorner = ownCorner.dp, fit = fit, label = (m != Room2.Mode.Audio || style == NpControls.Style.Wide) && fit.labels, // where the whole word fits
             ) { onRoom(m) }
         }
     }
@@ -721,7 +747,7 @@ internal fun CornerButton(leave: Boolean, label: String, size: Dp, enabled: Bool
 @Composable
 private fun RoomButton(
     m: Room2.Mode, lit: Boolean, enabled: Boolean, modifier: Modifier, bare: Boolean = false,
-    own: Boolean = false, ownCorner: Dp = 0.dp, label: Boolean = false, onClick: () -> Unit,
+    own: Boolean = false, ownCorner: Dp = 0.dp, label: Boolean = false, fit: NpControls.DockFit? = null, onClick: () -> Unit,
 ) {
     val c = T2.c
     val source = remember { MutableInteractionSource() }
@@ -740,9 +766,9 @@ private fun RoomButton(
             .semantics { contentDescription = name; stateDescription = if (lit) "Open" else "" },
         contentAlignment = Alignment.Center,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.s)) {
-            Icon2(ic, ink, if (own) NpControls.ICON.dp else Ctl.SMALL) // resting in Capsule / Split the 24 of the buttons round it, else the navbar tab's
-            if (label) BasicText(name, style = Type2.label.copy(color = ink, fontWeight = FontWeight.SemiBold), maxLines = 1, softWrap = false)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(fit?.space?.dp ?: Space2.s)) {
+            Icon2(ic, ink, if (own) (fit?.icon ?: NpControls.ICON).dp else Ctl.SMALL) // resting in Capsule / Split / Wide the 24 of the buttons round it, else the navbar tab's
+            if (label) BasicText(name, style = Type2.label.copy(color = ink, fontWeight = FontWeight.SemiBold, fontSize = fit?.sp?.sp ?: Type2.label.fontSize), maxLines = 1, softWrap = false)
         }
     }
 }
@@ -835,12 +861,12 @@ private val TRANSPORT_GAP = Space2.xl // Previous · Play · Next, a touch wider
 private val TOOL_H = 40.dp
 internal const val SWITCH_MS = 250 // Lyrics ↔ Queue: the lit circle's slide and the content's
 
-/** HI-RES / LOSSLESS / HQ / SQ between the seek bar's times: a small translucent pill. */
+/** HI-RES / LOSSLESS / HQ / SQ by the title: a small pill of plain frost, no cover tint (2026-12-24, the user). */
 @Composable
 internal fun QualityPill(text: String, modifier: Modifier = Modifier) {
     val c = T2.c
     BasicText(
-        text, modifier.roomGlass(PILL / 2).height(PILL).wrapContentHeight().padding(horizontal = Space2.s),
+        text, modifier.roomGlass(PILL / 2, neutral = true).height(PILL).wrapContentHeight().padding(horizontal = Space2.s),
         style = Type2.caption.copy(color = c.text2, fontWeight = FontWeight.SemiBold), maxLines = 1,
     )
 }

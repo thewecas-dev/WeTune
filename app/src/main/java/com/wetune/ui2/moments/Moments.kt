@@ -46,8 +46,8 @@ enum class Why { Played, Recent, Liked, Missed, Fresh, ForYou, Radio, Trending }
 /** How a moment shows: the first the song has, in this order. */
 enum class Kind { Canvas, Video, Lyric, Cover }
 
-/** One artist's moment. [id] is its song's id, so a new song makes the circle new again. [plays]: for "Played 14×". */
-data class Moment(val artist: String, val photo: String?, val track: Track, val why: Why, val score: Double, val plays: Int = 0, val via: String? = null) {
+/** One artist's moment, or with a [scene] one of a month's or year's (Recap.kt; [track] is what it sounds of). [id] is its song's id, so a new song makes the circle new again. [plays]: for "Played 14×". */
+data class Moment(val artist: String, val photo: String?, val track: Track, val why: Why, val score: Double, val plays: Int = 0, val via: String? = null, val scene: Scene? = null) {
     val id: String get() = track.id
 }
 
@@ -260,10 +260,21 @@ object Moments {
     var seen by mutableStateOf(MomentPick.seenDecode(prefs.getString("seen", null)))
         private set
 
+    /** Home's month and year cards whose moments were opened (saved, [RecapPick.cardKey]): they don't come back. */
+    var opened by mutableStateOf(prefs.getStringSet("recaps", null).orEmpty().toSet())
+        private set
+
+    fun markOpened(card: String) {
+        if (card in opened) return
+        opened = opened + card
+        prefs.edit().putStringSet("recaps", opened).apply()
+    }
+
     /** The rotation's memory (saved): which moment, whose, which day. */
     private var log = MomentPick.logDecode(prefs.getString("log", null))
 
     fun markSeen(m: Moment) {
+        if (m.scene != null) return // a month's moments are no part of the rotation
         val e = Seen(m.id, MomentPick.artistKey(m.track), MomentPick.day(System.currentTimeMillis()))
         if (e !in log) { log = MomentPick.logAdd(log, e); prefs.edit().putString("log", MomentPick.logEncode(log)).apply() }
         if (seen.lastOrNull() == m.id || m.id in seen) return
@@ -370,6 +381,25 @@ object Moments {
     fun rememberDetails(t: Track, metered: Boolean): Details? =
         androidx.compose.runtime.key(t.id, metered) { produceState(cached(key(t, metered))) { value = details(t, metered) }.value }
 
+    /** [m]'s details: of a month's moment only the sound's window, as its picture is its own ([soundOnly]). */
+    suspend fun details(m: Moment, metered: Boolean): Details = if (m.scene != null) soundOnly(m.track) else details(m.track, metered)
+
+    @Composable
+    internal fun rememberDetails(m: Moment, metered: Boolean): Details? = when (m.scene) {
+        null -> rememberDetails(m.track, metered)
+        is Scene.End -> null // silent
+        else -> androidx.compose.runtime.key(m.id) { produceState<Details?>(null) { value = soundOnly(m.track) }.value }
+    }
+
+    /** From the best part, if it's known within [BEST_WAIT_MS]; without one, 30 % in ([MomentPick.window]). */
+    private suspend fun soundOnly(t: Track): Details {
+        val look = if (t.source == "yt") com.wetune.appScope.async(Dispatchers.IO) { runCatching { BestPart.of(t.ref) }.getOrNull() } else null
+        val range = look?.let { kotlinx.coroutines.withTimeoutOrNull(BEST_WAIT_MS) { it.await() } }
+        return Details(Kind.Cover, null, MomentPick.window(range, t.durationMs), emptyList())
+    }
+
+    private const val BEST_WAIT_MS = 4_000L
+
     private fun key(t: Track, metered: Boolean) = t.id + if (metered) "|m" else ""
 
     /**
@@ -455,7 +485,7 @@ object Moments {
         ?: synchronized(inflight.computeIfAbsent("a:${t.ref}") { Any() }) { audios.fresh(t.ref) ?: fetchAudio(t, 0) }
 
     private fun fetchAudio(t: Track, from: Int): String? {
-        val ways = listOf<() -> String?>({ YouTube.streamUrl(t.ref, false) }, { com.wetune.Resolver.streamUrl(t.source, t.ref, false, t.title, t.artist, t.durationMs) })
+        val ways = listOfNotNull<() -> String?>(if (t.source == "yt") ({ YouTube.streamUrl(t.ref, false) }) else null, { com.wetune.Resolver.streamUrl(t.source, t.ref, false, t.title, t.artist, t.durationMs) })
         return MomentFallback.firstOf(ways.drop(from))?.also { audios[t.ref] = stamp(it) }
     }
 

@@ -19,6 +19,12 @@ import org.junit.Test
 
 /** The tab switchers wear the navbar's frost (2026-12-17, the user). */
 class Ui2TabsLookTest {
+    @Test fun frostBlursTheSameAtAQuarter() {
+        val sigma = { r: Float -> 0.57735f * r + 0.5f } // RenderEffect's radius → gaussian sigma
+        val px = 16f * 2.156f // FROST_BLUR at the test phone's density
+        assertEquals(sigma(px), sigma(com.wetune.ui2.Glass2.smallRadius(px, 4f)) * 4f, 0.001f)
+    }
+
     @Test fun segmentSitsInsetAndGlides() {
         val r = Rect(0f, 0f, 308f, 48f)
         assertEquals(Rect(4f, 4f, 104f, 44f), TabSlide.segment(r, 4f, 0f, 3))

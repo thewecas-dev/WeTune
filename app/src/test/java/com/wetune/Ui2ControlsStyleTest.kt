@@ -19,6 +19,7 @@ class Ui2ControlsStyleTest {
         assertEquals(Style.Capsule, NpControls.style("capsule"))
         assertEquals(Style.Split, NpControls.style("split"))
         assertEquals(Style.Centred, NpControls.style("centred"))
+        assertEquals(Style.Wide, NpControls.style("wide"))
         assertEquals(Style.Centred, NpControls.style("whatever"))
     }
 
@@ -36,6 +37,14 @@ class Ui2ControlsStyleTest {
         assertEquals(NpControls.SIDE, a.w, 0f)
         assertEquals(l.w, q.w, 0.001f)
         assertEquals(l.x + l.w + NpControls.GAP, a.x, 0.001f)
+    }
+
+    @Test fun wideDockIsThreeEqualNamedPills() {
+        val cells = (0..2).map { NpControls.rest(Style.Wide, w, it) }
+        assertEquals(0f, cells[0].x, 0f); assertEquals(w, cells[2].x + cells[2].w, 0.01f)
+        for (c in cells) { assertEquals(cells[0].w, c.w, 0f); assertEquals(NpControls.SIDE, c.h, 0f) }
+        assertEquals(NpControls.DockFit(NpControls.SIDE, NpControls.GAP, true), NpControls.dockFit(Style.Wide, w, 0.9f))
+        assertTrue(w - 2 * NpControls.wideSide(w) - 2 * NpControls.GAP > 2 * NpControls.wideSide(w)) // Play: more than twice the buttons beside it
     }
 
     @Test fun splitDockLeavesThePrevNextEnds() {
@@ -102,7 +111,6 @@ class Ui2ControlsStyleTest {
     // ---- one Look mapping for every style ----
 
     @Test fun lookSettingsMapForEveryStyle() {
-        assertTrue(NpStyleLook.seekCover("cover")); assertFalse(NpStyleLook.seekCover("theme"))
         assertTrue(NpStyleLook.fills("thick")); for (k in listOf("thin", "wave", "waves")) assertFalse(NpStyleLook.fills(k)) // Thick fills Capsule's and Split's pill
         // Midnight: neutral frost; the others keep the cover tint
         assertTrue(NpStyleLook.neutralFrost(com.wetune.ui2.np.NpLook.Background.Black))

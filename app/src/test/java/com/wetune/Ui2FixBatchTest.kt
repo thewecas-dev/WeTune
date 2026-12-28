@@ -26,6 +26,16 @@ class Ui2FixBatchTest {
         LibraryGrid.selected.intValue = was
     }
 
+    @Test fun songsFollowTheGridToggle() {
+        val songs = LibraryGrid.FILTERS.indexOf("Songs")
+        assertTrue(LibraryGrid.songGrid(songs, grid = true))
+        assertFalse(LibraryGrid.songGrid(songs, grid = false))
+        assertFalse(LibraryGrid.songGrid(LibraryGrid.FILTERS.indexOf("Albums"), grid = true)) // cards have their own grid
+        assertEquals(listOf(0..2, 3..5, 6..6), LibraryGrid.songCells(7, 3))
+        assertEquals(listOf(0..1), LibraryGrid.songCells(2, 2))
+        assertTrue(LibraryGrid.songCells(0, 3).isEmpty())
+    }
+
     @Test fun audienceSplitsIntoNumberAndLabel() {
         assertEquals("652M" to "monthly audience", ArtistInfoDims.audience("652M monthly audience"))
         assertEquals("1.2B" to "", ArtistInfoDims.audience(" 1.2B "))

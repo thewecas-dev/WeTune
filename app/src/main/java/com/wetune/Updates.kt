@@ -17,7 +17,8 @@ import java.io.IOException
 object Updates {
     private const val LATEST = "https://api.github.com/repos/thewecas-dev/WeTune/releases/latest"
 
-    data class Release(val version: String, val notes: String, val apkUrl: String, val sizeBytes: Long)
+    data class Release(val version: String, val notes: String, val apkUrl: String, val sizeBytes: Long, val page: String = PAGE)
+    private const val PAGE = "https://github.com/thewecas-dev/WeTune/releases/latest"
 
     /** A release newer than this install, once one is found. */
     var available by mutableStateOf<Release?>(null); private set
@@ -41,7 +42,7 @@ object Updates {
     private fun latest(): Release? {
         val o = JSONObject(httpGet(LATEST, mapOf("Accept" to "application/vnd.github+json")))
         val apk = o.optJSONArray("assets").objects().firstOrNull { it.optString("name").endsWith(".apk") } ?: return null
-        return Release(o.optString("tag_name").removePrefix("v"), o.optString("body").trim(), apk.optString("browser_download_url"), apk.optLong("size"))
+        return Release(o.optString("tag_name").removePrefix("v"), o.optString("body").trim(), apk.optString("browser_download_url"), apk.optLong("size"), o.optString("html_url").ifBlank { PAGE })
     }
 
     fun dismiss() { available = null }
@@ -87,6 +88,15 @@ object Updates {
             else -> Kind.Text to plain(l)
         }
     }.filter { it.second.isNotEmpty() }
+
+    /** Settings.updateHow: "page" opens the release on GitHub; anything else (the default "app") downloads and installs here. */
+    fun inApp(how: String) = how != "page"
+
+    /** The update sheet's button: install here, or open the release page in the browser. */
+    fun get(rel: Release) {
+        if (inApp(Settings.updateHow)) install(rel)
+        else runCatching { App.ctx.startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(rel.page)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+    }
 
     /** Downloads the APK into the cache and opens Android's install screen for it (same signing key, so it updates in place). */
     fun install(rel: Release) = io {

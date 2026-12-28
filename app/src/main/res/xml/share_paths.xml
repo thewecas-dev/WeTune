@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- pictures of your days, lent to the app the user shares them with -->
+<paths>
+    <cache-path name="share" path="share/" />
+</paths>

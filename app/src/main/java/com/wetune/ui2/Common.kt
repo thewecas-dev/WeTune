@@ -7,7 +7,6 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.isTraversalGroup
@@ -17,7 +16,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -156,6 +154,14 @@ object Kinds {
 internal fun artOf(x: Any): String? = when (x) { is Track -> x.art; is Card -> x.art; is Video -> x.track.art; else -> null }
 internal fun titleOf(x: Any): String = when (x) { is Track -> x.title; is Card -> x.title; is Video -> x.track.title; else -> "" }
 
+/** The line under a title: who it's by, else what it is; never empty (Continue showed no artist, 2026-12-24). Pure, so it's tested. */
+internal fun lineOf(x: Any): String = when (x) {
+    is Track -> x.artistLine.ifBlank { x.album }.ifBlank { x.views }.ifBlank { "Song" }
+    is Card -> Kinds.line(x.subtitle).ifBlank { when { Kinds.artist(x) -> "Artist"; Kinds.album(x) -> "Album"; Kinds.mix(x) -> "Mix"; else -> "Playlist" } }
+    is Video -> lineOf(x.track)
+    else -> ""
+}
+
 /** Opens a card's page from a cover on this page ([size] and [corner] of that cover, dp), so the cover grows from there. */
 @Composable
 internal fun opener(onOpen: (Card, Origin?) -> Unit): (Card, Float, Float) -> Unit {
@@ -174,8 +180,8 @@ internal fun ((Card, Float, Float) -> Unit).tile(card: Card, size: androidx.comp
 
 /** Plays a song or a video; albums, playlists, mixes and artists open their page (its Play button plays). */
 internal fun openOrPlay(x: Any, open: (Card) -> Unit) = when (x) {
-    is Track -> Playback.play(listOf(x))
-    is Video -> Playback.play(listOf(x.track))
+    is Track -> Playback.playSong(x)
+    is Video -> Playback.playSong(x.track)
     is Card -> open(x)
     else -> Unit
 }

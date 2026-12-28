@@ -64,6 +64,8 @@ object Chrome2 {
     val hidden = mutableStateMapOf<String, Boolean>()
     /** Redesign: the colour a page sits on (its cover's page tint), so the status-bar scrim matches it. */
     val tint = mutableStateMapOf<String, androidx.compose.ui.graphics.Color>()
+    /** The cover behind a page's top when it isn't the playing song's (your days: the month's). */
+    val wash = mutableStateMapOf<String, String>()
     /** Whether a page's big title has scrolled under the title bar (its small title shows only then); unset = any scroll. */
     val titleUnder = mutableStateMapOf<String, Boolean>()
 }
@@ -150,12 +152,13 @@ private fun localTracks(card: Card): List<Track>? = when {
 @Composable
 fun CollectionPage(r: Route2.Collection, list: LazyListState, pad: PaddingValues, onOpen: (Card, Origin?) -> Unit, onPush: (Route2) -> Unit, onBack: () -> Unit) {
     val card = r.card
+    if (card.browseId.startsWith(IMPORT)) return ImportPage(r, list, pad, onBack)
     var attempt by remember { mutableIntStateOf(0) }
     var error by remember { mutableStateOf<String?>(null) }
     val loaded by produceState(if (localTracks(card) != null) null else Pages2.get(card.browseId), card.browseId, attempt) {
         if (localTracks(card) != null) return@produceState
         error = null
-        runCatching { withContext(Dispatchers.IO) { Pages2.load(card) } }.onSuccess { value = it }.onFailure { if (value == null) error = it.message ?: "Couldn't load this page" }
+        runCatching { withContext(Dispatchers.IO) { Pages2.load(card) } }.onSuccess { l -> value = l; if (card.art == null) l.page.art?.let { Settings.fillArt(card.copy(art = it)) } }.onFailure { if (value == null) error = it.message ?: "Couldn't load this page" }
     }
     if (Kinds.artist(card) && !card.browseId.startsWith(LIB)) ArtistPage(card, r.origin, loaded, error, list, pad, onOpen, onPush) { attempt++ }
     else AlbumOrPlaylist(r, loaded, error, list, pad, onOpen, onPush, onBack) { attempt++ }
@@ -167,7 +170,7 @@ private fun AlbumOrPlaylist(
     onOpen: (Card, Origin?) -> Unit, onPush: (Route2) -> Unit, onBack: () -> Unit, retry: () -> Unit,
 ) {
     val c = T2.c
-    val card = r.card
+    val card = r.card.let { if (it.art == null) it.copy(art = loaded?.page?.art) else it } // opened by a link (Go to album): the page's own cover
     val id = card.browseId
     val thread = LocalCoverThread.current
     val ctx = LocalContext.current
@@ -197,7 +200,7 @@ private fun AlbumOrPlaylist(
     val header = remember { arrayOfNulls<LayoutCoordinates>(1) }
     val framed = Shape2.concentric(LocalScreenCorner.current, Space2.l)
     val covers = PlaylistCovers.parse(Settings.playlistCovers)
-    val front = covers[id] ?: p?.art?.takeIf { card.art == null } ?: card.art
+    val front = covers[id] ?: card.art
     // a playlist reads apart from an album: its own cover in front, two of its songs' covers behind
     val arts = if (album) listOf(front) else (listOf(front) + songs.mapNotNull { it.art }.filter { it != front }.distinct().take(2))
 
@@ -350,7 +353,7 @@ private fun AlbumOrPlaylist(
             tracks == null && error != null -> item("err") { Note("Couldn't load this page", error, action = "Try again", onAction = retry) }
             tracks == null -> items(8, key = { "s$it" }) { SkeletonRow(skeletonOut(), number = album) }
             songs.isEmpty() -> item("empty") { Note("No songs yet", "Add songs from any song's menu: Add to playlist.") }
-            else -> itemsIndexed(songs, key = { i, t -> "s:$i:${t.id}" }) { i, t ->
+            else -> itemsIndexed(songs, key = { i, t -> "s:$i:${t.id}" }, contentType = { _, _ -> "song" }) { i, t ->
                 SongRow(
                     t, skeletonIn(), accent = accent, number = if (album) i + 1 else null, divider = album,
                     onRemove = if (owned) ({ removeNow(card, lib, libName, t, toasts) }) else null,
@@ -415,7 +418,7 @@ private fun LazyListScope.editRows(work: SnapshotStateList<Track>, reorder: Bool
 
 /** Download every song of the page: a tick when all are here. */
 @Composable
-private fun DownloadAll(songs: List<Track>) {
+internal fun DownloadAll(songs: List<Track>) {
     val toasts = LocalToasts.current
     val playable = songs.filter { it.source != "local" }
     val done = playable.isNotEmpty() && playable.all { Downloads.file(it).exists() }
@@ -642,7 +645,7 @@ private fun ArtistPage(card: Card, origin: Origin?, loaded: Pages2.Loaded?, erro
         }
         if (songs.isNotEmpty()) {
             item("top") { SectionHeader("Top songs", skeletonIn().padding(top = Space2.l), onAction = if (songs.size > 5) ({ onPush(Route2.Shelf("${card.title} · Songs", songs, emptyList())) }) else null, trailing = buttons) }
-            itemsIndexed(songs.take(5), key = { _, t -> "t:${t.id}" }) { i, t -> SongRow(t, skeletonIn(), accent = accent, divider = i < 4 && i < songs.size - 1) { Playback.play(songs, i, from) } }
+            itemsIndexed(songs.take(5), key = { _, t -> "t:${t.id}" }, contentType = { _, _ -> "song" }) { i, t -> SongRow(t, skeletonIn(), accent = accent, divider = i < 4 && i < songs.size - 1) { Playback.playSong(t) } }
         } else if (p?.radio != null) item("radio") { SectionHeader("${card.title} radio", Modifier.padding(top = Space2.l), action = null, trailing = buttons) }
         val discs = listOf("Albums" to sorted.albums, "Singles" to sorted.singles).filter { it.second.isNotEmpty() }
         if (discs.isNotEmpty()) item("discs") {
@@ -657,7 +660,7 @@ private fun ArtistPage(card: Card, origin: Origin?, loaded: Pages2.Loaded?, erro
             Column(Modifier.padding(top = Space2.l)) {
                 SectionHeader("Videos", onAction = { onPush(Route2.Shelf("${card.title} · Videos", sorted.videos, emptyList())) })
                 LazyRow(contentPadding = PaddingValues(horizontal = Space2.gutter), horizontalArrangement = Arrangement.spacedBy(Space2.m)) {
-                    items(sorted.videos, key = { it.id }) { v -> VideoTile(v.art, v.title, listOf(v.album, v.artist, if (v.durationMs > 0) clock(v.durationMs) else "").filter { it.isNotBlank() }.take(2).joinToString(" · ")) { Playback.play(listOf(v)) } }
+                    items(sorted.videos, key = { it.id }) { v -> VideoTile(v.art, v.title, listOf(v.album, v.artist, if (v.durationMs > 0) clock(v.durationMs) else "").filter { it.isNotBlank() }.take(2).joinToString(" · ")) { Playback.playSong(v) } }
                 }
             }
         }
@@ -697,7 +700,7 @@ fun ShelfPage(r: Route2.Shelf, list: LazyListState, pad: PaddingValues, onOpen: 
             )
             Spacer(Modifier.height(Space2.l))
         }
-        itemsIndexed(songs, key = { i, t -> "t:$i:${t.id}" }) { i, t -> SongRow(t, accent = accent) { Playback.play(songs, i, from) } }
+        itemsIndexed(songs, key = { i, t -> "t:$i:${t.id}" }, contentType = { _, _ -> "song" }) { i, t -> SongRow(t, accent = accent) { Playback.play(songs, i, from) } }
         itemsIndexed(r.cards, key = { i, x -> "c:$i:${x.browseId}" }) { _, x ->
             CollectionRow(x.art, x.title, Kinds.line(x.subtitle), round = Kinds.artist(x), thread = x.browseId) { open.row(x) }
         }

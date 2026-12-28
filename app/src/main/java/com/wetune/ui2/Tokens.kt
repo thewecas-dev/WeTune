@@ -18,7 +18,6 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -47,7 +46,11 @@ data class Colors2(
     val playPressed: Color, // the Play capsule's fill while pressed (Blocks rule 9: a slightly darker white)
     val fill: Color = if (dark) Color(0x1AFFFFFF) else Color(0x0F111113), // redesign: round buttons, pills and frosted cards on tinted pages
     val fillPressed: Color = if (dark) Color(0x29FFFFFF) else Color(0x1A111113),
-)
+    val hairline: Color = separator, // round a frosted button or card
+) {
+    /** Inside a bottom sheet (2026-12-27, the user: the tiles and groups looked too white): a quieter [fill], no outline; pressed stays. */
+    fun inSheet() = copy(fill = if (dark) Color(0x0DFFFFFF) else Color(0x0A111113), hairline = Color.Transparent)
+}
 
 val Dark2 = Colors2(
     dark = true,
@@ -143,6 +146,18 @@ object Alpha2 {
 }
 
 /**
+ * How much of a cover's colour the chrome keeps: the navbar, mini player, buttons, sheets, skeletons and accent ink
+ * (2026-12-24, the user: "reduce the tint … feels like it's too much"): a hint of the song, not coloured. Pages' own
+ * fields and Now Playing's Look choices (background, title, sung line, seek) keep their full colour.
+ */
+object Tint {
+    const val AMOUNT = 0.5f
+
+    /** [tint] [AMOUNT] of the way from [neutral] (the frost for fills, the ink for text); its alpha kept. Null stays null. */
+    fun calm(tint: Color?, neutral: Color): Color? = tint?.let { androidx.compose.ui.graphics.lerp(neutral.copy(alpha = it.alpha), it, AMOUNT) }
+}
+
+/**
  * Cover colour at the Foundations' fixed strength: only the hue comes from the art, so every cover gives an accent of the
  * same weight (Leo #E08C85, wash #B23E34). Pure, so it's tested.
  */
@@ -155,36 +170,36 @@ object Accent2 {
         return h * 60f
     }
 
+    /** The accent on text, icons and lines: the seek bar, the playing marker, "Playing now". */
+    fun accent(hue: Float, dark: Boolean): Color = of(hue, if (dark) Role.Fill else Role.OnLight)
+
     /**
-     * Text and fills: title, sung line, seek fill, playing marker. Dark: near the white ink's strength at every hue, L* 88 where that
-     * still shows a clear colour (yellow, green, cyan), down to 80 where it would be a pastel (red, pink, blue). A fixed HSL lightness
-     * left those dim, about 65 (2026-12-17, the user).
+     * What a cover's colour may look like on text, icons and controls (2026-12-27, the user: "get hue from cover, but use fixed brightness and
+     * saturation"): one OKLCH lightness and chroma a job, so a yellow and a blue song look equally bright. Every hue holds these in sRGB.
      */
-    fun accent(hue: Float, dark: Boolean): Color {
-        return if (dark) ink(hue, INK_FLOOR, INK_TOP, 0.1f, 0.13f) else hsl(hue, 0.55f, 0.4f)
+    enum class Role(val l: Float, val c: Float) {
+        Ink(0.88f, 0.058f), // titles and the sung line
+        Pale(0.95f, 0.022f), // the same, next to white
+        Fill(0.80f, 0.10f), // the seek bar, the accent on text and icons
+        Best(0.76f, 0.122f), // the lyrics' and the seek bar's Accent colour
+        Mark(0.62f, 0.10f), MarkGrey(0.70f, 0f), MarkDeep(0.32f, 0.053f), // the best part on the seek bar: darker than every colour the bar can have (NpStyleLook.best)
+        Standby(0.74f, 0.09f), // calmer: it stays lit for hours
+        Button(0.80f, 0.03f), ButtonDown(0.72f, 0.03f), // the main button, under dark ink
+        Deep(0.52f, 0.085f), // a fill under white ink
+        // the light theme's
+        OnLight(0.47f, 0.078f), // the accent
+        ButtonLight(0.40f, 0.045f), ButtonLightDown(0.34f, 0.045f), // the main button, under light ink
     }
 
-    /** The Accent choice of the title and sung line: [accent], as vivid as goes. */
-    fun lively(hue: Float): Color = ink(hue, INK_FLOOR, INK_TOP, 0.12f, 0.18f)
+    /** A cover's [hue] (HSL degrees; null: grey) in its [role]. */
+    fun of(hue: Float?, role: Role): Color = Color(if (hue == null) Mesh.lch(role.l, 0f, 0f) else Mesh.lch(role.l, role.c, okHue(hue)))
 
-    /** Their Primary: the same hue near white, only a tint of it left. */
-    fun calm(hue: Float): Color = ink(hue, CALM, CALM, 0f, 0.035f)
+    /** The line under a title or a lyric (the artist, the English): its [parent]'s own colour, softer ([by]: how much of it stays). */
+    fun softer(parent: Color, by: Float = SOFT): Color = parent.copy(alpha = parent.alpha * by)
+    const val SOFT = 0.88f // a gentle step (2026-12-28, the user: at three quarters it read as darker than its parent, not softer)
 
-    /** [hue] as light as [top] (luminance) while it keeps a chroma (OKLCH) of [colour], else down to [floor]; never past [most]. */
-    private fun ink(hue: Float, floor: Float, top: Float, colour: Float, most: Float): Color {
-        val (_, a, b) = Mesh.lab(hsl(hue, 0.6f, 0.7f).toArgb())
-        val h = kotlin.math.atan2(b, a)
-        fun fits(l: Float): Boolean { // light enough is enough; past the floor only while it stays a colour
-            val argb = Mesh.lch(l, most, h); val y = Color(argb).luminance()
-            return y <= floor || (y <= top && Mesh.lab(argb).let { kotlin.math.hypot(it[1], it[2]) } >= colour)
-        }
-        var lo = 0.5f; var hi = 1f
-        repeat(12) { val m = (lo + hi) / 2; if (fits(m)) lo = m else hi = m }
-        return Color(Mesh.lch(lo, most, h))
-    }
-    const val INK_FLOOR = 0.567f // luminance: L* 80
-    const val INK_TOP = 0.718f // L* 88
-    private const val CALM = 0.83f // L* 93
+    /** [hue] (HSL degrees) as an OKLCH hue angle. */
+    private fun okHue(hue: Float): Float = Mesh.lab(hsl(hue, 0.6f, 0.7f).toArgb()).let { kotlin.math.atan2(it[2], it[1]) }
 
     /** Degrees between two colours' hues. */
     fun apart(a: Int, b: Int): Float = kotlin.math.abs(hue(a) - hue(b)).let { minOf(it, 360f - it) }
@@ -210,17 +225,6 @@ object Accent2 {
         return mx < 0.12f * 255 || mx - minOf(r, g, b) < 0.15f * mx
     }
 
-    /** Cover-coloured text on [bg]: 7 : 1 at least, lighter only as far as that takes, its hue kept (white where nothing less does). */
-    fun on(ink: Color, bg: Color): Color {
-        fun reads(c: Color) = com.wetune.ui.contrast(c, bg) >= 7f
-        if (reads(ink)) return ink
-        val (l, a, b) = Mesh.lab(ink.toArgb())
-        val c = kotlin.math.hypot(a, b); val h = kotlin.math.atan2(b, a)
-        var lo = l; var hi = 1f
-        repeat(10) { val m = (lo + hi) / 2; if (reads(Color(Mesh.lch(m, c, h)))) hi = m else lo = m }
-        return Color(Mesh.lch(hi, c, h))
-    }
-
     /** The accent of a tint's hue (the frost's page or song tint); null for a grey tint (the neutral frost, grey art), which has no hue. */
     fun ofTint(argb: Int, dark: Boolean): Color? {
         val r = argb shr 16 and 0xFF; val g = argb shr 8 and 0xFF; val b = argb and 0xFF
@@ -236,16 +240,14 @@ object Accent2 {
     // light: a clearer pastel (2026-12-11, the user: the tint went missing in light mode at 35% / 93%)
     fun page(hue: Float, dark: Boolean): Color = if (dark) hsl(hue, 0.3f, 0.12f) else hsl(hue, 0.5f, 0.88f)
 
-    /**
-     * The light theme's primary fill for a cover [tint]: the tint's own hue, deep enough that the light ink on it keeps
-     * 4.5 : 1 at every hue (the dark theme carries the tint toward its white ink instead); null for a grey tint.
-     */
-    fun lightPrimary(tint: Color, pressed: Boolean = false): Color? {
-        val argb = tint.toArgb()
-        return if (ofTint(argb, false) == null) null else hsl(hue(argb), LIGHT_PRIMARY_S, if (pressed) LIGHT_PRIMARY_L - 0.06f else LIGHT_PRIMARY_L)
+    /** [page] for a cover's own colour [argb]; one next to grey has no hue to take, so it stays grey, and so do the buttons and lines on it ([ofTint]). */
+    fun pageOf(argb: Int, dark: Boolean): Color = if (greyish(argb)) hsl(0f, 0f, if (dark) 0.12f else 0.88f) else page(hue(argb), dark)
+
+    /** The main button's fill in the hue of a cover [tint]; null for a grey tint. */
+    fun button(tint: Color, dark: Boolean, pressed: Boolean = false): Color? = tint.toArgb().let { argb ->
+        if (ofTint(argb, dark) == null) null
+        else of(hue(argb), if (dark) (if (pressed) Role.ButtonDown else Role.Button) else if (pressed) Role.ButtonLightDown else Role.ButtonLight)
     }
-    const val LIGHT_PRIMARY_S = 0.5f
-    const val LIGHT_PRIMARY_L = 0.3f
 
     /**
      * Round 3 (refs 21, 23, 25, 28): an album, playlist or artist page's field, the cover's OWN colour: its hue and its
@@ -266,13 +268,16 @@ object Accent2 {
     private fun hsl(h: Float, s: Float, l: Float) = Color.hsl(h, s, l)
 }
 
-/** The accent for [art], at once when its colour is cached; until it's known the last one's stays (2026-12-17, the user: never a flash of white). Null: no colour at all. */
+/**
+ * The accent for [art], at once when its colour is cached; until it's known the last one's stays (2026-12-17, the user: never a flash of white). Null: no colour at all.
+ * [calm]: as the chrome's ink takes it, [Tint.AMOUNT] of the way from the text colour (closer to the ink, so higher contrast); false: the full accent (Now Playing's seek, a Look choice).
+ */
 @Composable
-fun rememberAccent(art: String?): Color? {
+fun rememberAccent(art: String?, calm: Boolean = true): Color? {
     val ctx = androidx.compose.ui.platform.LocalContext.current
-    val dark = T2.c.dark
+    val c = T2.c
     val tone by androidx.compose.runtime.produceState(com.wetune.ui.CoverTone.cached(art), art) { value = com.wetune.ui.CoverTone.of(ctx, art) }
-    return (com.wetune.ui.CoverTone.cached(art) ?: tone).let { argb -> androidx.compose.runtime.remember(argb, dark) { argb?.let { Accent2.ofCover(it, dark) } } }
+    return (com.wetune.ui.CoverTone.cached(art) ?: tone).let { argb -> androidx.compose.runtime.remember(argb, c, calm) { argb?.let { Accent2.ofCover(it, c.dark) }?.let { if (calm) Tint.calm(it, c.text) else it } } }
 }
 
 /** [art]'s own colours ([com.wetune.ui.CoverTone.hues]), kept from song to song as [rememberAccent]. Null: not known; empty: it has none. */
@@ -289,7 +294,16 @@ fun rememberPageTint(art: String?): Color? {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val dark = T2.c.dark
     val tone by androidx.compose.runtime.produceState(com.wetune.ui.CoverTone.cached(art), art) { value = com.wetune.ui.CoverTone.of(ctx, art) }
-    return tone?.let { Accent2.page(Accent2.hue(it), dark) }
+    return tone?.let { Accent2.pageOf(it, dark) }
+}
+
+/** The song's tint on the frost: the hue of its cover's average colour ([haze]), as the backdrop; the page tint till that's known, or for a grey cover. */
+@Composable
+fun rememberSongTint(art: String?, haze: com.wetune.ui2.kit.Haze?): Color? {
+    val dark = T2.c.dark
+    val page = rememberPageTint(art)
+    if (haze == null || page != null && Accent2.ofTint(page.toArgb(), dark) == null) return page
+    return Accent2.page(Accent2.hue(haze.avg.toArgb()), dark)
 }
 
 /**

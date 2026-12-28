@@ -52,6 +52,7 @@ object Sync {
 
     private val likedIds by derivedStateOf { liked.mapTo(HashSet()) { it.ref } }
     private val ops = mutableListOf<Op>()
+    private val imports = LinkedHashSet<String>() // imports already handed over (Imports.kt): never taken twice
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val pushLock = Mutex()
     private val pullLock = Mutex()
@@ -91,6 +92,26 @@ object Sync {
             override fun send() = edit(pid, JSONObject().put("action", "ACTION_ADD_VIDEO").put("addedVideoId", t.ref))
         }
 
+        /** Many songs in one request; [tried]: a send may have got through unanswered, so YouTube's copy is read before the next. */
+        data class AddMany(override var pid: String, val list: List<Track>) : Op() {
+            @Volatile var tried = false
+            private var refused = 0
+            override fun json() = JSONObject().put("k", "addmany").put("p", pid).put("ts", JSONArray(list.map { it.toJson() })).put("tried", tried)
+            override fun apply() {}
+            override fun send() {
+                if (pid.startsWith("local-")) throw IOException("Playlist not created yet")
+                try {
+                    addOnce(
+                        list.map { it.ref }, tried, there = { YouTube.page(Card(pid, "", "", null)).tracks.filter { it.setVideoId != null }.map { it.ref } }, remember = { tried = true; write() },
+                        send = { refs -> addRefs(pid, refs) },
+                    )
+                } catch (e: InnerTube.HttpError) {
+                    // 403 is mostly YouTube's bot check: worth waiting out before these songs are given up
+                    if (e.code == 403 && ++refused < 10) throw IOException(e.message, e) else throw e
+                }
+            }
+        }
+
         data class Remove(override var pid: String, val t: Track) : Op() {
             override fun json() = JSONObject().put("k", "remove").put("p", pid).put("t", t.toJson()).put("sv", t.setVideoId)
             override fun apply() {}
@@ -98,14 +119,15 @@ object Sync {
         }
 
         /** [id] starts as a local id ("local-…") and is swapped for YouTube's once created. */
-        data class Create(val id: String, val title: String) : Op() {
-            override fun json() = JSONObject().put("k", "create").put("id", id).put("title", title)
-            override fun apply() { if (playlists.none { it.browseId == id }) playlists = listOf(Card(id, title, "Playlist", null)) + playlists }
-            override fun send() {
-                val real = "VL" + InnerTube.post("playlist/create", JSONObject().put("title", title).put("privacyStatus", "PRIVATE"))
+        data class Create(val id: String, val title: String, val art: String? = null) : Op() {
+            /** The account's playlists of this name before the first try; null: not tried yet. */
+            @Volatile var seen: List<String>? = null
+            override fun json() = JSONObject().put("k", "create").put("id", id).put("title", title).put("art", art).apply { seen?.let { put("seen", JSONArray(it)) } }
+            override fun apply() { if (playlists.none { it.browseId == id }) playlists = listOf(Card(id, title, "Playlist", art)) + playlists }
+            override fun send() = remap(id, createOnce(title, seen, listed = { library("FEmusic_liked_playlists").cards }, remember = { seen = it; write() }) {
+                "VL" + InnerTube.post("playlist/create", JSONObject().put("title", title).put("privacyStatus", "PRIVATE"))
                     .optString("playlistId").ifEmpty { throw IOException("YouTube didn't create the playlist") }
-                remap(id, real)
-            }
+            })
         }
 
         data class Delete(override var pid: String) : Op() {
@@ -134,7 +156,10 @@ object Sync {
                     "save" -> Save(card(o.getJSONObject("c")), o.getString("s"), o.getBoolean("on"))
                     "add" -> Add(o.getString("p"), Track.fromJson(o.getJSONObject("t")))
                     "remove" -> Remove(o.getString("p"), Track.fromJson(o.getJSONObject("t")).copy(setVideoId = o.optString("sv").ifEmpty { null }))
-                    "create" -> Create(o.getString("id"), o.getString("title"))
+                    "addmany" -> AddMany(o.getString("p"), o.getJSONArray("ts").objects().map(Track::fromJson)).apply { tried = o.optBoolean("tried") }
+                    "create" -> Create(o.getString("id"), o.getString("title"), o.optString("art").ifEmpty { null }).apply {
+                        seen = o.optJSONArray("seen")?.let { a -> (0 until a.length()).map(a::getString) }
+                    }
                     "delete" -> Delete(o.getString("p"))
                     "rename" -> Rename(o.getString("p"), o.getString("title"))
                     "move" -> Move(o.getString("p"), o.getString("sv"), o.optString("before").ifEmpty { null })
@@ -151,10 +176,42 @@ object Sync {
         InnerTube.post("browse/edit_playlist", JSONObject().put("playlistId", pid.removePrefix("VL")).put("actions", JSONArray().put(action)))
     }
 
+    /**
+     * Makes a playlist without ever making it twice: when an earlier try got no answer, YouTube may have made it, so a
+     * playlist of that name that wasn't there before ([seen]) is that one. [remember] keeps what was there, on disk, first.
+     */
+    internal fun createOnce(title: String, seen: List<String>?, listed: () -> List<Card>, remember: (List<String>) -> Unit, create: () -> String): String {
+        val same = listed().filter { it.title.trim() == title.trim() }.map { it.browseId }
+        if (seen != null) same.firstOrNull { it !in seen }?.let { return it }
+        remember(same)
+        return create()
+    }
+
+    /** Adds [refs] without adding any twice: after a try that got no answer ([tried]), only what isn't [there] yet. A song YouTube refuses is left out, not the rest with it. */
+    internal fun addOnce(refs: List<String>, tried: Boolean, there: () -> List<String>, remember: () -> Unit, send: (List<String>) -> Unit) {
+        val todo = if (tried) refs - there().toSet() else refs
+        remember()
+        var asks = 0
+        fun go(part: List<String>) {
+            if (part.isEmpty()) return
+            try { asks++; send(part) } catch (e: InnerTube.HttpError) {
+                if (e.code != 400 || asks > 40) throw e
+                if (part.size > 1) { go(part.take(part.size / 2)); go(part.drop(part.size / 2)) }
+            }
+        }
+        go(todo)
+    }
+
+    private fun addRefs(pid: String, refs: List<String>) {
+        val actions = JSONArray(refs.map { JSONObject().put("action", "ACTION_ADD_VIDEO").put("addedVideoId", it) })
+        val status = InnerTube.post("browse/edit_playlist", JSONObject().put("playlistId", pid.removePrefix("VL")).put("actions", actions)).optString("status")
+        if (status.isNotEmpty() && status != "STATUS_SUCCEEDED") throw InnerTube.HttpError(400, "YouTube didn't add the songs")
+    }
+
     /** A playlist made offline got its YouTube id: point everything still queued (and the mirror) at it. */
     private fun remap(local: String, real: String) = synchronized(ops) {
         ops.forEach { if (it.pid == local) it.pid = real }
-        playlists = playlists.map { if (it.browseId == local) it.copy(browseId = real) else it }
+        playlists = playlists.map { if (it.browseId == local) it.copy(browseId = real) else it }.distinctBy { it.browseId } // a pull may have brought it already
     }
 
     private fun queue(op: Op) {
@@ -173,6 +230,26 @@ object Sync {
     fun setSaved(card: Card, saveId: String, on: Boolean) = queue(Op.Save(card, saveId, on))
 
     fun addToPlaylist(pid: String, t: Track) = queue(Op.Add(pid, t))
+    /** Many songs at once, [BATCH] to a request. */
+    fun addAllToPlaylist(pid: String, list: List<Track>) = list.chunked(BATCH).forEach { queue(Op.AddMany(pid, it)) }
+
+    /** Blocking. Takes over the finished import [id]: its playlist and songs join the queue together and are on disk when this returns; taken once only. */
+    fun importPlaylist(id: String, title: String, list: List<Track>, art: String?) {
+        val create = Op.Create("local-$id", title, art)
+        synchronized(ops) {
+            if (!imports.add(id)) return
+            ops += create
+            list.chunked(BATCH).forEach { ops += Op.AddMany(create.id, it) }
+            pending = ops.size
+        }
+        create.apply()
+        write()
+        push()
+    }
+
+    fun imported(id: String) = synchronized(ops) { id in imports }
+    private const val BATCH = 50
+
     fun removeFromPlaylist(pid: String, t: Track) = queue(Op.Remove(pid, t))
     fun createPlaylist(title: String): String = "local-${java.util.UUID.randomUUID()}".also { queue(Op.Create(it, title)) } // several in one ms (moving device playlists)
     fun renamePlaylist(pid: String, title: String) = queue(Op.Rename(pid, title))
@@ -194,6 +271,7 @@ object Sync {
             ops.forEach { op ->
                 when {
                     op is Op.Add && op.pid == pid && out.none { it.ref == op.t.ref } -> out = out + op.t
+                    op is Op.AddMany && op.pid == pid -> out = (out + op.list).distinctBy { it.ref }
                     op is Op.Remove && op.pid == pid -> out = out.filter { it.ref != op.t.ref || (op.t.setVideoId != null && it.setVideoId != op.t.setVideoId) }
                     op is Op.Move && op.pid == pid -> out = move(out, op.sv, op.before)
                 }
@@ -256,7 +334,7 @@ object Sync {
      */
     private suspend fun giveBack(c: Op.Create) {
         val songs = synchronized(ops) {
-            ops.filterIsInstance<Op.Add>().filter { it.pid == c.id }.map { it.t }.also { ops.removeAll { it.pid == c.id }; pending = ops.size }
+            ops.filter { it.pid == c.id }.flatMap { if (it is Op.Add) listOf(it.t) else (it as? Op.AddMany)?.list.orEmpty() }.also { ops.removeAll { it.pid == c.id }; pending = ops.size }
         }
         withContext(Dispatchers.Main) { com.wetune.Library.keepHere(c.title, songs) }
     }
@@ -369,6 +447,7 @@ object Sync {
                 .put("artists", JSONArray(artists.map { it.json() }))
                 .put("lastPull", lastPull)
                 .put("ops", JSONArray(ops.map { it.json() }))
+                .put("imports", JSONArray(imports.toList().takeLast(200)))
         }
         val tmp = File(file.path + ".tmp")
         tmp.writeText(o.toString())
@@ -383,6 +462,6 @@ object Sync {
         albums = o.optJSONArray("albums").cards()
         artists = o.optJSONArray("artists").cards()
         lastPull = o.optLong("lastPull")
-        synchronized(ops) { ops.clear(); ops += o.optJSONArray("ops").objects().mapNotNull { Op.from(it) }; pending = ops.size }
+        synchronized(ops) { o.optJSONArray("imports")?.let { a -> for (i in 0 until a.length()) imports += a.getString(i) }; ops.clear(); ops += o.optJSONArray("ops").objects().mapNotNull { Op.from(it) }; pending = ops.size }
     }
 }

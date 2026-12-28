@@ -15,13 +15,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -123,7 +121,7 @@ internal fun LoadOverlay(load: MomentLoad, accent: Color, reduced: Boolean, modi
 @Composable
 internal fun Spinner(color: Color, reduced: Boolean, modifier: Modifier, stroke: Dp = 2.dp) {
     val turn = if (reduced) null else rememberInfiniteTransition(label = "spin").animateFloat(0f, 360f, infiniteRepeatable(tween(SPIN_MS, easing = LinearEasing)), label = "spin")
-    Spacer(modifier.drawBehind {
+    Spacer(modifier.graphicsLayer().drawBehind { // its own layer: a turn redraws it alone
         val w = stroke.toPx()
         drawArc(color, (turn?.value ?: 0f) - 90f, 100f, false, Offset(w / 2, w / 2), Size(size.width - w, size.height - w), style = Stroke(w, cap = StrokeCap.Round))
     })

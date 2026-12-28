@@ -54,6 +54,7 @@ internal fun AudioRoom(t: Track, tab: Room2.AudioTab, padTop: Dp, padBottom: Dp,
                 val (outName, outKind) = output(ctx)
                 SettingValueRow(if (outKind in HEADSETS) Icons2.Headphones else Icons2.Phone, "Output", outName) { sheets?.show { OutputSheet() } }
                 quality()
+                EqualizerRow()
                 SettingSwitchRow(Icons2.Volume, "Normalize volume", Settings.normalize, sub = "Every song at the same loudness") { Settings.normalize = it }
                 // the same setting as Settings › Playback (start_at_best_part; PlaybackService seeks a new song to it)
                 SettingSwitchRow(Icons2.BestPart, "Start from best part", Settings.startAtBestPart, sub = "New songs start where people replay most") { Settings.startAtBestPart = it }
@@ -208,7 +209,7 @@ private fun Pipeline(t: Track, ctx: Context, modifier: Modifier) {
         Triple(
             "Processing",
             when { !Settings.normalize -> "Loudness as recorded"; AudioInfo.gainDb < -0.05f -> "Loudness −%.1f dB".format(-AudioInfo.gainDb); else -> "Loudness unchanged" },
-            listOfNotNull(if (Settings.skipSilence) "skipping silence" else null, Playback.speed().takeIf { it != 1f }?.let { "speed ${it}×" }).joinToString(" · ").ifBlank { null },
+            listOfNotNull(com.wetune.EqState.now().takeIf { it.on }?.let { "equalizer: ${it.name}" }, if (Settings.skipSilence) "skipping silence" else null, Playback.speed().takeIf { it != 1f }?.let { "speed ${it}×" }).joinToString(" · ").ifBlank { null },
         ),
         Triple(
             "Output", listOfNotNull(AudioInfo.outEncoding, AudioInfo.outRate.takeIf { it > 0 }?.let { "${AudioInfo.formatKhz(it)} kHz" }).joinToString(" · ").ifBlank { "—" },
@@ -248,7 +249,7 @@ private val DOT = 10.dp
 /** [com.wetune.AudioTrace] with the settings that shape the sound, to the clipboard. The output by its kind only: its name can be a person's. */
 private fun copyAudioLog(ctx: Context) {
     val head = "WeTune ${runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull() ?: "?"}, ${Build.MODEL}, Android ${Build.VERSION.RELEASE}, output ${output(ctx).second ?: "speaker"}\n" +
-        "skip silence ${Settings.skipSilence}, crossfade ${Settings.crossfade} s, best part ${Settings.startAtBestPart}, normalize ${Settings.normalize}, ${AudioInfo.label}, ${AudioInfo.underruns} dropouts, ${AudioInfo.rebuffers} rebuffers\n"
+        "skip silence ${Settings.skipSilence}, crossfade ${Settings.crossfade} s, best part ${Settings.startAtBestPart}, normalize ${Settings.normalize}, equalizer ${com.wetune.EqState.now().let { if (it.on) it.gains else "off" }}, ${AudioInfo.label}, ${AudioInfo.underruns} dropouts, ${AudioInfo.rebuffers} rebuffers\n"
     ctx.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("WeTune audio log", head + com.wetune.AudioTrace.text()))
     com.wetune.toast("Audio log copied")
 }

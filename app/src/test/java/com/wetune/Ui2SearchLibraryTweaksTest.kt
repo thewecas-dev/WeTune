@@ -49,4 +49,15 @@ class Ui2SearchLibraryTweaksTest {
             assertTrue("dark=${c.dark} base=$base tint=$t", EntryLook.inkContrast(f, c) >= EntryLook.MIN_CONTRAST)
         }
     }
+
+    @Test fun entryCountLines() {
+        assertEquals("No liked songs yet", com.wetune.ui2.LibraryGrid.likedLine(0))
+        assertEquals("1,204 songs", com.wetune.ui2.LibraryGrid.likedLine(1204))
+        assertEquals("Nothing downloaded yet", com.wetune.ui2.LibraryGrid.downloadsLine(0, 0))
+        assertEquals("86 songs · 412 MB", com.wetune.ui2.LibraryGrid.downloadsLine(86, 412L shl 20))
+        assertEquals("Nothing played yet", com.wetune.ui2.LibraryGrid.historyLine(0, 0))
+        assertEquals("1 song", com.wetune.ui2.LibraryGrid.historyLine(1, 0))
+        assertEquals("14 songs · 6 opened", com.wetune.ui2.LibraryGrid.historyLine(14, 6))
+        assertEquals("2 opened", com.wetune.ui2.LibraryGrid.historyLine(0, 2))
+    }
 }

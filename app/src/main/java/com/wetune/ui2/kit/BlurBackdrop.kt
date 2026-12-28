@@ -15,8 +15,6 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
@@ -380,7 +378,7 @@ fun BlurBackdrop(haze: Haze?, modifier: Modifier = Modifier, base: Color = Color
             Image(
                 h.image, null,
                 Modifier.fillMaxSize().graphicsLayer { scaleX = HazeMath.ZOOM; scaleY = HazeMath.ZOOM }
-                    .then(if (android.os.Build.VERSION.SDK_INT >= 31) Modifier.blur(NpBackdropStyle.SMOOTH_DP.dp, BlurredEdgeTreatment.Rectangle) else Modifier),
+                    .then(if (android.os.Build.VERSION.SDK_INT >= 31) Modifier.lowBlur(NpBackdropStyle.SMOOTH_DP.dp, SMOOTH_K) else Modifier),
                 contentScale = ContentScale.Crop, colorFilter = SATURATE,
             )
             val veil = remember(h) { Brush.verticalGradient(*NpBackdropStyle.veilStops(h.veilFoot).map { (y, a) -> y to Color.Black.copy(alpha = a) }.toTypedArray()) }
@@ -396,6 +394,7 @@ fun BlurBackdrop(art: String?, modifier: Modifier = Modifier, base: Color = Colo
     BlurBackdrop(rememberHaze(art), modifier, base)
 
 private const val FADE_MS = 400
+private const val SMOOTH_K = 4 // the smoothing pass at 1/4 screen: still twice the 128 px picture's own detail, so its stretch stays smooth
 
 /**
  * [target] fades in over what showed, which stays whole under it until it's covered: a crossfade dims both halfway and the base

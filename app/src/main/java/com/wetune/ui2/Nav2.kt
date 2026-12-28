@@ -8,7 +8,6 @@ import androidx.compose.runtime.setValue
 import com.wetune.ui2.kit.HeldSheet
 import com.wetune.ui2.kit.Ic2
 import com.wetune.ui2.kit.Icons2
-import com.wetune.ui2.kit.SheetScope
 import com.wetune.ui2.kit.Sheets
 
 /** The pages row, in nav order: tab switches slide sideways along it. */
@@ -23,23 +22,33 @@ sealed interface Route2 {
     data class Group(val id: String, val title: String) : Route2 { override val key get() = "group:$id" }
     /**
      * An album, playlist or artist page (CollectionScreen.kt). [origin]: the tile it was opened from, so its
-     * cover grows from there into the header and Back shrinks it home (CoverThread.kt).
+     * cover grows from there into the header and Back shrinks it home (CoverThread.kt). [fromPlayer]: opened from Now Playing, not the page under it.
      */
-    data class Collection(val card: com.wetune.sources.Card, val origin: Origin? = null) : Route2 { override val key get() = "col:${card.browseId}" }
+    data class Collection(val card: com.wetune.sources.Card, val origin: Origin? = null) : Route2 { override val key get() = "col:${card.browseId}"; var fromPlayer = false }
     /** A Home section's "See all": its songs and / or albums, playlists, artists as one page. */
     data class Shelf(val title: String, val tracks: List<com.wetune.sources.Track>, val cards: List<com.wetune.sources.Card>) : Route2 { override val key get() = "shelf:$title:${tracks.size}:${cards.size}" }
     /** A mood or genre (Home's chips, Search's tiles): its own feed, laid out like Home. [art]: the cover the tapped tile showed, the page's top keeps it. */
     data class Mood(val chip: com.wetune.youtube.YouTube.Chip) : Route2 { override val key get() = "mood:${chip.browseId}:${chip.params}" }
-    /** Search's "Moods & genres" See all: every mood and genre YouTube Music offers. */
+    /** Search's "Moods and genres" See all: every mood and genre YouTube Music offers. */
     data object Moods : Route2 { override val key get() = "moods" }
+    /** Your days (DaysPages.kt), opened at the month or year [of]; [at]: the one shown now, kept while the page is in the stack. */
+    data class Month(val of: java.time.YearMonth) : Route2 { override val key get() = "month:$of"; var at by mutableStateOf(of) }
+    data class Year(val of: java.time.Year) : Route2 { override val key get() = "year:$of"; var at by mutableStateOf(of) }
+    /** The 10 most played songs of a month or year (RecapPages.kt). */
+    data class Ten(val of: java.time.temporal.TemporalAccessor) : Route2 { override val key get() = "ten:$of" }
+    /** A month, a year or a day (YearMonth, Year, LocalDate) as a picture to share (DayShare.kt). */
+    data class Share(val of: java.time.temporal.TemporalAccessor) : Route2 { override val key get() = "share:$of" }
     /** YouTube Music sign-in (the old WebView, which carries the cookie logic). */
     data object Login : Route2 { override val key get() = "login" }
-    /** Spotify sign-in (for Canvas), the old WebView. */
+    /** Spotify sign-in (for Canvas and lyrics), the old WebView. */
     data object SpotifyLogin : Route2 { override val key get() = "spotify" }
 }
 
 /** A settings page: plain text on the page colour, nothing for the glass to show through. */
 val Route2.plain: Boolean get() = this is Route2.Group && id in setOf("look", "playback", "account", "storage", "about")
+
+/** Dark in either theme: the cover-coloured collection pages, and the picture to share. */
+val Route2.alwaysDark: Boolean get() = this is Route2.Collection || this is Route2.Share
 
 /**
  * One back stack per tab, so switching tabs keeps each where it was. Plain state, so it's unit-tested.
@@ -51,6 +60,9 @@ class Nav2 {
     /** The shell's sheets; a new shell starts with none held. */
     var sheets = Sheets(); set(v) { field = v; under.clear() }
     private val under = mutableMapOf<Int, HeldSheet>() // the sheet a page was opened from, by the page's depth in the current tab's stack
+
+    /** The home screen widget was tapped: the shell opens Now Playing once there's a song. */
+    var askRoom by mutableStateOf(false)
 
     /** The user went elsewhere: no sheet comes back. */
     fun leave() { under.clear(); sheets.era++ }
@@ -65,7 +77,19 @@ class Nav2 {
     /** The Search page itself, not a page opened from it: only then is the search field open (2026-12-11, the user). */
     val onSearchPage: Boolean get() = tab == Tab2.Search && route is Route2.Root
     fun stack(t: Tab2): List<Route2> = stacks.getValue(t)
+    /** The mood or genre the page on screen was opened in: its own page, or a playlist, album, artist or shelf opened from it. New releases, Charts and Podcasts aren't one. */
+    val genre: com.wetune.youtube.YouTube.Chip? get() {
+        for (r in stacks.getValue(tab).asReversed()) when (r) {
+            is Route2.Mood -> return r.chip.takeIf { linkIcon(it.browseId) === Icons2.Note }
+            is Route2.Collection -> if (r.fromPlayer) return null
+            is Route2.Shelf -> Unit
+            else -> return null
+        }
+        return null
+    }
     val canGoBack: Boolean get() = stacks.getValue(tab).size > 1 || tab != Tab2.Home
+    /** [shown]: the page on screen once a slide has settled. Search's tab was left and is out of sight: its search is cleared (2026-12-27, the user); coming back mid-slide keeps it. */
+    fun searchGone(shown: Route2): Boolean = tab != Tab2.Search && shown == route
 
     enum class Move { Push, Pop, Tab }
     var move by mutableStateOf(Move.Tab); private set

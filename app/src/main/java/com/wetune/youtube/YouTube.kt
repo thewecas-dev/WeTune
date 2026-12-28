@@ -3,6 +3,7 @@ package com.wetune.youtube
 import com.wetune.sources.Card
 import com.wetune.sources.Source
 import com.wetune.sources.Track
+import org.json.JSONArray
 import org.json.JSONObject
 import org.schabi.newpipe.extractor.ServiceList
 import org.schabi.newpipe.extractor.services.youtube.YoutubeJavaScriptPlayerManager
@@ -42,14 +43,14 @@ object YouTube : Source {
     /** "Search instead for …": the params of YouTube's own link, which turn its spelling fix off. */
     private const val EXACT = "QgIIAQ=="
 
-    /** One kind of result only: songs and videos come back as tracks, the rest as cards. [exact]: no spelling fix. */
-    fun searchKind(query: String, kind: String, exact: Boolean = false): Items {
+    /** One kind of result only: songs and videos come back as tracks, the rest as cards. [exact]: no spelling fix; [anonymous]: see [InnerTube.post]. */
+    fun searchKind(query: String, kind: String, exact: Boolean = false, anonymous: Boolean = false): Items {
         val filter = SearchFilters.getValue(kind)
         // params are a protobuf message, and protobuf messages merge by concatenation: filter + "no spelling fix"
         val params = if (!exact) filter else java.util.Base64.getEncoder().encodeToString(
             java.util.Base64.getDecoder().decode(filter) + java.util.Base64.getDecoder().decode(EXACT)
         )
-        return items(InnerTube.post("search", JSONObject().put("query", query).put("params", params)))
+        return items(InnerTube.post("search", JSONObject().put("query", query).put("params", params), anonymous = anonymous))
     }
 
     /**
@@ -148,23 +149,30 @@ object YouTube : Source {
             tracks += items(more).tracks
             token = continuation(more)
         }
+        return pageOf(card, root, tracks)
+    }
+
+    /** The page in [root], whose [tracks] are read already. An album's rows carry no picture: its songs take the album's. */
+    internal fun pageOf(card: Card, root: JSONObject, tracks: List<Track>): Page {
         val isAlbum = card.browseId.startsWith("MPRE")
         val fallbackArtist = subtitleArtist(card.subtitle)
         val sub = findFirst(root, "subscribeButtonRenderer") as? JSONObject
         val header = listOf("musicResponsiveHeaderRenderer", "musicImmersiveHeaderRenderer", "musicVisualHeaderRenderer", "musicDetailHeaderRenderer")
-            .firstNotNullOfOrNull { findFirst(root, it) }
+            .firstNotNullOfOrNull { findFirst(root, it) as? JSONObject }
+        // the page's own artwork, for pages opened from a link that carried none (Go to album / artist); not the artist's small photo beside it
+        val art = header?.let { thumbnail(it.opt("thumbnail") ?: it) }
         return Page(
             tracks.distinctBy { it.id }.map {
                 it.copy(
-                    art = it.art ?: card.art,
+                    art = it.art ?: card.art ?: art,
                     artist = it.artist.ifEmpty { fallbackArtist },
                     album = it.album.ifEmpty { if (isAlbum) card.title else "" },
+                    no = if (isAlbum) it.no else 0, // elsewhere it's the place in that list
                 )
             },
             sections(root).filter { it.cards.isNotEmpty() },
             ((findFirst(findFirst(root, "likeEndpoint"), "target") as? JSONObject)?.optString("playlistId")?.ifEmpty { null }),
-            // the page's own artwork, for pages opened from a link that carried none (Go to album / artist)
-            header?.let(::thumbnail),
+            art,
             sub?.takeIf { it.has("subscribed") }?.optBoolean("subscribed"),
             sub?.optString("channelId")?.ifEmpty { null },
             if (card.browseId.startsWith("UC")) about(root) else null,
@@ -211,6 +219,10 @@ object YouTube : Source {
         return if (name.isEmpty()) emptyList() else search(name).filter { it.artist.contains(name, ignoreCase = true) }
     }
 
+    /** Blocking. The covers of songs [ids] (at most ~50), by id. */
+    fun arts(ids: List<String>): Map<String, String> = artsOf(InnerTube.post("music/get_queue", JSONObject().put("videoIds", JSONArray(ids)), anonymous = true))
+    internal fun artsOf(root: JSONObject): Map<String, String> = items(root, setOf(PANEL)).tracks.mapNotNull { t -> t.art?.let { t.ref to it } }.toMap()
+
     /** Blocking. The artist and album pages song [videoId] links to (for "Go to artist / album"). */
     fun links(videoId: String): List<Card> {
         val r = InnerTube.post("next", JSONObject().put("videoId", videoId).put("isAudioOnly", true))
@@ -225,7 +237,8 @@ object YouTube : Source {
     fun videoType(videoId: String): String? =
         findFirst(InnerTube.post("next", JSONObject().put("videoId", videoId).put("isAudioOnly", true)), "musicVideoType") as? String
 
-    data class PlayerInfo(val loudnessDb: Double?, val trackingUrl: String?)
+    /** [type]: as [videoType]. */
+    data class PlayerInfo(val loudnessDb: Double?, val trackingUrl: String?, val type: String?)
 
     fun playerInfo(videoId: String): PlayerInfo {
         // Without the player JS signature timestamp YouTube answers UNPLAYABLE with no tracking/loudness data.
@@ -237,7 +250,7 @@ object YouTube : Source {
         val audio = r.optJSONObject("playerConfig")?.optJSONObject("audioConfig")
         val db = audio?.takeIf { it.has("loudnessDb") }?.optDouble("loudnessDb")
         val url = r.optJSONObject("playbackTracking")?.optJSONObject("videostatsPlaybackUrl")?.optString("baseUrl")?.ifEmpty { null }
-        return PlayerInfo(db, url)
+        return PlayerInfo(db, url, r.optJSONObject("videoDetails")?.optString("musicVideoType")?.ifEmpty { null })
     }
 
     /** NewPipe first (it deciphers web streams); when YouTube breaks it, YouTube's own VR-client player answer. */

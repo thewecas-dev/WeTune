@@ -44,6 +44,7 @@ object Subsonic : Source {
                     album = s.optString("album"),
                     art = s.optString("coverArt").ifEmpty { null }?.let { url("getCoverArt", "id=${it.urlEncode()}&size=500") },
                     durationMs = s.optLong("duration") * 1000,
+                    no = s.optInt("track").let { if (it > 0) s.optInt("discNumber") * 1000 + it else 0 },
                 )
             }
 

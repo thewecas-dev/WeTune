@@ -19,6 +19,7 @@ data class Track(
     val setVideoId: String? = null, // YouTube playlist entry id, needed to remove it from a playlist
     val views: String = "", // "12M views", as a search result gives it (not saved)
     val artists: List<Artist> = emptyList(), // every artist in order, with pages (YouTube); [artist] is their names joined
+    val no: Int = 0, // its number on [album] (disc x 1000 + track where discs are known); 0: not known
 ) {
     val id: String get() = "$source:$ref"
 
@@ -31,6 +32,7 @@ data class Track(
     fun toJson(): JSONObject = JSONObject()
         .put("source", source).put("ref", ref).put("title", title).put("artist", artist)
         .put("album", album).put("art", art).put("durationMs", durationMs)
+        .apply { if (no > 0) put("no", no) }
         .apply { if (artists.isNotEmpty()) put("artists", JSONArray(artists.map { JSONObject().put("name", it.name).put("id", it.browseId) })) }
 
     companion object {
@@ -43,6 +45,7 @@ data class Track(
             art = if (o.isNull("art")) null else o.optString("art").ifEmpty { null },
             durationMs = o.optLong("durationMs"),
             artists = o.optJSONArray("artists").objects().map { Artist(it.optString("name"), it.optString("id").ifEmpty { null }) },
+            no = o.optInt("no"),
         )
     }
 }

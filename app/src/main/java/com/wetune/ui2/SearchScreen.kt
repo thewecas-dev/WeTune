@@ -81,6 +81,34 @@ object SearchSections {
     private fun keyOf(x: Any): Any = when (x) { is Track -> x.id; is Card -> x.browseId; else -> x }
 }
 
+/** The moods and genres a search names, from the saved list. Pure, so it's tested. */
+internal object MoodMatch {
+    // words that say nothing about which mood is meant
+    private val FILLER = setOf("the", "a", "an", "and", "of", "for", "best", "top", "new", "hits", "song", "songs", "music", "playlist", "mix")
+    // other everyday names for YouTube's moods
+    private val ALSO = mapOf("rnb" to "rb", "edm" to "electronic", "rap" to "hiphop", "bollywood" to "hindi", "gym" to "workout", "romantic" to "romance", "study" to "focus")
+
+    private fun words(s: String): List<String> = java.text.Normalizer.normalize(s.lowercase(), java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{Mn}"), "").split(Regex("[^\\p{L}\\p{N}\\p{M}]+")).filter { it.isNotEmpty() }
+
+    /** The one the search spells out first, then those it names in part. */
+    fun of(q: String, moods: List<YouTube.Chip>): List<YouTube.Chip> {
+        val asked = words(q)
+        val name = asked.joinToString("") // "hiphop", "hip hop" and "Hip-hop" are one
+        val exact = moods.filter { name.isNotEmpty() && words(it.title).joinToString("") == name }
+        val wanted = asked.filter { it !in FILLER }.map { ALSO[it] ?: it }
+        if (wanted.isEmpty()) return exact.take(1)
+        return (exact.take(1) + moods.mapNotNull { m ->
+            val title = words(m.title)
+            val has = title + title.zipWithNext { a, b -> a + b } // "hiphop" is in "Desi hip-hop"
+            // every word asked for: "party all night" is a song, "party songs" a mood
+            val whole = wanted.count { it in has }
+            if (wanted.all { w -> w in has || (w.length >= 3 && has.any { it.startsWith(w) }) }) m to whole else null
+        }.sortedByDescending { it.second }.map { it.first }).distinctBy { it.title }.take(MAX)
+    }
+    const val MAX = 4 // two lines of tiles
+}
+
 /** YouTube Music's live suggestions for what's typed: the phrases, then the songs, artists and albums. Blocking. */
 private fun suggest(q: String): Pair<List<String>, List<Any>> {
     // shortcut: the suggestion endpoint is called from here, not youtube/*; move it there in phase 9
@@ -106,10 +134,21 @@ fun SearchPage(list: LazyListState, page: PaddingValues, shell: ShellState, onOp
     }
 }
 
-/** Explore's buttons and every mood & genre: asked once a run, kept for the next visit (empty until they arrive, or offline). */
-private object SearchFeed {
+/** Explore's buttons and every mood & genre: asked once a run, kept for the next visit (empty until they arrive); the moods are saved for the next run and for offline. */
+internal object SearchFeed {
+    private val prefs by lazy { com.wetune.App.ctx.getSharedPreferences("moods", android.content.Context.MODE_PRIVATE) }
+    private var asked = false // the moods, this run
     var links by mutableStateOf<List<YouTube.Chip>>(emptyList())
-    var moods by mutableStateOf<List<Pair<String, List<YouTube.Chip>>>>(emptyList())
+    var moods by mutableStateOf(MoodList.read(prefs.getString("all", "").orEmpty())); private set
+    val all: List<YouTube.Chip> get() = moods.flatMap { it.second }
+    /** Blocking. */
+    fun loadMoods() {
+        if (asked) return
+        val new = YouTube.moodGroups()
+        if (new.isEmpty()) return // an odd answer never empties the saved list
+        asked = true; moods = new
+        prefs.edit().putString("all", MoodList.write(new)).apply()
+    }
     /** Each Explore page's first covers, by its browse id (none for Moods & genres: it has no covers). */
     val covers = mutableStateMapOf<String, List<String>>()
     suspend fun load() = withContext(Dispatchers.IO) {
@@ -120,9 +159,16 @@ private object SearchFeed {
                     launch { runCatching { YouTube.feed(l) }.onSuccess { covers[l.browseId] = ExploreLook.covers(it) } } // what its page loads
                 }
             }
-            if (moods.isEmpty()) launch { runCatching { YouTube.moodGroups() }.onSuccess { moods = it } }
+            launch { runCatching { loadMoods() } }
         }
     }
+}
+
+/** The saved moods list: a line per mood, its group first. Pure, so it's tested. */
+internal object MoodList {
+    fun write(groups: List<Pair<String, List<YouTube.Chip>>>): String = groups.flatMap { (g, cs) -> cs.map { listOf(g, it.browseId, it.params, it.title).joinToString("\t") } }.joinToString("\n")
+    fun read(s: String): List<Pair<String, List<YouTube.Chip>>> =
+        s.lines().map { it.split('\t') }.filter { it.size == 4 }.groupBy({ it[0] }, { YouTube.Chip(it[3], it[2], it[1]) }).toList()
 }
 
 private const val MOODS_ID = "FEmusic_moods_and_genres"
@@ -164,7 +210,7 @@ private const val MOODS_SHOWN = 8
 
 /**
  * Nothing typed (2026-12-12, the user), the same focused or not: your recent searches (× removes one, Clear all), YouTube
- * Music's Explore buttons (New releases, Charts, Moods & genres, Podcasts) as a 2 × 2 grid, the top moods and genres
+ * Music's Explore buttons (New releases, Charts, Moods and genres, Podcasts) as a 2 × 2 grid, the top moods and genres
  * as a two-column grid of gradient tiles (the explore cards are plain, with covers) with See all, then your recently played songs. Both grids share the 16 inset and 12 gap.
  */
 @Composable
@@ -177,7 +223,7 @@ private fun SearchEmpty(list: LazyListState, pad: PaddingValues, submit: (String
     LaunchedEffect(Unit) { SearchFeed.load() }
     val links = SearchFeed.links
     // offline or not in yet: Home's own chips, so the strip is rarely empty
-    val moods = SearchFeed.moods.flatMap { it.second }.ifEmpty { HomeFeed.chips }
+    val moods = SearchFeed.all.ifEmpty { HomeFeed.chips }
     LazyColumn(Modifier.fillMaxSize(), list, pad) {
         item("head") { SearchHead() }
         if (words.isNotEmpty() || picks.isNotEmpty()) item("recent") { SectionHeader("Recent searches", action = "Clear all", onAction = { Settings.recentSearches = ""; Settings.searchPicks = "" }) }
@@ -200,13 +246,13 @@ private fun SearchEmpty(list: LazyListState, pad: PaddingValues, submit: (String
         // the top moods and genres: a two-column grid of gradient tiles under the explore grid's columns (See all has every one)
         if (moods.isNotEmpty()) item("moods") {
             Column(Modifier.padding(top = Space2.l)) {
-                SectionHeader("Moods & genres", action = null, trailing = { TextButton2("See all", color = c.text2) { onPush(Route2.Moods) } })
+                SectionHeader("Moods and genres", action = null, trailing = { TextButton2("See all", color = c.text2) { onPush(Route2.Moods) } })
                 Grid2(moods.take(MOODS_SHOWN)) { m, mod -> MoodTile(m, mod) { onPush(Route2.Mood(m)) } }
             }
         }
         if (played.isNotEmpty()) {
             item("played") { SectionHeader("Recently played", Modifier.padding(top = Space2.l), onAction = { onPush(Route2.Group("history", "History")) }.takeIf { played.size > PLAYED }) }
-            itemsIndexed(played.take(PLAYED), key = { i, t -> "h:$i:${t.id}" }) { i, t -> SongRow(t, playing = Playback.current?.id == t.id) { Playback.play(played, i, "Playlist" to "Recently played") } }
+            itemsIndexed(played.take(PLAYED), key = { i, t -> "h:$i:${t.id}" }, contentType = { _, _ -> "song" }) { i, t -> SongRow(t, playing = Playback.current?.id == t.id) { Playback.play(played, i, "Playlist" to "Recently played") } }
         }
     }
 }
@@ -318,7 +364,7 @@ internal fun MoodTile(m: YouTube.Chip, modifier: Modifier = Modifier, onClick: (
 internal val MOOD_GLYPH = 40.dp
 internal const val MOOD_GLYPH_ALPHA = 0.22f
 
-/** Moods & genres, all of them (Search's See all): each group under its title, two tiles a line. */
+/** Moods and genres, all of them (Search's See all): each group under its title, two tiles a line. */
 @Composable
 fun MoodsPage(list: LazyListState, pad: PaddingValues, onPush: (Route2) -> Unit) {
     var attempt by remember { mutableIntStateOf(0) }
@@ -326,13 +372,13 @@ fun MoodsPage(list: LazyListState, pad: PaddingValues, onPush: (Route2) -> Unit)
     LaunchedEffect(attempt) {
         if (SearchFeed.moods.isNotEmpty()) return@LaunchedEffect
         error = null
-        runCatching { withContext(Dispatchers.IO) { YouTube.moodGroups() } }.onSuccess { SearchFeed.moods = it }.onFailure { error = it.message ?: "Couldn't load" }
+        runCatching { withContext(Dispatchers.IO) { SearchFeed.loadMoods() } }.onFailure { error = it.message ?: "Couldn't load" }
     }
     val groups = SearchFeed.moods
     val wall = groups.flatMap { it.second }.ifEmpty { HomeFeed.chips }
     LazyColumn(Modifier.fillMaxSize(), list, pad) {
         item(BROWSE_HEAD) {
-            BrowseHero(list, pad.calculateTopPadding(), "Moods & genres", linkIcon("FEmusic_moods_and_genres"), null, wall.size) { i, size -> MoodWallTile(i?.let(wall::getOrNull), size) }
+            BrowseHero(list, pad.calculateTopPadding(), "Moods and genres", linkIcon("FEmusic_moods_and_genres"), null, wall.size) { i, size -> MoodWallTile(i?.let(wall::getOrNull), size) }
         }
         when {
             groups.isEmpty() && error != null -> item("err") { Note("Couldn't load moods & genres", error.orEmpty(), action = "Try again") { attempt++ } }
@@ -344,7 +390,7 @@ fun MoodsPage(list: LazyListState, pad: PaddingValues, onPush: (Route2) -> Unit)
             }
         }
         groups.forEachIndexed { g, (title, chips) ->
-            item("g$g") { SectionHeader(title.ifBlank { "Moods & genres" }, skeletonIn().padding(top = if (g > 0) Space2.l else 0.dp), action = null) }
+            item("g$g") { SectionHeader(title.ifBlank { "Moods and genres" }, skeletonIn().padding(top = if (g > 0) Space2.l else 0.dp), action = null) }
             items(chips.chunked(2), key = { "m:$g:${it.first().params}" }) { pair ->
                 Row(skeletonIn().padding(horizontal = Space2.gutter, vertical = Space2.m / 2), horizontalArrangement = Arrangement.spacedBy(Space2.m)) { // Search's grid: 12 apart both ways
                     pair.forEach { m -> MoodTile(m, Modifier.weight(1f)) { onPush(Route2.Mood(m)) } }
@@ -394,7 +440,7 @@ private fun Suggestions(q: String, list: LazyListState, pad: PaddingValues, onFi
         }
         items(things.take(5), key = { "t:${com.wetune.recentKey(it)}" }) { x ->
             when (x) {
-                is Track -> SongRow(x) { Settings.addPick(x); Playback.play(listOf(x)) }
+                is Track -> SongRow(x) { Settings.addPick(x); Playback.playSong(x) }
                 is Card -> CollectionRow(x.art, x.title, Kinds.line(x.subtitle), round = Kinds.artist(x), thread = x.browseId) { Settings.addPick(x); openOrPlay(x) { open.row(it) } }
             }
         }
@@ -418,6 +464,8 @@ private fun SearchResults(q: String, list: LazyListState, pad: PaddingValues, sh
     // top, YouTube's spelling fix, and each kind; one request per kind, all at once. Kept in the shell by query, so
     // coming Back from a page opened here shows the same results (and scroll) without asking again.
     val got = shell.results?.takeIf { it.first == q }?.second
+    // by the list as it was when the results came, so nothing moves under them; with the spelling YouTube fixed
+    val moods = remember(got) { MoodMatch.of(got?.second?.takeIf { !exact } ?: q, SearchFeed.all.ifEmpty { HomeFeed.chips }) }
     LaunchedEffect(q, attempt, exact) {
         if (got != null && attempt == 0 && !exact) return@LaunchedEffect
         error = null
@@ -461,10 +509,17 @@ private fun SearchResults(q: String, list: LazyListState, pad: PaddingValues, sh
             if (only.isEmpty()) item("none") { Note("No ${SearchSections.FILTERS[filter].lowercase()} for “$q”", "Try another spelling, or All.") }
             if (kind == "videos") items(only.filterIsInstance<Track>(), key = { "v:${it.id}" }) { v ->
                 VideoTile(v.art, v.title, v.artist, skeletonIn().padding(horizontal = Space2.gutter, vertical = Space2.s)) { pick(v) }
-            } else itemsIndexed(only, key = { i, x -> "k:$i:${com.wetune.recentKey(x)}" }) { i, x -> Box(skeletonIn()) { ResultRow(x, only, i, ::pick) } }
+            } else itemsIndexed(only, key = { i, x -> "k:$i:${com.wetune.recentKey(x)}" }, contentType = { _, _ -> "result" }) { i, x -> Box(skeletonIn()) { ResultRow(x, ::pick) } }
             return@LazyColumn
         }
-        if (top == null && byKind.values.all { it.isEmpty() }) item("none") { Note("Nothing found for “$q”", "Check the spelling, or try fewer words.") }
+        // the moods and genres the search names, under the songs, one or many (2026-12-28, the user)
+        fun named() { if (moods.isNotEmpty()) item("moods") {
+            Column(skeletonIn().padding(top = Space2.l)) {
+                SectionHeader("Moods and genres", action = null)
+                Grid2(moods) { m, mod -> MoodTile(m, mod) { onPush(Route2.Mood(m)) } } // one alone keeps its half, as in every grid (2026-12-28, the user)
+            }
+        } }
+        if (top == null && moods.isEmpty() && byKind.values.all { it.isEmpty() }) item("none") { Note("Nothing found for “$q”", "Check the spelling, or try fewer words.") }
         top?.let { x ->
             item("top") {
                 val sheets = LocalSheets.current
@@ -473,12 +528,14 @@ private fun SearchResults(q: String, list: LazyListState, pad: PaddingValues, sh
                 else Box(skeletonIn()) { TopCard(x as Card) { Settings.addPick(x); openOrPlay(x) { open.tile(it, hero) } } }
             }
         }
-        SearchSections.of(top, byKind).forEach { (k, xs) ->
+        val shelves = SearchSections.of(top, byKind)
+        if (shelves.firstOrNull()?.first != "songs") named()
+        shelves.forEach { (k, xs) ->
             val title = k.replaceFirstChar { it.uppercase() }
             val all = { setFilter(SearchSections.FILTERS.indexOf(title)) }
             item("h:$k") { SectionHeader(title, skeletonIn().padding(top = Space2.l), onAction = all) }
             when (k) {
-                "songs" -> itemsIndexed(xs.take(4), key = { i, x -> "s:$i:${com.wetune.recentKey(x)}" }) { i, x -> Box(skeletonIn()) { ResultRow(x, xs, i, ::pick) } }
+                "songs" -> itemsIndexed(xs.take(4), key = { i, x -> "s:$i:${com.wetune.recentKey(x)}" }) { i, x -> Box(skeletonIn()) { ResultRow(x, ::pick) } }
                 "videos" -> item("r:$k") {
                     LazyRow(contentPadding = PaddingValues(horizontal = Space2.gutter), horizontalArrangement = Arrangement.spacedBy(Space2.m)) {
                         items(xs.filterIsInstance<Track>(), key = { it.id }) { v -> VideoTile(v.art, v.title, v.artist) { pick(v) } }
@@ -486,18 +543,18 @@ private fun SearchResults(q: String, list: LazyListState, pad: PaddingValues, sh
                 }
                 else -> item("r:$k") { CardShelf(xs.filterIsInstance<Card>(), { card, size, corner -> Settings.addPick(card); open(card, size, corner) }) }
             }
+            if (k == "songs") named()
         }
     }
 }
 
-/** A result as a row: songs play (with the rest of the list after them), the rest open. */
+/** A result as a row: songs play on their own ([Playback.playSong]), the rest open. */
 @Composable
-private fun ResultRow(x: Any, all: List<Any>, i: Int, pick: (Any) -> Unit) {
+private fun ResultRow(x: Any, pick: (Any) -> Unit) {
     when (x) {
         is Track -> SongRow(x, playing = Playback.current?.id == x.id) {
             Settings.addPick(x)
-            val songs = all.filterIsInstance<Track>()
-            Playback.play(songs, songs.indexOf(x).coerceAtLeast(0))
+            Playback.playSong(x)
         }
         is Card -> CollectionRow(x.art, x.title, Kinds.line(x.subtitle), round = Kinds.artist(x), thread = x.browseId) { pick(x) }
     }
@@ -520,7 +577,7 @@ private fun TopCard(x: Card, onClick: () -> Unit) {
                 com.wetune.appScope.launch {
                     val songs = withContext(Dispatchers.IO) { runCatching { YouTube.page(x, maxPages = 1).tracks }.getOrDefault(emptyList()) }
                     loading = false
-                    if (songs.isNotEmpty()) Playback.play(songs, 0, SearchSections.label(x) to x.title) else toasts.show("Couldn't play ${x.title}")
+                    if (songs.isNotEmpty()) Playback.play(songs, 0, SearchSections.label(x) to x.title, genre = null) else toasts.show("Couldn't play ${x.title}")
                 }
             }
         }

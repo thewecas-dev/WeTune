@@ -1,0 +1,5 @@
+# WeTune's own code, compiled ahead of time on install (profileinstaller writes it): no JIT warm-up jank in the first
+# scrolls after an install or update. The libraries (Compose, Coil, Media3…) ship their own profiles.
+# shortcut: every app method, not a recorded journey; record one with a Macrobenchmark module when a test device is free.
+HSPLcom/wetune/**->**(**)**
+Lcom/wetune/**;

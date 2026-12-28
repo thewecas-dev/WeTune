@@ -19,7 +19,7 @@ object Local : Source {
             throw IOException("Allow music access in Android settings to see songs on this device")
         }
         val uri = Media.EXTERNAL_CONTENT_URI
-        val cols = arrayOf(Media._ID, Media.TITLE, Media.ARTIST, Media.ALBUM, Media.ALBUM_ID, Media.DURATION)
+        val cols = arrayOf(Media._ID, Media.TITLE, Media.ARTIST, Media.ALBUM, Media.ALBUM_ID, Media.DURATION, Media.TRACK)
         return ctx.contentResolver.query(uri, cols, "${Media.IS_MUSIC} != 0", null, "${Media.TITLE} COLLATE NOCASE")?.use { c ->
             buildList {
                 while (c.moveToNext()) add(
@@ -31,6 +31,7 @@ object Local : Source {
                         album = c.getString(3).orEmpty(),
                         art = "content://media/external/audio/albumart/${c.getLong(4)}",
                         durationMs = c.getLong(5),
+                        no = c.getInt(6),
                     )
                 )
             }

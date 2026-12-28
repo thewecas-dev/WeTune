@@ -7,4 +7,5 @@
     <include domain="sharedpref" path="pins.xml" />
     <include domain="file" path="library.json" />
     <include domain="file" path="sync.json" />
+    <include domain="file" path="plays.log" />
 </full-backup-content>

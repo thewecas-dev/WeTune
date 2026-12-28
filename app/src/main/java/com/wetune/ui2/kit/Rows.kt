@@ -3,7 +3,6 @@ package com.wetune.ui2.kit
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
@@ -23,7 +22,6 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
@@ -79,11 +77,11 @@ object Swipe {
 
 /**
  * The 64 dp row every list uses. Press: 97% plus a Raised wash 8 in from the sides at corner 16; [lifted]: the wash
- * always, at 102% (dragging). Disabled: 38%, not tappable. [pressed] forces the look (the Kit shows states still).
+ * always, at 102% (dragging). [marked]: a soft fill in the wash's shape (the Queue's playing song). Disabled: 38%, not tappable. [pressed] forces the look (the Kit shows states still).
  */
 @Composable
 fun Row2(
-    label: String, modifier: Modifier = Modifier, enabled: Boolean = true, pressed: Boolean? = null, lifted: Boolean = false,
+    label: String, modifier: Modifier = Modifier, enabled: Boolean = true, pressed: Boolean? = null, lifted: Boolean = false, marked: Boolean = false,
     onLongClick: (() -> Unit)? = null, onClick: (() -> Unit)? = null, tall: Boolean = false, content: @Composable RowScope.() -> Unit, // [tall]: grows with a second line of [RowText]'s sub
 ) {
     val c = T2.c
@@ -96,10 +94,10 @@ fun Row2(
         modifier.fillMaxWidth().then(if (tall) Modifier.heightIn(min = Space2.row) else Modifier.height(Space2.row))
             .graphicsLayer { scaleX = s; scaleY = s; alpha = if (enabled) 1f else Alpha2.DISABLED }
             .drawBehind {
-                if (wash > 0f) {
-                    val i = RowDims.WASH_INSET.toPx()
-                    drawRoundRect(press.copy(alpha = press.alpha * wash), Offset(i, 0f), Size(size.width - 2 * i, size.height), CornerRadius(RowDims.WASH_CORNER.toPx()))
-                }
+                val i = RowDims.WASH_INSET.toPx()
+                fun fill(color: Color) = drawRoundRect(color, Offset(i, 0f), Size(size.width - 2 * i, size.height), CornerRadius(RowDims.WASH_CORNER.toPx()))
+                if (marked) fill(c.fill)
+                if (wash > 0f) fill(press.copy(alpha = press.alpha * wash))
             }
             .tap(source, label, enabled, onLongClick = onLongClick, onClick = onClick)
             .padding(start = Space2.gutter, end = Space2.xs),
@@ -304,7 +302,7 @@ fun SettingValueRow(ic: Ic2, title: String, value: String, modifier: Modifier = 
     }
 }
 
-/** Song sheet, ⋯ menus, the You sheet's shortcuts. Red only for the destructive one. */
+/** Song sheet, ⋯ menus. Red only for the destructive one. */
 @Composable
 fun MenuRow2(ic: Ic2?, label: String, sub: String? = null, modifier: Modifier = Modifier, destructive: Boolean = false, enabled: Boolean = true, pressed: Boolean? = null, onClick: () -> Unit) {
     val c = T2.c
@@ -370,7 +368,8 @@ object EqBars {
     @Composable
     fun Bars(tint: Color, size: Dp = Ctl.TINY) {
         DisposableEffect(Unit) { shown++; onDispose { shown-- } }
-        Spacer(Modifier.size(size).drawBehind {
+        // its own layer: each frame redraws the bars alone, never the page round them (a page is the glass's backdrop: it re-blurred every frame a song played)
+        Spacer(Modifier.size(size).graphicsLayer().drawBehind {
             val u = this.size.width / 24f
             val w = Ic2.STROKE.dp.toPx() // the hand-drawn set's line weight
             val ph = phase?.value
@@ -387,7 +386,7 @@ object EqBars {
 @Composable
 internal fun swipeBase(destructive: Boolean): Color {
     val c = T2.c
-    val tint = (LocalFrostTint.current() ?: c.raised).copy(alpha = 1f)
+    val tint = (com.wetune.ui2.Tint.calm(LocalFrostTint.current(), c.frost) ?: c.raised).copy(alpha = 1f)
     return if (destructive) androidx.compose.ui.graphics.lerp(c.liked, tint, 0.3f) else tint
 }
 

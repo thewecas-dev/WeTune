@@ -4,7 +4,6 @@ import android.os.Build
 import android.view.RoundedCorner
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicText
@@ -18,8 +17,6 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 
 import androidx.compose.ui.unit.dp
 import com.wetune.Settings
@@ -99,7 +96,7 @@ fun ScreenCornerPicker(onClose: () -> Unit) {
             Spacer(Modifier.height(Space2.m))
             val range = 8f..72f
             com.wetune.ui2.kit.Line2(
-                (v - range.start) / (range.endInclusive - range.start), c.text, c.text.copy(alpha = Alpha2.NEUTRAL_TRACK), Modifier.fillMaxWidth(),
+                (v - range.start) / (range.endInclusive - range.start), androidx.compose.ui.graphics.SolidColor(c.text), c.text.copy(alpha = Alpha2.NEUTRAL_TRACK), Modifier.fillMaxWidth(),
                 label = "Screen corner ${v.roundToInt()} dp", onChange = { v = (range.start + it * (range.endInclusive - range.start)).roundToInt().toFloat() },
             )
             Spacer(Modifier.height(Space2.s))

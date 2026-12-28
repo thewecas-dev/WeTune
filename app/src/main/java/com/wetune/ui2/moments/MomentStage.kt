@@ -1,40 +1,26 @@
 package com.wetune.ui2.moments
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,9 +36,9 @@ import com.wetune.ui2.np.LyricPick
 import com.wetune.ui2.np.LyricRoll
 import com.wetune.ui2.np.SungText
 import com.wetune.ui2.np.blurOthers
+import com.wetune.ui2.np.englishBrush
 import com.wetune.ui2.np.lyricLayer
 import com.wetune.ui2.np.softLine
-import com.wetune.Playback
 
 /** A moment's colours from its cover: [tint] the frost's and Play's, [accent] the sung words and the seek line, [field] the lyric's ground. */
 class MomentTone(val tint: Color, val accent: Color, val field: Color)
@@ -62,7 +48,7 @@ internal fun rememberMomentTone(art: String?): MomentTone {
     val ctx = LocalContext.current
     val tone by produceState(com.wetune.ui.CoverTone.cached(art), art) { value = com.wetune.ui.CoverTone.of(ctx, art) }
     return remember(tone) {
-        tone?.let { MomentTone(Accent2.page(Accent2.hue(it), dark = true), Accent2.ofCover(it, dark = true) ?: Dark2.text, Accent2.field(it, dark = true)) }
+        tone?.let { MomentTone(Accent2.pageOf(it, dark = true), Accent2.ofCover(it, dark = true) ?: Dark2.text, Accent2.field(it, dark = true)) }
             ?: MomentTone(Dark2.bg, Dark2.text, Dark2.surface)
     }
 }
@@ -93,7 +79,7 @@ internal fun MomentStage(m: Moment, d: Details?, p: Preview?, tone: MomentTone, 
         // [baseBd]: the ground alone is the frost's backdrop (a music video: its still field under the panes, never the video)
         Box(Modifier.matchParentSize().then(if (baseBd != null) Modifier.backdropSource(baseBd) else Modifier)) {
             // drawn at once, never black: the cover's colour, and a tiny blurred decode of the cover (cached, instant) under whatever loads
-            BareArt(art, Modifier.matchParentSize().blur(48.dp, BlurredEdgeTreatment.Rectangle), small = true)
+            BareArt(art, Modifier.matchParentSize().lowBlur(48.dp), small = true)
             when (kind) {
                 Kind.Lyric, Kind.Video -> BlurField(art, tone.field)
                 Kind.Cover -> if (big) BlurField(art, tone.field) else BareArt(art, Modifier.matchParentSize())
@@ -139,12 +125,12 @@ internal fun MomentStage(m: Moment, d: Details?, p: Preview?, tone: MomentTone, 
 internal val LYRIC_COVER = 96.dp
 internal val LYRIC_COVER_BIG = 120.dp
 
-private val Shade = Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.28f), 0.18f to Color.Transparent, 0.6f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.3f))
+internal val Shade = Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.28f), 0.18f to Color.Transparent, 0.6f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.3f))
 
 /** The cover blurred, under the cover's colour: the ground of the lyric and the video. Drawn once, never per frame. */
 @Composable
-private fun BlurField(art: String?, field: Color) = Box(Modifier.fillMaxSize()) {
-    if (Glass2.FROST) BareArt(art, Modifier.matchParentSize().blur(48.dp, BlurredEdgeTreatment.Rectangle))
+internal fun BlurField(art: String?, field: Color) = Box(Modifier.fillMaxSize()) {
+    if (Glass2.FROST) BareArt(art, Modifier.matchParentSize().lowBlur(48.dp))
     val a = if (Glass2.FROST) 0.45f else 0.9f
     Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(field.copy(alpha = a), Dark2.bg.copy(alpha = 0.8f)))))
 }
@@ -250,16 +236,24 @@ private fun LyricBlock(d: Details?, p: Preview, accent: Color, big: Boolean, mod
     val align = if (big) androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start
     fun next(i: Int) = lines.getOrNull(i + 1)?.ms ?: (lines[i].ms + 4_000)
     val gap = if (big) Space2.l else Space2.gutter
+    // Romanize and Translate, as in Now Playing's line; the card has no room for the English
+    val all = d?.lines.orEmpty()
+    val japanese = remember(all) { com.wetune.ui.player.japaneseSong(all) }
+    val said = shown.map { i -> key(i) { if (com.wetune.Settings.lyricsRoman) remember(lines[i], com.wetune.Settings.romanKeep, japanese) { com.wetune.ui.player.romanLine(lines[i], japanese) } ?: lines[i] else lines[i] } }
+    val tr = com.wetune.translationOf(all, big && com.wetune.Translate.inline, ask = false) as? com.wetune.Translate.State.Done
+    val english = remember(all, tr) { tr?.let { all.zip(it.lines).toMap() }.orEmpty() }
     Layout(
         {
-            for (i in shown) key(i) {
-                val line = lines[i]
+            shown.forEachIndexed { n, i -> key(i) { Column(Modifier.fillMaxWidth().lyricLayer(big, blurs, if (blurred) softLine(lines, i, current, together) else null) { kotlin.math.abs(i - roll.at.value) }) {
+                val line = said[n]
                 val sp = MomentPick.lyricSp(line.text)
+                val look = if (i in together) LyricPick.Look.Now else LyricPick.look(i, current, true)
                 SungText(
-                    line, next(i), if (i in together) LyricPick.Look.Now else LyricPick.look(i, current, true), LyricType.copy(fontSize = sp.sp, lineHeight = (sp * 1.3f).sp, textAlign = align), colors, pos, "",
-                    Modifier.fillMaxWidth().lyricLayer(big, blurs, if (blurred) softLine(lines, i, current, together) else null) { kotlin.math.abs(i - roll.at.value) }, ink = Dark2.text,
+                    line, next(i), look, LyricType.copy(fontSize = sp.sp, lineHeight = (sp * 1.3f).sp, textAlign = align), colors, pos, "",
+                    Modifier.fillMaxWidth(), ink = Dark2.text,
                 )
-            }
+                english[lines[i]]?.let { BasicText(it, Modifier.fillMaxWidth().padding(top = Space2.xs), style = MomentEnglish.copy(brush = englishBrush(look, colors, Dark2.text), textAlign = align), maxLines = 2, overflow = TextOverflow.Ellipsis) }
+            } } }
         },
         // cut above and below only: a blurred line spreads past the sides
         modifier.drawWithContent { clipRect(left = -Space2.l.toPx(), right = size.width + Space2.l.toPx()) { this@drawWithContent.drawContent() } }.graphicsLayer { alpha = roll.veil.value },
@@ -269,7 +263,7 @@ private fun LyricBlock(d: Details?, p: Preview, accent: Color, big: Boolean, mod
         layout(w, h) {
             val at = roll.at.value
             fun scale(n: Int): Float { // beside the sung line: the small size
-                val small = NEXT_SP / MomentPick.lyricSp(lines[shown[n]].text)
+                val small = NEXT_SP / MomentPick.lyricSp(said[n].text)
                 return 1f + (small - 1f) * kotlin.math.abs(shown[n] - at).coerceAtMost(1f)
             }
             val tops = FloatArray(ps.size)
@@ -300,6 +294,7 @@ private fun LyricBlock(d: Details?, p: Preview, accent: Color, big: Boolean, mod
 
 private const val NEXT_SP = 26f // the lines beside the sung one
 
+private val MomentEnglish = Type2.row.copy(fontSize = 19.sp, lineHeight = 25.sp)
 private val LyricType = Type2.title.copy(fontWeight = FontWeight.Bold)
 
 /**
@@ -319,11 +314,10 @@ internal fun MomentFoot(m: Moment, modifier: Modifier = Modifier, onPlay: () -> 
             BasicText(t.title, style = MiniSizes.TITLE.copy(color = c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicText(t.artist, style = MiniSizes.ARTIST.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        val source = remember { MutableInteractionSource() }
-        val down = pressedOf(source, null)
-        val s = pressScale(down)
-        Box(Modifier.size(Space2.touch).graphicsLayer { scaleX = s; scaleY = s }.tap(source, "Play ${t.title}", true, onClick = onPlay), contentAlignment = Alignment.Center) {
-            Box(Modifier.size(MomentsGeo.BTN.dp).background(primaryFill(down), Shape2.capsule), contentAlignment = Alignment.Center) { Icon2(Icons2.Play, c.bg, MomentsGeo.BTN_ICON.dp) }
+        // Play is Like's twin (2026-12-24, the user: the solid disc read bigger): same circle, same fill, same icon size
+        Box(Modifier.size(Space2.touch), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(MomentsGeo.BTN.dp).pane(null, (MomentsGeo.BTN / 2).dp))
+            IconButton2(Icons2.Play, "Play ${t.title}", size = MomentsGeo.BTN_ICON.dp, onClick = onPlay)
         }
         Box(Modifier.size(Space2.touch), contentAlignment = Alignment.Center) {
             Box(Modifier.size(MomentsGeo.BTN.dp).pane(null, (MomentsGeo.BTN / 2).dp))

@@ -117,6 +117,32 @@ class Ui2CoverTailTest {
         }
     }
 
+    /** Lettering or a bright patch that ends just above the edge leaves no box under it (2026-12-27, the user: dark boxes behind the controls): from a few px on, no step across or down that the eye would find. */
+    @Test fun letteringAtTheFootLeavesNoBoxUnderIt() {
+        class Ink(val from: Float, val to: Float, val top: Float, val foot: Float, val letters: Boolean = true)
+        val inks = mapOf(
+            "centre" to Ink(0.35f, 0.65f, 0.84f, 0.97f), "left" to Ink(0.04f, 0.4f, 0.86f, 0.96f), "right" to Ink(0.6f, 0.96f, 0.86f, 0.97f),
+            "full width" to Ink(0.03f, 0.97f, 0.9f, 0.96f), "patch" to Ink(0.35f, 0.65f, 0.8f, 0.97f, false), "plain" to Ink(0f, 0f, 0f, 0f),
+        )
+        for (s in listOf(w, CoverTail.SMALL)) for ((n, k) in inks) for ((ground, ink) in listOf(0xFF0A3058 to 0xFFFFFFFF, 0xFF080808 to 0xFFFF3030, 0xFF5A3520 to 0xFFFFF0D0)) for (len in lens) {
+            val src = IntArray(s * s) {
+                val x = (it % s + 0.5f) / s; val y = (it / s + 0.5f) / s
+                val on = x in k.from..k.to && y in k.top..k.foot && !(k.letters && ((x - k.from) % 0.06f > 0.045f || (x - k.from) % 0.06f in 0.015f..0.03f && y > k.top + 0.03f)) // rows of n's
+                (if (on) ink else ground).toInt()
+            }
+            val f = CoverTail.room(src, s, s, len)
+            val l = Array(f.rows - f.over) { y -> FloatArray(s) { x -> Mesh.lab(f.px[(f.over + y) * s + x])[0] } }
+            fun soft(x: Int, y: Int): Float { var v = 0f; for (j in -2..2) for (i in -2..2) v += l[(y + j).coerceIn(l.indices)][(x + i).coerceIn(0, s - 1)]; return v / 25 } // without the grain
+            val d = s / 72 // half of a 36th of the width: about 11 dp each way
+            var across = 0f; var bend = 0f
+            for (y in d * 2 until (s * 0.35f).toInt()) for (x in d until s - d) {
+                across = maxOf(across, abs(soft(x + d, y) - soft(x - d, y)))
+                bend = maxOf(bend, abs(soft(x, y + d) + soft(x, y - d) - 2 * soft(x, y))) // a glow fading evenly is fine, a line isn't
+            }
+            assertTrue("$n $s: a side, $across", across < 0.018f); assertTrue("$n $s: a line, $bend", bend < 0.007f)
+        }
+    }
+
     @Test fun aDarkCoverIsLeftAsItIs() {
         val f = CoverTail.room(flat { 0xFF141014.toInt() }, w, w)
         assertTrue(f.px.take(f.over * w).all { it ushr 24 <= 1 })

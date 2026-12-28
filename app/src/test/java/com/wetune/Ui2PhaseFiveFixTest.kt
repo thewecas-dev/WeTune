@@ -5,7 +5,6 @@ import com.wetune.ui2.BarGeometry
 import com.wetune.ui2.kit.Icons2
 import com.wetune.ui2.kit.heroLabel
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class Ui2PhaseFiveFixTest {
@@ -25,5 +24,6 @@ class Ui2PhaseFiveFixTest {
         assertEquals(Icons2.Pause, paused.first) // a still mark, not the playing bars
         assertEquals(quiet, paused.third)
         assertEquals("Continue where you left off", heroLabel(null, accent, quiet).second)
+        assertEquals(accent, heroLabel(null, accent, quiet).third) // the Continue strip's lead line
     }
 }

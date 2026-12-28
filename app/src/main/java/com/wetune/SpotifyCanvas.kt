@@ -11,7 +11,7 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * Spotify Canvas (the short looping videos Spotify shows behind songs), for the moving cover in Now Playing.
+ * Spotify Canvas (the short looping videos Spotify shows behind songs), for the moving cover in Now Playing, and Spotify's lyrics.
  *
  * Unofficial, as in other players that show them (Vivi Music): Spotify's web player key is issued for the user's own
  * Spotify login (the sp_dc cookie from signing in inside WeTune) plus a rotating time code, and the Canvas comes from
@@ -143,7 +143,7 @@ object SpotifyCanvas {
             token = key to o.optLong("accessTokenExpirationTimestampMs", System.currentTimeMillis() + 30 * 60_000)
             return key
         }
-        error("Spotify sign-in expired: sign in again in Settings › Now Playing")
+        error("Spotify sign-in expired: sign in again in Profile › Account and sync")
     }
 
     @Volatile private var nuance: Pair<String, Int>? = null

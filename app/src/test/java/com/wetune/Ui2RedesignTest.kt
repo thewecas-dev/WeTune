@@ -35,10 +35,10 @@ class Ui2RedesignTest {
         assertTrue(maxOf(pale.red, pale.green, pale.blue) - minOf(pale.red, pale.green, pale.blue) > 0.1f)
         val ink = com.wetune.ui2.Light2.bg
         for (h in 0 until 360 step 5) {
-            val p = Accent2.lightPrimary(Accent2.page(h.toFloat(), dark = false))!!
+            val p = Accent2.button(Accent2.page(h.toFloat(), dark = false), dark = false)!!
             val lo = p.luminance(); val hi = ink.luminance()
             assertTrue("hue $h", (hi + 0.05f) / (lo + 0.05f) >= 4.5f)
         }
-        assertNull(Accent2.lightPrimary(androidx.compose.ui.graphics.Color(0xFF808080))) // grey: the plain ink
+        assertNull(Accent2.button(androidx.compose.ui.graphics.Color(0xFF808080), dark = false)) // grey: the plain ink
     }
 }

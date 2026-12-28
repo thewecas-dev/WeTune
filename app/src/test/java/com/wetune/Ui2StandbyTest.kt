@@ -104,15 +104,31 @@ class Ui2StandbyTest {
 
     // ---- tint ----
 
-    private fun near(a: Color, b: Color) = abs(a.red - b.red) < 0.01f && abs(a.green - b.green) < 0.01f && abs(a.blue - b.blue) < 0.01f
-
-    @Test fun inkFollowsTheBoardRecipe() {
+    @Test fun inkIsTheCoversHueInFixedTones() {
         val leo = StandbyInk.of(0xFFB23E34.toInt(), low = false) // Leo's red
-        assertTrue("accent ${leo.accent}", near(leo.accent, Color(0xFFE08C85)))
-        assertTrue("title ${leo.title}", near(leo.title, Color(243, 209, 206)))
+        val hue = com.wetune.ui2.Accent2.hue(0xFFB23E34.toInt())
+        assertEquals(com.wetune.ui2.Accent2.of(hue, com.wetune.ui2.Accent2.Role.Standby), leo.accent)
+        assertEquals(com.wetune.ui2.Accent2.of(hue, com.wetune.ui2.Accent2.Role.Ink), leo.title)
         assertEquals(0.7f, leo.soft.alpha, 0.005f)
         assertEquals(0.2f, leo.track.alpha, 0.005f)
         assertEquals(0.24f, leo.outline.alpha, 0.005f)
+    }
+
+    /** The title leads: the sung line under it is smaller, dimmer and no fuller, whatever the cover and Lyrics colour (2026-12-28, the user), and its English still reads. */
+    @Test fun theSungLineStaysUnderTheTitle() {
+        val black = androidx.compose.ui.graphics.Color.Black
+        fun seen(c: androidx.compose.ui.graphics.Color) = com.wetune.ui.contrast(androidx.compose.ui.graphics.Color(c.red * c.alpha, c.green * c.alpha, c.blue * c.alpha), black)
+        fun full(c: androidx.compose.ui.graphics.Color) = listOf(c.red, c.green, c.blue).let { (it.max() - it.min()) * c.alpha }
+        for (hue in 0 until 360 step 15) {
+            val ink = StandbyInk(StandbyInk.GREY, com.wetune.ui2.Accent2.of(hue.toFloat(), com.wetune.ui2.Accent2.Role.Ink))
+            for (own in listOf(null, 0f, 45f, 120f, 210f, 300f)) {
+                val line = ink.line(own)
+                assertTrue("$hue $own", seen(line) < seen(ink.title) * 0.8f)
+                assertTrue("$hue $own", full(line) < full(own?.let { com.wetune.ui2.Accent2.of(it, com.wetune.ui2.Accent2.Role.Ink) } ?: ink.title))
+                assertTrue("$hue $own", seen(com.wetune.ui2.Accent2.softer(line)) > 4.5f)
+            }
+        }
+        assertTrue(com.wetune.ui2.np.NpLine.fontSize.value < com.wetune.ui2.Type2.title.fontSize.value)
     }
 
     @Test fun greysForColourlessCoversAndLowPower() {
@@ -146,5 +162,27 @@ class Ui2StandbyTest {
         Standby2.exit()
         nav.back()
         assertFalse(nav.sheets.isOpen) // leaving Standby, or Back after it, never brings the menu back
+    }
+
+    // ---- Disc rising ----
+
+    @Test fun discRisingShowsAtLeastHalfTheDiscOnEveryScreen() {
+        assertTrue(StandbyPlan.DISC_SHOWN >= 0.5f)
+        // the whole frame (the disc inside it) stays on screen: test phone, small, landscape, tablet
+        for ((w, h) in listOf(501f to 1113f, 360f to 640f, 1113f to 501f, 800f to 1280f, 1280f to 800f)) {
+            val k = StandbyPlan.fit(w, h)
+            val (fw, fh) = if (w > h) StandbyPlan.FRAME_H to StandbyPlan.FRAME_W else StandbyPlan.FRAME_W to StandbyPlan.FRAME_H
+            assertTrue("$w x $h", fw * k <= w + 0.01f && fh * k <= h + 0.01f)
+            assertTrue("$w x $h fills one side", abs(fw * k - w) < 0.01f || abs(fh * k - h) < 0.01f)
+        }
+    }
+
+    @Test fun discTurnsOnlyWhilePlayingAndNeverInLowPowerSaverOrReducedMotion() {
+        assertTrue(StandbyPlan.discTurns(playing = true, low = false, saver = false, reduced = false))
+        assertFalse(StandbyPlan.discTurns(playing = false, low = false, saver = false, reduced = false))
+        assertFalse(StandbyPlan.discTurns(playing = true, low = true, saver = false, reduced = false))
+        assertFalse(StandbyPlan.discTurns(playing = true, low = false, saver = true, reduced = false))
+        assertFalse(StandbyPlan.discTurns(playing = true, low = false, saver = false, reduced = true))
+        assertTrue(StandbyPlan.DISC_TURN_S in 16f..24f) // calm, far slower than a record
     }
 }

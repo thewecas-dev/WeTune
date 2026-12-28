@@ -8,7 +8,6 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.tween
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.BlendMode
@@ -29,7 +28,6 @@ import kotlinx.coroutines.withContext
 import kotlin.math.atan2
 import kotlin.math.ceil
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -38,7 +36,7 @@ import kotlin.math.sqrt
 /**
  * Now Playing's Full width: the cover and everything under it as ONE surface (2026-12-17, the user: "a seamless transition from the
  * cover to the background", with nothing cropped off the cover). Below its last row each column's colour runs straight on, spreading sideways as its blur
- * grows from nothing, its brightness going on the way it was going; and one ramp takes the two together down into a deep tone of the cover's own hue: it starts well up
+ * grows from nothing; and one ramp takes the two together down into a deep tone of the cover's own hue: it starts well up
  * the cover, crosses the edge on its way, and is as deep under the text as this cover needs (a dark one, hardly at all). Far below the
  * edge the surface dissolves into the chosen background. Lengths are in cover widths. Pure, so it's tested.
  */
@@ -56,8 +54,6 @@ object CoverTail {
     private const val HOLD = 0.02f // the dissolve into the background starts under the edge, never at it
     private const val BLUR = 1.6f // the blur, as a share of how far under the edge…
     private const val SOFT = 0.035f // …once well past this
-    private const val TREND = 0.04f // the brightness goes on as it was over this much of the foot…
-    private const val SETTLE = 0.05f // …and settles over this
 
     /** [px] ([w] wide, stretched over the cover's width, [rows] tall): [over] rows lie on the cover's foot (the ramp alone, in [deep]), the rest from its end down; [deep]: how far the ramp goes. */
     class Foot(val px: IntArray, val w: Int, val rows: Int, val over: Int, val deep: Float = 0f)
@@ -85,7 +81,6 @@ object CoverTail {
         val strip = IntArray(w * n) { i -> val y = i / w - up; src[(h + y).coerceIn(0, h - 1) * w + i % w] }
         val levels = listOf(strip) + radii.map { HazeMath.blur(strip, w, n, it) }
         val sigmas = listOf(0f) + radii.map { sqrt(it * (it + 1f)) }
-        val trend = trend(src, w, h)
 
         val c = FloatArray(w * (up - pad + ext) * 3) // the content, without the light: [up - pad] rows over the edge, then [ext]
         val first = -(up - pad)
@@ -94,20 +89,17 @@ object CoverTail {
             val s = blur(d + blend) * w // it runs on through the edge
             val a = (sigmas.indexOfLast { it <= s }).coerceIn(0, sigmas.size - 2)
             val t = ((s - sigmas[a]) / (sigmas[a + 1] - sigmas[a])).coerceIn(0f, 1f)
-            // the trend goes on (one getting brighter, for less: it must not glow under the edge)
-            val down = if (y < 0) 0f else (y + 0.5f) * exp(-d / SETTLE)
-            val rise = if (y < 0) 0f else (y + 0.5f) * exp(-d * 2.5f / SETTLE)
+            // the colour alone runs on, never how it was changing: where lettering ended just above the edge that made a dark box of its columns (2026-12-27, the user)
             for (x in 0 until w) {
                 val i = (y + up) * w + x; val o = ((y - first) * w + x) * 3
                 for (k in 0..2) {
                     val sh = 16 - 8 * k
                     val v0 = levels[a][i] shr sh and 0xFF; val v1 = levels[a + 1][i] shr sh and 0xFF
-                    val v = v0 + (v1 - v0) * t
-                    c[o + k] = (v + trend[x * 3 + k].let { it * if (it > 0f) rise else down }.coerceAtLeast(-0.2f * v)).coerceIn(0f, 255f) // no hole under a steep one
+                    c[o + k] = v0 + (v1 - v0) * t
                 }
             }
         }
-        // under the edge it never gets lighter again, whatever the trend and the blur bring
+        // under the edge it never gets lighter again, whatever the blur brings
         var low = Float.MAX_VALUE
         for (y in 0 until ext) {
             val row = (y - first) * w * 3
@@ -149,18 +141,6 @@ object CoverTail {
 
     /** The blur's sigma [d] along. */
     private fun blur(d: Float) = if (d <= 0f) 0f else BLUR * d * d / (d + SOFT)
-
-    /** How the brightness changes a row, at the foot of each column (×3 channels), smoothed across. */
-    private fun trend(src: IntArray, w: Int, h: Int): FloatArray {
-        val n = (TREND * w).roundToInt().coerceIn(1, h / 2)
-        val wide = (w * 0.03f).roundToInt().coerceAtLeast(1)
-        val s = FloatArray(w * 3)
-        for (x in 0 until w) for (k in 0..2) {
-            fun mean(from: Int): Float { var v = 0f; for (y in from until from + n) v += src[y * w + x] shr (16 - 8 * k) and 0xFF; return v / n }
-            s[x * 3 + k] = (mean(h - n) - mean(h - 2 * n)) / n
-        }
-        return FloatArray(w * 3) { i -> var v = 0f; var m = 0; for (x in (i / 3 - wide)..(i / 3 + wide)) if (x in 0 until w) { v += s[x * 3 + i % 3]; m++ }; v / m }
-    }
 
     /** The tone the ramp goes to: the hue of the cover's lower part (a white or grey foot borrows the rest's), deep and rich, never neon. */
     private fun deep(src: IntArray, w: Int, h: Int): FloatArray {
@@ -319,12 +299,15 @@ private val feet = LruCache<String, FootArt>(16) // ~350 KB each
 private val building = Mutex() // the room and the flying cover ask for the same one
 
 /** Draws [foot] on and under a cover [width] px wide from [left] that ends at [seam]. */
-fun DrawScope.drawFoot(foot: FootArt, alpha: Float, left: Float, width: Float, seam: Float, blend: BlendMode = BlendMode.SrcOver) {
+fun DrawScope.drawFoot(foot: FootArt, alpha: Float, left: Float, width: Float, seam: Float, blend: BlendMode = BlendMode.SrcOver, lap: Float = 0f) {
     val x = left.roundToInt(); val w = ceil(left + width).toInt() - x
     val y = seam.roundToInt()
     val px = width / foot.image.width
     val from = (seam - foot.ramp.height * px).roundToInt()
     drawImage(foot.ramp, dstOffset = IntOffset(x, from), dstSize = IntSize(w, y - from), alpha = alpha, blendMode = blend)
+    // [lap] (the moving cover): its first row carried up over the ramp's last px and one into the image. Moved by a fraction of a pixel, the ramp's foot and
+    // the image's top are half-covered pixels on one row, and drawn one over the other the picture showed through: a thin line flashing (2026-12-24, the user)
+    if (lap > 0f && blend == BlendMode.SrcOver) ceil(lap).toInt().let { n -> drawImage(foot.image, IntOffset.Zero, IntSize(foot.image.width, 1), IntOffset(x, y - n), IntSize(w, n + 1), alpha, blendMode = blend) } // added up (Plus), they meet exactly
     drawImage(foot.image, dstOffset = IntOffset(x, y), dstSize = IntSize(w, (foot.image.height * px).roundToInt()), alpha = alpha, blendMode = blend)
 }
 
@@ -350,13 +333,13 @@ internal class CanvasFoot(first: FootArt?) {
  * A song's surface: [feet] (how strongly each shows), and over them the Canvas's by [by], as it shows over the cover. In a layer of its own unless
  * one shows [alone]: they are added up there, so none shows through another.
  */
-internal fun DrawScope.drawFeet(feet: List<Pair<FootArt, Float>>, left: Float, width: Float, seam: Float, canvas: List<Pair<FootArt, Float>>, by: Float) {
+internal fun DrawScope.drawFeet(feet: List<Pair<FootArt, Float>>, left: Float, width: Float, seam: Float, canvas: List<Pair<FootArt, Float>>, by: Float, lap: Float = 0f) {
     val c = if (canvas.isEmpty()) 0f else by
     val blend = if (alone(feet.size, canvas.size, by)) BlendMode.SrcOver else BlendMode.Plus
-    if (c < 1f) feet.forEach { (f, a) -> drawFoot(f, a, left, width, seam, blend) }
+    if (c < 1f) feet.forEach { (f, a) -> drawFoot(f, a, left, width, seam, blend, lap) }
     if (c > 0f) {
         if (c < 1f) drawRect(Color.Black, alpha = c, blendMode = BlendMode.DstOut)
-        canvas.forEach { (f, a) -> drawFoot(f, a * c, left, width, seam, blend) }
+        canvas.forEach { (f, a) -> drawFoot(f, a * c, left, width, seam, blend, lap) }
     }
 }
 

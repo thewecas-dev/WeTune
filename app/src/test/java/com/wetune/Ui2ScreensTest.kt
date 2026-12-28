@@ -43,15 +43,66 @@ class Ui2ScreensTest {
         )
     }
 
-    @Test fun moodsComeFifthNeverInTheTopFour() {
-        val feed = listOf(
-            Section("Quick picks", songs(20, 6), emptyList()), Section("Listen again", songs(10, 5), emptyList()),
-            Section("New releases", emptyList(), (1..5).map { album("$it") }), Section("Mixed for you", emptyList(), (1..4).map { mix("$it") }),
-        )
-        assertEquals(4, HomePlan.moodsAt(HomePlan.of(feed, dial = Section("Speed dial", songs(40, 6), emptyList()), yours = emptyList(), trending = null))) // 5th
-        assertEquals(4, HomePlan.moodsAt(HomePlan.of(feed, dial = null, yours = emptyList(), trending = null)))
-        assertEquals(2, HomePlan.moodsAt(HomePlan.of(feed.take(2), dial = null, yours = emptyList(), trending = null))) // a short Home: last
+    private val quick = Section("Quick picks", songs(20, 6), emptyList())
+    private val fresh = Section("New releases", emptyList(), (1..5).map { album("$it") })
+    private val mixed = Section("Mixed for you", emptyList(), (1..4).map { mix("$it") })
+    private val songMixes = Section("Song mixes", songs(60, 20), emptyList())
+    private val forYou = Section("Albums for you", emptyList(), (6..9).map { album("$it") })
+    private fun home(vararg feed: Section) = HomePlan.of(feed.toList(), dial = Section("Speed dial", songs(40, 6), emptyList()), yours = listOf(artist("a")), trending = null)
+    /** The block Moods and genres comes right after. */
+    private fun before(plan: List<HomePlan.Block>) = plan.getOrNull(HomePlan.moodsAt(plan) - 1)?.title
+
+    @Test fun moodsComeRightAfterTheSongMixes() {
+        assertEquals("Song mixes", before(home(quick, fresh, songMixes, forYou)))
+        assertEquals("Song mixes", before(home(mixed, fresh, quick, songMixes))) // both kinds of mixes: Song mixes counts
+        assertEquals("Song mixes", before(home(songMixes, mixed)))
+        assertEquals("Made for you", before(home(quick, fresh, mixed, forYou)))
+        assertEquals("Top picks for you", before(home(fresh, quick, forYou))) // none: after Continue and the first shelf
+        assertEquals("Continue", before(home().take(1)))
         assertEquals(0, HomePlan.moodsAt(emptyList()))
+    }
+
+    /** Each step of a feed coming in only adds below what's shown, down to and with Moods and genres. */
+    @Test fun lateMixesNeverPushAwayWhatsShown() {
+        fun shown(feed: List<Section>, done: Boolean): List<String> {
+            val plan = HomePlan.settled(home(*feed.toTypedArray()), done)
+            return if (HomePlan.placed(plan, done)) plan.map { it.title }.toMutableList().apply { add(HomePlan.moodsAt(plan), "moods") }.let { it.take(it.indexOf("moods") + 1) } else plan.map { it.title }
+        }
+        for (feed in listOf(listOf(fresh, quick, forYou, songMixes), listOf(mixed, forYou, fresh, songMixes, quick), listOf(fresh, quick, forYou), listOf(fresh, forYou, mixed))) {
+            val steps = (1..feed.size).map { shown(feed.take(it), false) } + listOf(shown(feed, true))
+            steps.zipWithNext { a, b -> assertEquals(a, b.take(a.size)) }
+            assertEquals("moods", steps.last().last())
+        }
+        assertEquals(listOf("Continue"), shown(listOf(fresh), false)) // what may still move isn't shown yet
+        assertEquals(listOf("Continue", "New for you", "moods"), shown(listOf(fresh), true))
+    }
+
+    /** What Continue is made from never shows again as a shelf, and all of it is in Continue (the grid, or its "›"). */
+    @Test fun theSpeedDialShowsOnce() {
+        val mine = songs(80, 12)
+        fun plan(vararg feed: Section) = HomePlan.of(feed.toList(), HomePlan.dialSource(com.wetune.ui.speedDialOf(feed.toList()), mine, true), emptyList(), null)
+        for (name in listOf("Speed dial", "Listen again")) for (n in listOf(1, 3, 6, 7, 12)) {
+            val own = songs(40, n)
+            val p = plan(quick, Section(name, own, emptyList(), ordered = own), songMixes, fresh)
+            assertEquals("$name $n", listOf("Continue", "Top picks for you", "Song mixes", "New for you"), p.map { it.title })
+            assertEquals(own, HomePlan.dial(p[0].section).take(n)) // its own items first
+            assertEquals("Song mixes", before(p))
+        }
+        // cards count too
+        val pins = (30..32).map { album("$it") }
+        assertEquals(listOf("Continue", "Song mixes"), plan(Section("Speed dial", emptyList(), pins, ordered = pins), songMixes).map { it.title })
+        // none: your top picks stand in, and every shelf stays
+        assertEquals(listOf("Continue", "Top picks for you", "Song mixes", "New for you"), plan(quick, songMixes, fresh).map { it.title })
+        // both of YouTube's: Speed dial is Continue, Listen again keeps its shelf
+        val again = songs(10, 5); val own = songs(40, 3)
+        assertEquals(listOf("Continue", "Song mixes", "Played before"), plan(Section("Listen again", again, emptyList(), ordered = again), Section("Speed dial", own, emptyList(), ordered = own), songMixes).map { it.title })
+    }
+
+    @Test fun aShelfKeepsItsKeyWhenOneComesInAbove() {
+        val a = home(quick, fresh); val b = home(quick, fresh, songMixes)
+        assertEquals(HomePlan.keys(a), HomePlan.keys(b).filter { "Song mixes" !in it })
+        val twice = home(fresh, fresh.copy(cards = (20..25).map { album("$it") }))
+        assertEquals(twice.size, HomePlan.keys(twice).toSet().size)
     }
 
     @Test fun moodGradientsAreStablePerMoodAndDistinct() {
@@ -129,6 +180,17 @@ class Ui2ScreensTest {
         val v = Section("Music videos", songs(1, 4), emptyList(), wide = true)
         assertEquals(HomePlan.Shape.Videos, HomePlan.shapeOf(v))
         assertEquals(HomePlan.Shape.Artists, HomePlan.shapeOf(Section("Artists", emptyList(), listOf(artist("1"), artist("2")))))
+    }
+
+    @Test fun songShelvesShowEverySongInColumnsOfFour() {
+        // a song mix (songs, at most a stray playlist) is a song shelf; playlists stay tiles, videos stay videos
+        assertEquals(HomePlan.Shape.Songs, HomePlan.shapeOf(Section("Song mix", songs(1, 10), emptyList())))
+        assertEquals(HomePlan.Shape.Songs, HomePlan.shapeOf(Section("Listen again", songs(1, 5), listOf(Card("VLPL1", "p", "Playlist", null)))))
+        // every song, in order, four to a column; tapping index i plays the shelf from i (the indices are the queue's)
+        assertEquals(listOf(listOf(0, 1, 2, 3), listOf(4, 5, 6, 7), listOf(8, 9)), HomePlan.songColumns(10))
+        assertEquals((0 until 10).toList(), HomePlan.songColumns(10).flatten())
+        assertEquals(1, HomePlan.songColumns(4).size) // ≤ 4: one plain list
+        assertEquals(emptyList<List<Int>>(), HomePlan.songColumns(0))
     }
 
     @Test fun libraryFiltersAndSorts() {

@@ -33,7 +33,7 @@ import kotlin.math.sin
 private val Cream = Color(0xFFF3EFE6)
 private val CreamTop = Color(0xFFF8F5EE) // the tile's gentle top-to-bottom tone, as on the launcher icon
 private val CreamBottom = Color(0xFFE8E3D8)
-private val Amber = Color(0xFFFFB020)
+internal val Amber = Color(0xFFFFB020)
 private val Ink = Color(0xFF141414)
 
 private const val FADE_AT = 1000f

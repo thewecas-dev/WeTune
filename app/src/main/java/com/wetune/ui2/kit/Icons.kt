@@ -96,6 +96,7 @@ object Icons2 {
     val Lyrics = Ic2(line("M6 4.5h12a2 2 0 0 1 2 2V15a2 2 0 0 1-2 2h-5l-4.5 3.5V17H6a2 2 0 0 1-2-2V6.5a2 2 0 0 1 2-2zM9.6 10.6c0 1.1-.5 1.9-1.4 2.4M15.1 10.6c0 1.1-.5 1.9-1.4 2.4"), fill("M9.2 8.6a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4zM14.7 8.6a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4z")) // Lyrics
     val Queue = Ic2(line("M9.5 6H20M9.5 12H20M9.5 18H20"), fill("M5 4.6a1.4 1.4 0 1 1 0 2.8 1.4 1.4 0 0 1 0-2.8zM5 10.6a1.4 1.4 0 1 1 0 2.8 1.4 1.4 0 0 1 0-2.8zM5 16.6a1.4 1.4 0 1 1 0 2.8 1.4 1.4 0 0 1 0-2.8z")) // Queue only
     val Audio = Ic2(line("M4 10v4M8 7v10M12 4v16M16 8v8M20 10.5v3")) // Audio panel: output, levels
+    val Equalizer = Ic2(line("M6 4v7M6 16v4M12 4v2.5M12 11.5V20M18 4v9M18 18v2M6 11a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM12 6.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM18 13a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z")) // Equalizer
     val Playing = Ic2(line("M6 19v-6M10 19V7M14 19v-9M18 19v-4")) // This row is playing
     val VolLow = Ic2(line(SPEAKER)) // Volume, quiet end
     val Volume = Ic2(line(SPEAKER + "M15.5 9a4.2 4.2 0 0 1 0 6M18.3 6.5a8 8 0 0 1 0 11")) // Volume, loud end; even out loudness
@@ -197,6 +198,7 @@ object Icons2 {
     val Canvas = Ic2(line(CANVAS_FRAME), fill("M10.5 9.4v5.2l4.2-2.6z")) // Show the looping video
     val Timing = Ic2(line("M12 6.5a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM12 13.5V10M10 3h4M18 6.5l1.3-1.3")) // Lyrics timing offset
     val Romanize = Ic2(line("M3.5 18 7.5 7l4 11M5 14.5h5M14 12.5h6.5M18 10l2.5 2.5-2.5 2.5")) // Show lyrics in Latin letters
+    val Translate = Ic2(line("M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16zM4 12h16M12 4c2.5 2.3 3.6 5 3.6 8s-1.1 5.7-3.6 8c-2.5-2.3-3.6-5-3.6-8s1.1-5.7 3.6-8z")) // Lyrics in English: a globe
     val CanvasApple = Ic2(
         line(CANVAS_FRAME),
         fill("M12 11.24c.42-.35.91-.49 1.33-.42.7.07 1.26.56 1.33 1.4.07.91-.28 1.89-.84 2.52-.35.35-.7.42-1.05.28-.49-.21-1.05-.21-1.54 0-.35.14-.7.07-1.05-.28-.56-.63-.91-1.61-.84-2.52.07-.84.63-1.33 1.33-1.4.42-.07.91.07 1.33.42z"),

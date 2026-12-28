@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The notification's and status bar's small icon: ic_launcher_monochrome's paths without the launcher's safe margin,
+     the disc 20 of the 24dp, so the gap round the dot still shows at that size. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="55.2"
+    android:viewportHeight="55.2">
+    <group
+        android:translateX="-26.4"
+        android:translateY="-26.4">
+        <path
+            android:fillColor="#FF000000"
+            android:fillType="evenOdd"
+            android:pathData="M74.742,44.062A23,23 0,1 1,63.938 33.258A7.75,7.75 0,0 0,74.742 44.062zM50,54a4,4 0,1 0,8 0a4,4 0,1 0,-8 0z" />
+        <path android:fillColor="#FF000000" android:pathData="M65.01,37.74a5.25,5.25 0,1 0,10.5 0a5.25,5.25 0,1 0,-10.5 0z" />
+    </group>
+</vector>

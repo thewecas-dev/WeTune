@@ -63,7 +63,7 @@ class PlaybackService : MediaSessionService() {
     private var registered: String? = null
     private var radioFor: String? = null
     private var retried: String? = null // song already retried once after a playback error
-    private val queueFile get() = File(filesDir, "queue.json")
+    private val queueFile get() = queueFile(this)
     private lateinit var dataSource: DefaultDataSource.Factory
 
     // ---- crossfade: a song that's playing is never moved (Bluetooth headphones hold up to a second of sound that can't
@@ -91,20 +91,25 @@ class PlaybackService : MediaSessionService() {
             addListener(listener)
             addAnalyticsListener(audioWatcher)
             addAnalyticsListener(AudioLog(this, ++playerNo))
+            addAnalyticsListener(PlayLog.Watcher(this, scope) { this === player })
+            builtTee?.let { tee -> addAnalyticsListener(object : AnalyticsListener { // this player's song, for its tempo
+                override fun onMediaItemTransition(eventTime: AnalyticsListener.EventTime, mediaItem: MediaItem?, reason: Int) { tee.song = mediaItem?.track()?.id }
+            }) }
         }
 
     /** Half a second of sound waits in the speaker's own buffer (Media3 1.5's 250 ms ran dry on a short stall; its newer versions use 500 too). */
     private val renderers by lazy {
         object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
             override fun buildAudioSink(context: android.content.Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
-                androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context).setEnableFloatOutput(enableFloatOutput).setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                Tempo.Tee().also { builtTee = it }.let { tee -> androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context).setEnableFloatOutput(enableFloatOutput).setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .setAudioTrackBufferSizeProvider(androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder().setMinPcmBufferDurationUs(500_000).build())
-                    .setAudioProcessorChain(androidx.media3.exoplayer.audio.DefaultAudioSink.DefaultAudioProcessorChain(arrayOf(), gapsOnly(), androidx.media3.common.audio.SonicAudioProcessor()))
-                    .build()
+                    .setAudioProcessorChain(withEqualizer(androidx.media3.exoplayer.audio.DefaultAudioSink.DefaultAudioProcessorChain(arrayOf(androidx.media3.exoplayer.audio.TeeAudioProcessor(tee)), gapsOnly(), androidx.media3.common.audio.SonicAudioProcessor())))
+                    .build() }
         }
     }
 
     private var playerNo = 0
+    private var builtTee: Tempo.Tee? = null // the tee of the sink the player being built just got (built inside ExoPlayer.Builder.build)
 
     /**
      * One player's sound in the log (adb logcat -s WeTuneAudio), by its number, so an overlap of two shows. It stays on
@@ -169,8 +174,28 @@ class PlaybackService : MediaSessionService() {
         if (cf <= 0 || tail != null || seekJob != null || !player.isPlaying || player.repeatMode == Player.REPEAT_MODE_ONE || !player.hasNextMediaItem()) return
         val d = player.duration
         if (d == C.TIME_UNSET || d < cf * 3) return // short songs play whole
-        if (d - player.currentPosition > cf) return
-        startCrossfade((d - player.currentPosition).coerceAtLeast(500), byHand = false)
+        val known = songEnd(d)
+        val end = fadeEnd(d, cf, known)
+        if (end - player.currentPosition > cf) return
+        // album songs that run into each other: the player goes on by itself, without a gap (not when the next one starts at its best part)
+        val a = player.currentMediaItem?.track(); val b = player.getMediaItemAt(player.nextMediaItemIndex).track()
+        if (a != null && b != null && !Settings.startAtBestPart && flowsInto(a, b, known)) return
+        startCrossfade((end - player.currentPosition).coerceAtLeast(500), byHand = false, end = end)
+    }
+
+    private val ends = HashMap<String, SongEnd?>() // by audio file, this run's; null: being looked at, or not known
+
+    /** Where the playing song's sound ends, once known. Looked up when the song has loaded to its end ([d]), so it's all on the phone. */
+    private fun songEnd(d: Long): SongEnd? {
+        if (player.bufferedPosition < d) return null
+        val m = player.currentMediaItem ?: return null
+        val uri = m.localConfiguration?.uri?.let { if (it.scheme == "wetune") AudioInfo.urlFor(m.mediaId)?.let(Uri::parse) else it } ?: return null
+        val key = AudioInfo.cacheKey(uri.toString())
+        if (key !in ends) {
+            ends[key] = null
+            scope.launch { ends[key] = withContext(Dispatchers.IO) { findSongEnd(this@PlaybackService, uri, d) } }
+        }
+        return ends[key]
     }
 
     /**
@@ -197,8 +222,8 @@ class PlaybackService : MediaSessionService() {
     }
 
 
-    /** [to]: the song to fade into (default: the next one); [list]: a new queue to play instead of the current one. */
-    private fun startCrossfade(fadeMs: Long, to: Int = player.nextMediaItemIndex, list: List<MediaItem>? = null, byHand: Boolean = true) {
+    /** [to]: the song to fade into (default: the next one); [list]: a new queue to play instead of the current one; [end]: where the old song's sound ends. */
+    private fun startCrossfade(fadeMs: Long, to: Int = player.nextMediaItemIndex, list: List<MediaItem>? = null, byHand: Boolean = true, end: Long? = null) {
         seekJob?.cancel(); seekJob = null
         val a = player
         val next = to
@@ -213,6 +238,7 @@ class PlaybackService : MediaSessionService() {
         tail = a
         // the old player keeps only its own song: it never preloads the next one alongside the new player
         a.removeMediaItems(a.currentMediaItemIndex + 1, a.mediaItemCount); a.removeMediaItems(0, a.currentMediaItemIndex)
+        if (!byHand) a.currentMediaItem?.let { PlayStats.stopped(it.mediaId, 0) } // played to its end: from the top next time
         xfTo = items[next].mediaId
         AudioTrace.add("crossfade to $xfTo: ${if (byHand) "switched by hand" else "the song's end"}, $fadeMs ms")
         val b = newPlayer(focus = false)
@@ -234,7 +260,7 @@ class PlaybackService : MediaSessionService() {
             while (true) {
                 val now = android.os.SystemClock.elapsedRealtime(); val dt = now - last; last = now
                 // the new song loading, then playing; while it stalls after that, both stay as they are
-                if (player.isPlaying) { if (sounded == 0L) length = (a.duration - a.currentPosition).coerceIn(500, maxOf(fadeMs, 500)); sounded += dt }
+                if (player.isPlaying) { if (sounded == 0L) length = ((end ?: a.duration) - a.currentPosition).coerceIn(500, maxOf(fadeMs, 500)); sounded += dt }
                 else if (sounded == 0L) waited += dt
                 val (old, new) = Fades.cross(waited, sounded, length, byHand)
                 a.volume = from * old
@@ -264,6 +290,26 @@ class PlaybackService : MediaSessionService() {
     companion object {
         /** The running service (same process as the app), so the app can ask for a faded switch directly. */
         var live: PlaybackService? = null; private set
+        fun queueFile(ctx: android.content.Context) = File(ctx.filesDir, "queue.json")
+    }
+
+    // ---- the home screen widget (Widget.kt) ----
+
+    val song: Track? get() = player.currentMediaItem?.track()
+    /** Whether Play / Pause shows Pause, as in the app. */
+    val wanted: Boolean get() = Playback.wants(player)
+    /** Asked to play, but not in the foreground yet. */
+    val starting: Boolean get() = wanted && !isPlaybackOngoing
+    private var onWidget: Pair<String?, Boolean>? = null
+
+    /** A widget button. [cold]: the player was closed, so next and previous start it playing too. */
+    internal fun press(b: Widget.Button, cold: Boolean) {
+        when (b) {
+            Widget.Button.TOGGLE -> Playback.toggle(player)
+            Widget.Button.NEXT -> Playback.next(player)
+            Widget.Button.PREVIOUS -> Playback.prev(player)
+        }
+        if (cold && !player.playWhenReady) player.play()
     }
 
 
@@ -303,6 +349,20 @@ class PlaybackService : MediaSessionService() {
         return true
     }
 
+    /** Settings › Keep my queue: [item] plays now from [ms], the queue carrying on after it ([keptAt]); false with nothing queued. */
+    fun playNow(item: MediaItem, ms: Long): Boolean {
+        if (player.mediaItemCount == 0) return false
+        val now = player.currentMediaItemIndex
+        val at = if (player.currentMediaItem?.mediaId == item.mediaId) now else { // tapped the song playing: no second copy
+            val (i, order) = keptAt(player.mediaItemCount, now, if (player.shuffleModeEnabled) playOrder(player.currentTimeline, true) else null)
+            player.addMediaItem(i, item)
+            order?.let { player.setShuffleOrder(androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(it, System.nanoTime())) }
+            i
+        }
+        if (at == now || ms != 0L || !switchWithFade(at)) { player.seekTo(at, ms); if (player.playbackState == Player.STATE_IDLE) player.prepare(); player.play() }
+        return true
+    }
+
     private var seekJob: Job? = null
 
     /**
@@ -313,11 +373,12 @@ class PlaybackService : MediaSessionService() {
     fun smoothSeek(ms: Long): Boolean {
         if (!player.isPlaying || tail != null) return false
         seekJob?.cancel()
+        val song = player.currentMediaItem?.mediaId
         seekJob = scope.launch {
             val from = level
             ramp(250) { level = from * (1 - it) }
-            player.seekTo(player.currentMediaItemIndex, ms)
-            sounding.value = false
+            // skipped during the fade: the spot was the last song's
+            if (player.currentMediaItem?.mediaId == song) { player.seekTo(player.currentMediaItemIndex, ms); sounding.value = false }
             sounding.first { it } // however long it loads, or stays paused: the fade in waits for the sound
             ramp(300) { level = it }
             seekJob = null
@@ -399,7 +460,9 @@ class PlaybackService : MediaSessionService() {
         scope.launch { while (true) { delay(10_000); if (player.isPlaying) saveQueue() } } // the spot, should the process be killed
         // settings the player takes while it runs
         scope.launch { androidx.compose.runtime.snapshotFlow { Settings.skipSilence }.collect { player.skipSilenceEnabled = it } }
+        scope.launch { androidx.compose.runtime.snapshotFlow { EqState.now().let { if (it.on) it.gains else null } }.collect { EqProcessor.target = it } }
         scope.launch { androidx.compose.runtime.snapshotFlow { Settings.pauseOnUnplug }.collect { player.setHandleAudioBecomingNoisy(it) } }
+        scope.launch { androidx.compose.runtime.snapshotFlow { Settings.theme }.collect { Widget.show() } } // also the first draw
         // Automix switched on mid-song (say on the last one): top up the queue now, not only at the next song change
         scope.launch { androidx.compose.runtime.snapshotFlow { Settings.autoplay to Settings.autoplayMix }.collect { (on, _) -> if (on) { radioFor = null; player.currentMediaItem?.track()?.let(::maybeAutoplay) } } }
     }
@@ -418,6 +481,7 @@ class PlaybackService : MediaSessionService() {
         scope.cancel()
         session.release()
         player.release()
+        Widget.show() // closed: Play, from the saved queue
         super.onDestroy()
     }
 
@@ -476,6 +540,7 @@ class PlaybackService : MediaSessionService() {
                 suspend fun info() = withContext(Dispatchers.IO) { runCatching { YouTube.playerInfo(t.ref) }.getOrNull() }
                 val info = info()
                 if (info != null) loudness[t.ref] = info.loudnessDb ?: 0.0
+                info?.type?.let { PlayLog.types[t.id] = it }
                 if (player.currentMediaItem?.mediaId != t.id) return@launch
                 normalize(loudness[t.ref] ?: 0.0, starting = false)
                 // a bot check or a network blip left this song without its history link: ask again a few times
@@ -497,7 +562,15 @@ class PlaybackService : MediaSessionService() {
             if (t.source == "yt") scope.launch { delay(3_000); if (player.currentMediaItem?.mediaId == t.id) Resolver.prefetchVersions(t) }
         }
 
-        override fun onTimelineChanged(timeline: Timeline, reason: Int) = saveQueue() // songs added, removed or moved
+        override fun onEvents(p: Player, events: Player.Events) {
+            val now = song?.id to wanted
+            if (now != onWidget) { onWidget = now; Widget.show() }
+        }
+
+        override fun onTimelineChanged(timeline: Timeline, reason: Int) { // songs added, removed or moved
+            saveQueue()
+            if ((0 until player.mediaItemCount).any { player.getMediaItemAt(it).run { mediaId.startsWith("yt:") && mediaMetadata.artworkUri == null } }) MissingArt.fill()
+        }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             sounding.value = isPlaying
@@ -693,7 +766,7 @@ class PlaybackService : MediaSessionService() {
         override fun onAddMediaItems(
             session: MediaSession, controller: MediaSession.ControllerInfo, mediaItems: MutableList<MediaItem>,
         ): ListenableFuture<MutableList<MediaItem>> =
-            Futures.immediateFuture(mediaItems.map { it.track()?.toMediaItem() ?: it }.toMutableList())
+            Futures.immediateFuture(mediaItems.map { it.track()?.toMediaItem(it.genre()) ?: it }.toMutableList())
     }
 
     /**
@@ -766,7 +839,7 @@ class PlaybackService : MediaSessionService() {
     private fun saveQueue(now: Boolean = false) {
         val s = runCatching {
             val items = JSONArray()
-            for (i in 0 until player.mediaItemCount) player.getMediaItemAt(i).track()?.let { items.put(it.toJson()) }
+            for (i in 0 until player.mediaItemCount) player.getMediaItemAt(i).saved()?.let(items::put)
             JSONObject().put("items", items).put("index", player.currentMediaItemIndex).put("pos", player.currentPosition).toString()
         }.getOrNull() ?: return
         queueJson = s
@@ -782,11 +855,23 @@ class PlaybackService : MediaSessionService() {
         runCatching { val tmp = File(queueFile.path + ".tmp"); tmp.writeText(s); if (!tmp.renameTo(queueFile)) tmp.delete() }
     }
 
+    fun queued(): List<Track> = (0 until player.mediaItemCount).mapNotNull { player.getMediaItemAt(it).track() }
+
+    /** [f] on the queue's songs. The address stays the same, so the playing one plays on: the player takes only the new details. */
+    fun fillArt(f: (Track) -> Track) {
+        for (i in 0 until player.mediaItemCount) {
+            val m = player.getMediaItemAt(i); val t = m.track() ?: continue
+            val new = f(t).takeIf { it != t } ?: continue
+            player.replaceMediaItem(i, m.buildUpon().setMediaMetadata(new.toMediaItem(m.genre()).mediaMetadata).build())
+        }
+        Widget.show()
+    }
+
     private fun restoreQueue() {
         runCatching {
             if (!queueFile.exists()) return
             val o = JSONObject(queueFile.readText())
-            val items = o.optJSONArray("items").objects().map { Track.fromJson(it).toMediaItem() }
+            val items = o.optJSONArray("items").objects().map(::savedItem)
             if (items.isNotEmpty()) player.setMediaItems(items, o.optInt("index").coerceIn(0, items.size - 1), o.optLong("pos"))
         }
     }
@@ -795,7 +880,7 @@ class PlaybackService : MediaSessionService() {
 /** The media notification in WeTune's own glyphs (res/drawable, same paths as ui/Icons.kt) instead of Media3's. */
 @OptIn(UnstableApi::class)
 private class NotificationIcons(context: android.content.Context) : DefaultMediaNotificationProvider(context) {
-    init { setSmallIcon(R.drawable.ic_launcher_monochrome) }
+    init { setSmallIcon(R.drawable.ic_notification) }
 
     override fun getMediaButtons(
         session: MediaSession, playerCommands: Player.Commands, customLayout: com.google.common.collect.ImmutableList<CommandButton>, showPauseButton: Boolean,
@@ -848,23 +933,23 @@ private class NotifArt(private val ctx: android.content.Context, private val sco
 
     private fun load(uri: Uri, art: String?): ListenableFuture<android.graphics.Bitmap> {
         val f = com.google.common.util.concurrent.SettableFuture.create<android.graphics.Bitmap>()
-        scope.launch(Dispatchers.IO) {
-            f.set(coverOrPlaceholder(NOTIF_ART_WAIT, {
-                val r = coil3.SingletonImageLoader.get(ctx).execute(coil3.request.ImageRequest.Builder(ctx).data(uri.toString()).size(PX).allowHardware(false).build())
-                (r as? coil3.request.SuccessResult)?.image?.toBitmap()
-            }) { placeholder(art) })
-        }
+        scope.launch(Dispatchers.IO) { f.set(notifCover(ctx, uri.toString(), art)) }
         return f
     }
+}
 
-    private fun placeholder(art: String?): android.graphics.Bitmap {
-        val b = android.graphics.Bitmap.createBitmap(PH, PH, android.graphics.Bitmap.Config.ARGB_8888)
-        val c = android.graphics.Canvas(b)
-        val tone = com.wetune.ui.CoverTone.cached(art)
-        if (tone != null) c.drawColor(tone or 0xFF000000.toInt())
-        else listOf(R.drawable.ic_launcher_background, R.drawable.ic_launcher_foreground).forEach { androidx.core.content.ContextCompat.getDrawable(ctx, it)?.apply { setBounds(0, 0, PH, PH) }?.draw(c) }
-        return b
-    }
+/** [url]'s picture for the notification and the widget, else [art]'s placeholder: see [NotifArt]. */
+internal suspend fun notifCover(ctx: android.content.Context, url: String?, art: String?): android.graphics.Bitmap = coverOrPlaceholder(NOTIF_ART_WAIT, {
+    val r = coil3.SingletonImageLoader.get(ctx).execute(coil3.request.ImageRequest.Builder(ctx).data(url).size(1024).allowHardware(false).build())
+    (r as? coil3.request.SuccessResult)?.image?.toBitmap()
+}) { coverPlaceholder(ctx, art) }
 
-    private companion object { const val PX = 1024; const val PH = 512 }
+internal fun coverPlaceholder(ctx: android.content.Context, art: String?): android.graphics.Bitmap {
+    val px = 512
+    val b = android.graphics.Bitmap.createBitmap(px, px, android.graphics.Bitmap.Config.ARGB_8888)
+    val c = android.graphics.Canvas(b)
+    val tone = com.wetune.ui.CoverTone.cached(art)
+    if (tone != null) c.drawColor(tone or 0xFF000000.toInt())
+    else listOf(R.drawable.ic_launcher_background, R.drawable.ic_launcher_foreground).forEach { androidx.core.content.ContextCompat.getDrawable(ctx, it)?.apply { setBounds(0, 0, px, px) }?.draw(c) }
+    return b
 }

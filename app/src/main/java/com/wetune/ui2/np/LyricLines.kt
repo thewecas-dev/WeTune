@@ -9,8 +9,8 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -41,19 +41,24 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.wetune.Lyrics
 import com.wetune.Playback
 import com.wetune.Settings
+import com.wetune.Translate
 import com.wetune.rememberPosition
 import com.wetune.sources.Track
+import com.wetune.translationOf
 import com.wetune.ui.player.BlurSteps
 import com.wetune.ui.player.LyricLine
 import com.wetune.ui.player.focusBlur
 import com.wetune.ui.player.focusScale
+import com.wetune.ui.player.japaneseSong
 import com.wetune.ui.player.lyricText
 import com.wetune.ui.player.rememberBlurSteps
+import com.wetune.ui.player.romanLine
 import com.wetune.ui2.*
 import com.wetune.ui2.kit.*
 import kotlinx.coroutines.coroutineScope
@@ -70,23 +75,24 @@ import kotlin.math.abs
 internal const val LINE_MS = 400
 internal val BLOOM_LIFT = 3.dp // Word bloom: each word rises this much as it is sung
 private const val PAST = 0.32f // ref 27: sung lines step back, upcoming ones wait a little brighter
-private const val WAITING = 0.5f
+internal const val WAITING = 0.5f
+internal const val NEAR = 0.62f // the lines right beside the sung one: with their blur, halfway from it to those (measured on the pixels)
 
-/** [line]'s words in the chosen motion, easing as [look] changes; [text] in place of its own (romanized: no word timing then). [nextMs]: when the next line starts. A music break ([LyricPick.NOTE]) is a note in their place, [note] times the letters' size, a soft light crossing it while [playing]. */
+/** [line]'s words in the chosen motion, easing as [look] changes. [nextMs]: when the next line starts. A music break ([LyricPick.NOTE]) is a note in their place, [note] times the letters' size, a soft light crossing it while [playing]. */
 @Composable
 internal fun SungText(
     line: Lyrics.Line, nextMs: Long, look: LyricPick.Look, style: TextStyle, sung: List<Color>?, pos: State<Long>, id: String,
-    modifier: Modifier = Modifier, text: String? = null, ink: Color = T2.c.text, lift: Dp = BLOOM_LIFT, maxLines: Int = Int.MAX_VALUE, playing: Boolean = true, note: Float = 1.25f,
+    modifier: Modifier = Modifier, ink: Color = T2.c.text, lift: Dp = BLOOM_LIFT, maxLines: Int = Int.MAX_VALUE, playing: Boolean = true, note: Float = 1.25f, unsung: Float = 0f,
 ) {
     if (line.text.trim() == LyricPick.NOTE) return BreakNote(look, style, sung?.firstOrNull() ?: ink, ink, playing, note, modifier)
     val near = animateFloatAsState(if (look == LyricPick.Look.Now) 1f else 0f, tween(LINE_MS), label = "near")
     val on by animateColorAsState(
-        when (look) { LyricPick.Look.Past -> ink.copy(alpha = PAST); LyricPick.Look.Upcoming -> ink.copy(alpha = WAITING); else -> ink },
+        when (look) { LyricPick.Look.Past -> ink.copy(alpha = PAST); LyricPick.Look.Near -> ink.copy(alpha = NEAR); LyricPick.Look.Upcoming -> ink.copy(alpha = WAITING); else -> ink },
         tween(LINE_MS), label = "ink",
     )
-    val ws = if (text == null) NpLook.words(line, Settings.lyricsWords, look != LyricPick.Look.Plain) else null
-    val words = text ?: remember(line, ws) { ws?.joinToString("") { it.text } ?: line.text }
-    LyricLine(words, ws, style, sung, NpLook.motion(Settings.lyricsAnim).key, { near.value }, pos, id, line.ms, nextMs, modifier, lift = lift, maxLines = maxLines, on = on)
+    val ws = NpLook.words(line, Settings.lyricsWords, look != LyricPick.Look.Plain)
+    val words = remember(line, ws) { ws?.joinToString("") { it.text } ?: line.text }
+    LyricLine(words, ws, style, sung, NpLook.motion(Settings.lyricsAnim).key, { near.value }, pos, id, line.ms, nextMs, modifier, lift = lift, maxLines = maxLines, on = on, unsung = unsung)
 }
 
 /** A line's place taken by a note, [em] times the letters' size: its height, side and colour; on the middle of the small letters. */
@@ -126,12 +132,12 @@ internal fun Modifier.lyricLayer(centred: Boolean, blurs: BlurSteps?, soft: (() 
 /** Settings › Lyrics › Other lines › Blurred. */
 internal fun blurOthers(): Boolean = Settings.lyricsOthers == "blur"
 
-/** [blurOthers]: line [i]'s blur ([LyricPick.blur]), easing with the line change; [together]: the lines sung now; [on]: 0 … 1, how much of it shows. Reduce motion's zero animator scale makes it a switch. */
+/** [blurOthers]: line [i]'s blur ([LyricPick.blur]), easing with the line change; [together]: the lines sung now; [on]: 0 … 1, how much of it shows; [step] ([LyricPick.step]): the Lyrics page's, its neighbours' blur a step of its own. Reduce motion's zero animator scale makes it a switch. */
 @Composable
-internal fun softLine(lines: List<Lyrics.Line>, i: Int, current: Int, together: Set<Int>, on: () -> Float = { 1f }): () -> Float {
-    val d = animateFloatAsState(if (i in together) 0f else (i - current).toFloat(), tween(LINE_MS), label = "soft")
+internal fun softLine(lines: List<Lyrics.Line>, i: Int, current: Int, together: Set<Int>, step: Int? = null, on: () -> Float = { 1f }): () -> Float {
+    val d = animateFloatAsState(step?.toFloat() ?: if (i in together) 0f else (i - current).toFloat(), tween(LINE_MS), label = "soft")
     val afterBreak = remember(lines, i) { i == 0 || LyricPick.wordless(lines[i - 1].text) }
-    return { LyricPick.blur(d.value, afterBreak, on()) }
+    return { LyricPick.blur(d.value, afterBreak, on(), if (step != null) LyricPick.NEAR_BLUR else null) }
 }
 
 /**
@@ -162,14 +168,14 @@ private class SlotShow(val id: String, val finding: Boolean, val lines: List<Lyr
 
 /**
  * Now Playing's lyric line (np_show_line), resting and over the full-screen Canvas: the sung line in the Lyrics page's motion,
- * always one line tall (2026-12-17, the user), so loading, a short line and a long one sit the same; a line too long for the width
+ * always one line tall (two with [Translate.inline]: [lyricRowH]) (2026-12-17, the user), so loading, a short line and a long one sit the same; a line too long for the width
  * slides along as it's sung ([LyricSlot.slide]). Give it a touch target's height and the width of the gutters too: the row is its middle. As on that page: a drag browses, a tap on a browsed line plays from it,
  * and it goes back to the sung one [LyricPick.HAND_MS] after the hand lets go ([LyricPick.browseWait]). Any other tap does nothing.
  * While only music plays: a note ([LyricPick.said]). While the lyrics are looked up: "Finding lyrics…", once that takes [LyricSlot.FINDING_MS].
- * [lines]: the song's, null while they're looked up.
+ * [lines]: the song's, null while they're looked up. [english]: there's room for it. [full]: over the full-screen Canvas: centred, bigger ([NpLook.fullLineSp]), the picture blurred under the words ([TextPatches]).
  */
 @Composable
-internal fun InlineLyric(t: Track, lines: List<Lyrics.Line>?, sung: List<Color>?, modifier: Modifier = Modifier, centre: Boolean = false) {
+internal fun InlineLyric(t: Track, lines: List<Lyrics.Line>?, sung: List<Color>?, modifier: Modifier = Modifier, centre: Boolean = false, full: Boolean = false, english: Boolean = Translate.inline) {
     var slow by remember(t.id) { mutableStateOf(false) }
     LaunchedEffect(t.id, lines == null) { if (lines == null) { delay(LyricSlot.FINDING_MS); slow = true } }
     val finding = lines == null && slow
@@ -177,22 +183,66 @@ internal fun InlineLyric(t: Track, lines: List<Lyrics.Line>?, sung: List<Color>?
     val ink = easeInk(sung)
     Crossfade(show, modifier.fillMaxSize(), animationSpec = Motion2.fade(), label = "lyric") { s ->
         when {
-            s.finding -> Finding(centre)
-            s.lines.isNotEmpty() -> RollingLine(s.id, s.lines, s.durMs, s.id == t.id, ink, centre)
+            s.finding -> Finding(centre, full, english)
+            s.lines.isNotEmpty() -> RollingLine(s.id, s.lines, s.durMs, s.id == t.id, ink, centre, full, english)
         }
     }
 }
 
+/** The colour of the lines not sung now, dimmed from it: the plain ink, or with Lyrics colour › Main colour or Accent colour [sung]'s own. */
+@Composable
+internal fun lyricInk(sung: List<Color>?): Color = sung?.first()?.takeIf { NpLook.everyLine(Settings.lyricsSung) } ?: T2.c.text
+
+/** The least the sung line's words still to come dim to: a colour is less light than white, so it keeps more of it. */
+internal fun leastUnsung(): Float = if (NpLook.everyLine(Settings.lyricsSung)) WAITING else 0f
+
+/** What a line's English wears (and, softer still [by] [SCRIPT], its original under the romanized line): its line's own colours, softer; they change with it ([SungText]). */
+@Composable
+internal fun englishBrush(look: LyricPick.Look, sung: List<Color>?, ink: Color, by: Float = Accent2.SOFT): Brush? {
+    val line = sung ?: listOf(ink)
+    val now = when (look) { LyricPick.Look.Past -> line.map { ink.copy(alpha = PAST) }; LyricPick.Look.Near -> line.map { ink.copy(alpha = NEAR) }; LyricPick.Look.Upcoming -> line.map { ink.copy(alpha = WAITING) }; LyricPick.Look.Now -> line; else -> listOf(ink) }
+    return NpLook.sungBrush(easeInk(now.map { Accent2.softer(it, by) }, LINE_MS))
+}
+
+/** One row of the slot: the sung line, and with [Translate.inline] its English under it, there or not ([npEnglish]). */
+@Composable
+internal fun lyricRowH(full: Boolean = false, two: Boolean = Translate.inline): Dp = with(LocalDensity.current) { rowOf(NpLine.sized(full)) + if (two) Space2.xs + rowOf(npEnglish(full)) else 0.dp }
+
+/** More air under a row with its English, before the title or the mini player: the two are one group (2026-12-27, the user). */
+internal fun lyricClear(two: Boolean = Translate.inline): Dp = if (two) Space2.gutter else 0.dp
+
+/** One line of [s], as tall as it is drawn: at a big system font a line height grows with its letters, not by its own (smaller) curve. */
+internal fun Density.rowOf(s: TextStyle): Dp = s.fontSize.toDp() * (s.lineHeight.value / s.fontSize.value)
+
+/** Either row's style at rest, or [full] screen: both grow alike. */
+private fun TextStyle.sized(full: Boolean): TextStyle {
+    if (!full) return this
+    val k = NpLook.fullLineSp(Settings.lyricsSize, NpLine.fontSize.value) / NpLine.fontSize.value
+    return copy(fontSize = fontSize * k, lineHeight = lineHeight * k)
+}
+
+internal val NpEnglish = Type2.row.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal, fontStyle = NpLine.fontStyle, lineHeight = androidx.compose.ui.unit.TextUnit(22f, androidx.compose.ui.unit.TextUnitType.Sp))
+
+/** The line's English: at rest as big as the artist under the title ([NpArtist]; 2026-12-28, the user). */
+private fun npEnglish(full: Boolean) = if (full) NpEnglish.sized(true) else NpEnglish.copy(fontSize = NpArtist.fontSize, lineHeight = NpArtist.lineHeight)
+
 /** The finding state: one row, where the sung line will be, a soft light crossing its letters (still with Reduce motion). */
 @Composable
-private fun Finding(centre: Boolean) = Box(Modifier.fillMaxSize().padding(horizontal = Space2.gutter), contentAlignment = if (centre) Alignment.Center else Alignment.CenterStart) {
-    val sweep = com.wetune.ui2.moments.rememberSweep(reducedMotion())
-    BasicText(
-        "Finding lyrics…",
-        Modifier.sweepInk({ if (sweep == null) STILL else WAITING }, sweep),
-        style = Type2.secondary.copy(color = T2.c.text), maxLines = 1, // smaller than the words to come, as the note (2026-12-17, the user)
-    )
+private fun Finding(centre: Boolean, full: Boolean, two: Boolean) {
+    val style = Type2.secondary.sized(full) // smaller than the words to come, as the note (2026-12-17, the user)
+    val rowH = lyricRowH(full, two)
+    val lineH = with(LocalDensity.current) { rowOf(NpLine.sized(full)) }
+    if (full) rememberPatch(FINDING, style).let { p -> TextPatches(PatchMath.ceiling(listOf(T2.c.text))) { patch(p, (size.height - rowH.toPx() + lineH.toPx() - p.h) / 2, 0f, 1f) } }
+    Box(
+        Modifier.fillMaxSize().wrapContentHeight().height(rowH).wrapContentHeight(Alignment.Top).height(lineH).padding(horizontal = Space2.gutter),
+        contentAlignment = if (centre) Alignment.Center else Alignment.CenterStart,
+    ) {
+        val sweep = com.wetune.ui2.moments.rememberSweep(reducedMotion())
+        BasicText(FINDING, Modifier.sweepInk({ if (sweep == null) STILL else WAITING }, sweep), style = style.copy(color = T2.c.text), maxLines = 1)
+    }
 }
+
+private const val FINDING = "Finding lyrics…"
 
 /** What's drawn at [low] of its strength, and a soft light crossing it at full, at [sweep] (null: none). */
 private fun Modifier.sweepInk(low: () -> Float, sweep: State<Float>?): Modifier = if (sweep == null) graphicsLayer { alpha = low() } else graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
@@ -204,6 +254,7 @@ private fun Modifier.sweepInk(low: () -> Float, sweep: State<Float>?): Modifier 
 }
 
 private const val STILL = 0.7f // Reduce motion: the second ink
+private const val UNSUNG_FULL = 0.62f // over a picture the words to come are brighter than on the field
 private const val INLINE_NOTE = 0.9f // em, in the one line (2026-12-17, the user: 1.25 was too big there)
 private const val SWEEP = 0.5f // the light's width, of the words'
 
@@ -216,9 +267,13 @@ private fun Modifier.slideLong(slide: () -> Float) = layout { m, cs ->
 /** A too long line's ends run out softly over [GUTTER]s at the slot's sides, never cut. */
 private fun Modifier.softSides() = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
     drawContent()
-    val g = Space2.gutter.toPx()
-    val x = g / size.width
-    drawRect(Brush.horizontalGradient(0f to Color.Transparent, x to Color.Black, 1f - x to Color.Black, 1f to Color.Transparent), blendMode = BlendMode.DstIn)
+    drawRect(softSides(size.width), blendMode = BlendMode.DstIn)
+}
+
+/** [softSides]' mask over [w] px. */
+internal fun Density.softSides(w: Float): Brush {
+    val x = Space2.gutter.toPx() / w
+    return Brush.horizontalGradient(0f to Color.Transparent, x to Color.Black, 1f - x to Color.Black, 1f to Color.Transparent)
 }
 
 /** Skeleton lyrics: [rows] of bars (start and width, in this width), each row [row] tall, its bars as tall as [line]'s letters, a soft sweep in the cover tint crossing them. */
@@ -230,7 +285,7 @@ internal fun Modifier.sweepBars(rows: List<List<Pair<Float, Float>>>, row: Dp, l
     return drawBehind {
         val bh = line.toPx() * BAR_SHARE
         val r = androidx.compose.ui.geometry.CornerRadius(bh / 2)
-        val glow = (tint() ?: ink).let { androidx.compose.ui.graphics.lerp(it, ink, 0.5f) }.copy(alpha = 0.22f)
+        val glow = (com.wetune.ui2.Tint.calm(tint(), ink) ?: ink).let { androidx.compose.ui.graphics.lerp(it, ink, 0.5f) }.copy(alpha = 0.22f)
         val band = size.width * 0.6f
         val x = sweep?.let { -band + (size.width + band) * it.value }
         rows.forEachIndexed { i, bars ->
@@ -248,8 +303,14 @@ private const val BAR_SHARE = 0.62f // of the lyric line's height: about its let
 
 /** [all] (of a song [durMs] long) one line at a time, the slot's height apart. [live]: this is the playing song (else it's on its way out, and stands still). */
 @Composable
-private fun RollingLine(id: String, all: List<Lyrics.Line>, durMs: Long, live: Boolean, sung: List<Color>?, centre: Boolean) {
+private fun RollingLine(id: String, all: List<Lyrics.Line>, durMs: Long, live: Boolean, sung: List<Color>?, centre: Boolean, full: Boolean, two: Boolean) {
     val said = remember(all) { LyricPick.said(all, durMs) }
+    val tr = translationOf(all, two)
+    val ink = lyricInk(sung)
+    val english = remember(all, tr) { (tr as? Translate.State.Done)?.let { all.zip(it.lines).toMap() }.orEmpty() } // a break's note isn't in it
+    val rowH = lyricRowH(full, two)
+    val lineStyle = NpLine.sized(full).copy(textAlign = if (centre) TextAlign.Center else TextAlign.Start)
+    val englishStyle = npEnglish(full).copy(textAlign = lineStyle.textAlign)
     if (said.isEmpty()) return
     val pos = rememberPosition()
     val playing by remember(said) { derivedStateOf { said.indexOfLast { it.first.ms <= pos.value + LyricPick.LEAD_MS + Lyrics.offset(id) } } }
@@ -276,24 +337,55 @@ private fun RollingLine(id: String, all: List<Lyrics.Line>, durMs: Long, live: B
     fun browse(i: Int) { browsed = i.coerceIn(0, said.lastIndex); held = false; until = SystemClock.uptimeMillis() + LyricPick.HAND_MS }
     fun play(i: Int) { until = SystemClock.uptimeMillis() + LyricPick.HAND_MS; Playback.seek(LyricPick.seekMs(said[i].first, Lyrics.offset(id))) } // it stays there till the song arrives
     val hand = remember { floatArrayOf(0f, 0f) } // where the finger has the lines, and where it took them
-    val rowPx = with(LocalDensity.current) { NpLine.lineHeight.toPx() } // a line for a line's height: the touch box is taller
+    val rowPx = with(LocalDensity.current) { rowH.toPx() } // a line for a line's height: the touch box is taller
     var pick by remember(said) { mutableStateOf<Int?>(null) } // the line a tap plays from, as the finger lands
     val landed by rememberUpdatedState { pick = LyricPick.tapped(browsed, current) }
     val letGo by rememberUpdatedState { v: Float -> browse(LyricPick.settle(hand[0], v, Math.round(hand[1]), said.size)) }
     val base by remember(roll) { derivedStateOf { Math.round(roll.at.value) } }
     val shown = browsed ?: rest
+    /** How far along line [i] is when it's too long for the slot, and its English with it. */
+    fun slide(i: Int): Float {
+        val (line, next) = said[i]
+        val sungTo = line.words?.lastOrNull()?.endMs?.takeIf { it > line.ms } ?: line.endMs.takeIf { it > line.ms } ?: next
+        return when {
+            i == current -> LyricSlot.slide(pos.value + Lyrics.offset(id), line.ms, sungTo, reduced)
+            i == current - 1 && browsed != i -> 1f // it leaves as it ended, never sliding back first
+            else -> 0f
+        }
+    }
+    val japanese = remember(all) { japaneseSong(all) }
+    @Composable fun roman(line: Lyrics.Line) = if (Settings.lyricsRoman) remember(line, Settings.romanKeep, japanese) { romanLine(line, japanese) } ?: line else line
+    val near = maxOf(0, base - 1)..minOf(said.lastIndex, base + 1)
+    if (full) {
+        val under = near.map { i -> key(i) {
+            val line = said[i].first
+            val en = english[line]
+            Under(i, rememberPatch(roman(line).text, lineStyle), en?.let { rememberPatch(it, englishStyle) }, animateFloatAsState(if (en != null) 1f else 0f, Motion2.fade(), label = "under"))
+        } }
+        TextPatches(remember(sung, ink) { PatchMath.ceiling(sung ?: listOf(ink)) }, { roll.veil.value }) {
+            for (u in under) {
+                val d = u.i - roll.at.value
+                val a = LyricPick.inlineAlpha(abs(d))
+                if (a <= 0f) continue
+                val top = (size.height - rowPx) / 2 + d * rowPx
+                val s = slide(u.i)
+                patch(u.words, top, s, a)
+                u.english?.let { patch(it, top + rowOf(lineStyle).toPx() + Space2.xs.toPx(), s, a * u.englishIn.value) }
+            }
+        }
+    }
     Box(
-        Modifier.fillMaxSize()
+        Modifier.fillMaxSize().padding(vertical = if (full) PATCH_BLEED else 0.dp)
             .then(if (!live) Modifier else Modifier.lineDrag(
                 onDown = { landed() },
                 onStart = { held = true; hand[0] = roll.at.value; hand[1] = hand[0]; scope.launch { roll.veil.snapTo(1f) } },
                 onDrag = { dy -> val to = LyricPick.dragged(hand[0], dy, rowPx, said.size); hand[0] = to; scope.launch { roll.at.snapTo(to) } },
                 onEnd = { v -> letGo(v / rowPx) }, onTap = { pick?.let(::play) },
             ))
-            .wrapContentHeight().height(with(LocalDensity.current) { NpLine.lineHeight.toDp() }).softSides().padding(horizontal = Space2.gutter)
+            .wrapContentHeight().height(rowH).softSides()
             .graphicsLayer { alpha = roll.veil.value }
             .clearAndSetSemantics {
-                contentDescription = said[shown].first.text.let { if (it == LyricPick.NOTE) "Music" else lyricText(it) }
+                contentDescription = said[shown].first.text.let { if (it == LyricPick.NOTE) "Music" else lyricText(it, japanese) } + english[said[shown].first]?.let { ". $it" }.orEmpty()
                 if (browsed != null && shown != current) onClick("Play from this line") { play(shown); true }
                 customActions = listOf(
                     CustomAccessibilityAction("Next line") { browse(shown + 1); true },
@@ -301,31 +393,31 @@ private fun RollingLine(id: String, all: List<Lyrics.Line>, durMs: Long, live: B
                 )
             },
     ) {
-        for (i in maxOf(0, base - 1)..minOf(said.lastIndex, base + 1)) key(i) {
+        for (i in near) key(i) {
             val (line, next) = said[i]
-            val sungTo = line.words?.lastOrNull()?.endMs?.takeIf { it > line.ms } ?: line.endMs.takeIf { it > line.ms } ?: next
-            val roman = if (Settings.lyricsRoman) remember(line.text, Settings.romanKeep) { com.wetune.ui.player.romanize(line.text) } else null
-            Box(
+            val look = LyricPick.look(i, current, true)
+            val soft = englishBrush(look, sung, ink)
+            Column(
                 Modifier.fillMaxSize().graphicsLayer {
                     val d = i - roll.at.value
                     translationY = d * size.height
                     alpha = LyricPick.inlineAlpha(abs(d))
-                }.lyricLayer(centre, blurs) { abs(i - roll.at.value) },
+                }.padding(horizontal = Space2.gutter).lyricLayer(centre, blurs) { abs(i - roll.at.value) },
             ) {
                 SungText(
-                    line, next, LyricPick.look(i, current, true), NpLine.copy(textAlign = if (centre) TextAlign.Center else TextAlign.Start), sung, pos, id,
-                    Modifier.slideLong {
-                        when {
-                            i == current -> LyricSlot.slide(pos.value + Lyrics.offset(id), line.ms, sungTo, reduced)
-                            i == current - 1 && browsed != i -> 1f // it leaves as it ended, never sliding back first
-                            else -> 0f
-                        }
-                    }, text = roman, lift = 1.dp, maxLines = 1, playing = live && Playback.playing, note = INLINE_NOTE,
+                    roman(line), next, look, lineStyle, sung, pos, id,
+                    Modifier.slideLong { slide(i) }, ink = ink, lift = 1.dp, maxLines = 1, playing = live && Playback.playing, note = INLINE_NOTE, unsung = if (full) UNSUNG_FULL else leastUnsung(),
                 )
+                Crossfade(english[line], animationSpec = Motion2.fade(), label = "english") { en ->
+                    if (en != null) BasicText(en, Modifier.padding(top = Space2.xs).slideLong { slide(i) }, style = englishStyle.copy(brush = soft), maxLines = 1, softWrap = false)
+                }
             }
         }
     }
 }
+
+/** What lies under line [i] in full screen: its words' and its English's shapes. */
+private class Under(val i: Int, val words: TextPatch, val english: TextPatch?, val englishIn: State<Float>)
 
 /**
  * The line's own vertical drag: while the finger is on it every move is taken, so the room never closes, opens its lyrics or

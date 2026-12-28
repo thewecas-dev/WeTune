@@ -13,6 +13,11 @@ Built from scratch: WeTune isn't a fork or reskin of another player. Every scree
 ### Listening and sync
 - Sign in with Google inside the app for two-way YouTube Music library sync: likes, playlists and library stay in step with YouTube Music
 - Home feed, Search and Library (list or grid)
+- Moods and genres: the ones you played lately on Home, and matching ones in Search
+- Your days, month and year: a calendar of what you listened to and your most played songs and artists, kept on your phone, to share as a picture
+- Import Spotify playlists by link (the first 100 songs) or from an exported file
+- Equalizer with a curve you can draw and presets you can save
+- Home screen widget
 - Play history sent to YouTube Music for better recommendations (can be turned off)
 - Autoplay that keeps the music going with similar songs or more by the same artist
 - Downloads for offline listening
@@ -22,8 +27,8 @@ Built from scratch: WeTune isn't a fork or reskin of another player. Every scree
 - One player that changes shape: the mini player, Now Playing and the immersive bar are a single surface, with a drag that follows your finger
 - Immersive Canvas: the song's Canvas full screen, as a floating bar or with the title over it, with optional lyrics; it can turn on by itself for songs that have one
 - Animated covers from Spotify Canvas (sign in to Spotify) and Apple Music motion artwork, with a compact Cover / Canvas switch
-- Inline lyrics above the seek bar and full-screen lyrics, with word-by-word highlighting and romanization
-- Lyrics from BetterLyrics, LRCLIB, lrc.red, KuGou, NetEase and YouTube Music, matched automatically or in your own order
+- Inline lyrics above the seek bar and full-screen lyrics, with word-by-word highlighting, romanization and, with your own Google Gemini key, English under every line
+- Lyrics from BetterLyrics, LRCLIB, lrc.red, KuGou, NetEase, YouTube Music, JioSaavn and Spotify (sign in to Spotify), matched automatically or in your own order
 - Audio panel with output switching
 
 ### Queue and song menu
@@ -43,7 +48,7 @@ Built from scratch: WeTune isn't a fork or reskin of another player. Every scree
 - Frosted glass surfaces, the Geist font and hand-drawn icons
 - Three cover styles: Full width, Square and Edge to edge
 - Backgrounds: Gradient, Blurred art, Colour flow and Midnight
-- Control styles: Centred, Capsule and Split, with Line, Thick, Wave and Layered waves seek bars
+- Control styles: Centred, Capsule, Split and Wide, with Line, Thick, Wave and Layered waves seek bars
 - Standby mode: a calm, bright screen for when the phone is resting, in portrait or landscape
 - Light, dark or system theme
 
@@ -80,7 +85,7 @@ The key alias is `wetune`. Then run `./gradlew assembleRelease`.
 
 - No analytics, crash reporting or tracking SDKs.
 - Your Google sign-in cookie, Spotify sign-in cookie and Subsonic password stay on the device, in the app's private storage, and are each only sent to their own service. They are left out of settings backups.
-- WeTune talks directly to the services you use: YouTube Music, JioSaavn, your Subsonic server or add-ons, the lyrics providers listed above, Spotify and Apple Music for animated covers. For Spotify Canvas it also reads a public GitHub gist that holds Spotify's current time-code secret.
+- WeTune talks directly to the services you use: YouTube Music, JioSaavn, your Subsonic server or add-ons, the lyrics providers listed above, Google Gemini if you turn on Translate (only the lyrics and your key are sent), Spotify and Apple Music for animated covers. For Spotify's Canvas and lyrics it also reads a public GitHub gist that holds Spotify's current time-code secret.
 - Reporting plays to YouTube Music history can be turned off in Settings.
 
 ## Tech stack

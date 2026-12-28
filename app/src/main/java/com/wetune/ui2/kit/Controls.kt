@@ -25,6 +25,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -42,7 +43,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.wetune.Downloads
@@ -94,8 +97,10 @@ internal fun Modifier.tap(source: MutableInteractionSource, label: String, enabl
 /** A spinner on the 24 grid: a faint ring and a turning quarter, the same footprint as the icon it replaces. */
 @Composable
 fun Spinner(tint: Color, size: Dp = Ctl.SMALL, progress: Float? = null) {
-    val turn = if (progress == null) rememberInfiniteTransition(label = "spin").animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "turn").value else 0f
-    Spacer(Modifier.size(size).drawBehind {
+    val spin = if (progress == null) rememberInfiniteTransition(label = "spin").animateFloat(0f, 360f, infiniteRepeatable(tween(900, easing = LinearEasing)), label = "turn") else null
+    // read in its own layer's draw: a turn redraws the spinner alone, not the page (the glass's backdrop) round it
+    Spacer(Modifier.size(size).graphicsLayer().drawBehind {
+        val turn = spin?.value ?: 0f
         val w = Ic2.STROKE.dp.toPx()
         val r = this.size.minDimension * 8f / 24f
         val tl = Offset(center.x - r, center.y - r)
@@ -106,15 +111,14 @@ fun Spinner(tint: Color, size: Dp = Ctl.SMALL, progress: Float? = null) {
 
 /**
  * The Play capsule, 48 tall: the one main button on a page (album, playlist, artist, Home hero). Pressed = 97% and a
- * slightly darker fill; loading = a spinner in the icon's place, same width; disabled = 38%.
+ * slightly darker fill; [label] and [ic] (null: none) when it says more than Play; loading = a spinner in the icon's place, same width; disabled = 38%.
  */
 @Composable
-fun PlayButton(playing: Boolean, modifier: Modifier = Modifier, loading: Boolean = false, enabled: Boolean = true, pressed: Boolean? = null, onClick: () -> Unit) {
+fun PlayButton(playing: Boolean, modifier: Modifier = Modifier, loading: Boolean = false, enabled: Boolean = true, pressed: Boolean? = null, label: String = if (playing) "Pause" else "Play", ic: Ic2? = if (playing) Icons2.Pause else Icons2.Play, onClick: () -> Unit) {
     val c = T2.c
     val source = remember { MutableInteractionSource() }
     val down = pressedOf(source, pressed)
     val s = pressScale(down)
-    val label = if (playing) "Pause" else "Play"
     Row(
         modifier.height(Space2.touch).graphicsLayer { scaleX = s; scaleY = s; alpha = if (enabled) 1f else Alpha2.DISABLED }
             .background(primaryFill(down), Shape2.capsule)
@@ -122,8 +126,8 @@ fun PlayButton(playing: Boolean, modifier: Modifier = Modifier, loading: Boolean
             .padding(start = Space2.gutter, end = Space2.l),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.s, Alignment.CenterHorizontally),
     ) {
-        if (loading) Spinner(c.bg) else Icon2(if (playing) Icons2.Pause else Icons2.Play, c.bg, Ctl.SMALL)
-        BasicText(label, style = PlayLabel.copy(color = c.bg))
+        if (loading) Spinner(c.bg) else if (ic != null) Icon2(ic, c.bg, Ctl.SMALL)
+        BasicText(label, style = PlayLabel.copy(color = c.bg), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
     }
 }
 
@@ -268,18 +272,22 @@ fun Chip(text: String, modifier: Modifier = Modifier, selected: Boolean = false,
     ) { BasicText(text, style = Type2.label.copy(color = if (selected) c.bg else c.text)) }
 }
 
-/** Redesign (refs 18–21): the round white Play, a dark glyph; the centre of a header's or the player's button row. */
+/**
+ * Redesign (refs 18–21): the round white Play, a dark glyph; the centre of a header's or the player's button row.
+ * [touch]: a larger touch area around a smaller circle (Home's song shelves: 36 drawn on a 44 target).
+ */
 @Composable
-fun PlayCircle(playing: Boolean, modifier: Modifier = Modifier, size: Dp = Ctl.PLAY_CIRCLE, loading: Boolean = false, onClick: () -> Unit) {
+fun PlayCircle(playing: Boolean, modifier: Modifier = Modifier, size: Dp = Ctl.PLAY_CIRCLE, loading: Boolean = false, touch: Dp = size, icon: Dp = Ctl.ICON, label: String? = null, onClick: () -> Unit) {
     val c = T2.c
     val source = remember { MutableInteractionSource() }
     val down = pressedOf(source, null)
     val s = pressScale(down)
     Box(
-        modifier.size(size).graphicsLayer { scaleX = s; scaleY = s }.background(primaryFill(down), Shape2.capsule)
-            .tap(source, if (playing) "Pause" else "Play", !loading, onClick = onClick),
+        modifier.size(touch).graphicsLayer { scaleX = s; scaleY = s }
+            .tap(source, label ?: if (playing) "Pause" else "Play", !loading, onClick = onClick)
+            .padding((touch - size) / 2).background(primaryFill(down), Shape2.capsule),
         contentAlignment = Alignment.Center,
-    ) { if (loading) Spinner(c.bg, Ctl.ICON) else Icon2(if (playing) Icons2.Pause else Icons2.Play, c.bg, Ctl.ICON) }
+    ) { if (loading) Spinner(c.bg, icon) else Icon2(if (playing) Icons2.Pause else Icons2.Play, c.bg, icon) }
 }
 
 /** Redesign (refs 19–21): an icon in a translucent circle. [on]: a toggle, the circle solid when on. */
@@ -289,9 +297,14 @@ fun CircleButton(ic: Ic2, label: String, modifier: Modifier = Modifier, tint: Co
     val source = remember { MutableInteractionSource() }
     val down = pressedOf(source, null)
     val s = pressScale(down)
+    val bd = LocalChromeBackdrop.current // beside the page (Library's pinned row): the navbar's glass, as the pills beside it
     Box(
         modifier.size(size).graphicsLayer { scaleX = s; scaleY = s; alpha = if (enabled) 1f else Alpha2.DISABLED }
-            .then(if (on == true) Modifier.background(primaryFill(down), Shape2.capsule) else Modifier.frostButton(Shape2.capsule, down))
+            .then(when {
+                on == true -> Modifier.background(primaryFill(down), Shape2.capsule)
+                bd != null -> Modifier.glass(bd, size / 2).background(if (down) c.fillPressed else Color.Transparent, Shape2.capsule)
+                else -> Modifier.frostButton(Shape2.capsule, down)
+            })
             .tap(source, label, enabled, onClick = onClick)
             .semantics { contentDescription = label; if (on != null) stateDescription = if (on) "On" else "Off" },
         contentAlignment = Alignment.Center,
@@ -375,13 +388,19 @@ fun Switch2(on: Boolean, modifier: Modifier = Modifier) {
 /** mm:ss, the caption under seek bars. */
 fun clock(ms: Long): String = (ms.coerceAtLeast(0) / 1000).let { "%d:%02d".format(it / 60, it % 60) }
 
+/** A song's length as [clock]; a placeholder while it isn't known (0). */
+fun lengthClock(ms: Long): String = if (ms > 0) clock(ms) else "–:––"
+
+/** What's left of a [length] at [at], in the whole seconds both show: together they are always the length (0:00 and all of it at the start). */
+fun leftClock(at: Long, length: Long): String = if (length > 0) "−" + clock((length / 1000 - at / 1000) * 1000) else lengthClock(length)
+
 /**
- * The line under seek bars and the volume: [fill] over a [track], 4 dp (8 while dragging), corner 4. Tap or drag sets it;
+ * The line under seek bars and the volume: [fill] (a gradient spans the whole line) over a [track], 4 dp (8 while dragging), corner 4. Tap or drag sets it;
  * [onChange] while dragging, [onDone] on release. [buffered] draws a middle layer (seek bar). [moving]: the value read while drawing, for one that glides. [light]: it's loading.
  */
 @Composable
 fun Line2(
-    value: Float, fill: Color, track: Color, modifier: Modifier = Modifier, buffered: Float = 0f, bufferedColor: Color = track,
+    value: Float, fill: androidx.compose.ui.graphics.Brush, track: Color, modifier: Modifier = Modifier, buffered: Float = 0f, bufferedColor: Color = track,
     dragging: Boolean? = null, label: String = "", onChange: ((Float) -> Unit)? = null, onDone: ((Float) -> Unit)? = null,
     thickness: Dp = Ctl.LINE, waves: Int = 0, thumb: Boolean = false, phase: () -> Float = { 0f }, swell: () -> Float = { 1f },
     mark: LineMark? = null, moving: (() -> Float)? = null, light: com.wetune.ui2.BarLight? = null,
@@ -417,7 +436,7 @@ fun Line2(
                 val wavy = waves > 0 && h < 0.5f && swell() > 0f
                 // waves: the unplayed part only is the straight track (none under the wave)
                 val from = if (wavy) x else 0f
-                fun wave(k: Int, ink: androidx.compose.ui.graphics.Brush, stroke: Float, lo: Float = 0f, hi: Float = x) {
+                fun wave(k: Int, ink: androidx.compose.ui.graphics.Brush, stroke: Float, lo: Float = 0f, hi: Float = x, alpha: Float = 1f) {
                     val layered = waves > 1
                     val pts = WaveMath.points(x, size.height, th, WaveMath.amp(k).dp.toPx() * swell(), WaveMath.len(k).dp.toPx(), phase() + WaveMath.offset(k), layered, (if (layered) 3 else 1).dp.toPx(), lo, hi)
                     wave.reset()
@@ -432,13 +451,13 @@ fun Line2(
                             px(i + 1) - (px(i + 2) - px(i)) / 6, py(i + 1) - (py(i + 2) - py(i)) / 6, px(i + 1), py(i + 1),
                         )
                     }
-                    drawPath(wave, ink, style = Stroke(stroke, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
+                    drawPath(wave, ink, alpha, style = Stroke(stroke, cap = StrokeCap.Round, join = androidx.compose.ui.graphics.StrokeJoin.Round))
                 }
                 drawRoundRect(track, Offset(from, y), Size(size.width - from, th), r)
                 if (buffered > v) drawRoundRect(bufferedColor, Offset(from, y), Size(size.width * buffered.coerceIn(0f, 1f) - from, th), r)
                 val on = light?.rest ?: 1f
                 if (!wavy) drawRoundRect(fill, Offset(0f, y), Size(x, th), r, alpha = on)
-                else for (k in waves - 1 downTo 0) wave(k, androidx.compose.ui.graphics.SolidColor(fill.copy(alpha = fill.alpha * WaveMath.alpha(k) * on)), th) // the back wave first, the crisp front one over it
+                else for (k in waves - 1 downTo 0) wave(k, fill, th, alpha = WaveMath.alpha(k) * on) // the back wave first, the crisp front one over it
                 if (light != null && light.k.value > 0f) { // along the bar's own shape
                     val b = light.brush(track.copy(alpha = 1f), 0f, size.width)
                     if (wavy) wave(0, b, th)
@@ -449,18 +468,18 @@ fun Line2(
                     val mt = th * LineMark.WIDER
                     val my = (size.height - mt) / 2
                     val m = minOf(b, x)
-                    if (m > a) if (wavy) wave(0, androidx.compose.ui.graphics.SolidColor(mark.played), mt, a + mt / 2, m - mt / 2) else drawRoundRect(mark.played, Offset(a, my), Size(m - a, mt), CornerRadius(mt / 2))
-                    if (b > x) maxOf(a, x).let { drawRoundRect(mark.rest, Offset(it, my), Size(b - it, mt), CornerRadius(mt / 2)) }
+                    if (m > a) if (wavy) wave(0, androidx.compose.ui.graphics.SolidColor(mark.ink), mt, a + mt / 2, m - mt / 2) else drawRoundRect(mark.ink, Offset(a, my), Size(m - a, mt), CornerRadius(mt / 2))
+                    if (b > x) maxOf(a, x).let { drawRoundRect(mark.ink, Offset(it, my), Size(b - it, mt), CornerRadius(mt / 2)) }
                 }
                 // Line: the thumb always; the others only while dragging
                 val ta = if (thumb) 1f else h
-                if (ta > 0f) drawCircle(fill.copy(alpha = fill.alpha * ta), th / 2 + 4.dp.toPx(), Offset(x, size.height / 2))
+                if (ta > 0f) drawCircle(fill, th / 2 + 4.dp.toPx(), Offset(x, size.height / 2), ta)
             },
     )
 }
 
-/** A stretch of a wavy [Line2] that stands out (the best part), [from]..[to] of its width: [played] and [rest] are its inks either side of the playhead. */
-class LineMark(val from: Float, val to: Float, val played: Color, val rest: Color) {
+/** A stretch of a wavy [Line2] that stands out (the best part), [from]..[to] of its width, in [ink]. */
+class LineMark(val from: Float, val to: Float, val ink: Color) {
     companion object {
         const val WIDER = 1.4f // a wave's marked stretch against its stroke
     }
@@ -508,10 +527,14 @@ fun VolumeLine(value: Float, modifier: Modifier = Modifier, onChange: (Float) ->
     val c = T2.c
     Row(modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.m)) {
         Icon2(Icons2.Volume, c.text2, Ctl.SMALL)
-        Line2(value, c.text, c.text.copy(alpha = Alpha2.NEUTRAL_TRACK), Modifier.weight(1f), label = "Volume ${(value * 100).toInt()}%", onChange = onChange, onDone = onChange)
+        Line2(value, androidx.compose.ui.graphics.SolidColor(c.text), c.text.copy(alpha = Alpha2.NEUTRAL_TRACK), Modifier.weight(1f), label = "Volume ${(value * 100).toInt()}%", onChange = onChange, onDone = onChange)
         BasicText("${(value * 100).toInt()}", Modifier.widthIn(min = Space2.l), style = Type2.caption.copy(color = c.text3))
     }
 }
+
+/** What a field shows for [value]: [shown] untouched (cursor, keyboard composition) while the text is what was typed; text set from outside puts the cursor at its end. */
+internal fun fieldValue(shown: TextFieldValue?, value: String): TextFieldValue =
+    if (shown?.text == value) shown else TextFieldValue(value, TextRange(value.length))
 
 /**
  * A field: 56 tall at the card corner, Surface (or [background], e.g. glass for Search). Optional [label] as a caption
@@ -525,6 +548,9 @@ fun Field2(
     password: Boolean = false, // hides the text, password keyboard
 ) {
     val c = T2.c
+    var shown by remember { mutableStateOf(fieldValue(null, value)) }
+    val field = fieldValue(shown, value)
+    SideEffect { if (shown != field) shown = field }
     Row(
         modifier.fillMaxWidth().height(Ctl.BAR).then(background ?: Modifier.background(c.surface, Shape2.capsule)) // redesign: fields are pills
             .padding(start = Space2.gutter, end = Space2.xs),
@@ -535,7 +561,10 @@ fun Field2(
         Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
             if (value.isEmpty()) BasicText(placeholder, style = Type2.row.copy(color = c.text3), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
             BasicTextField(
-                value, onChange, Modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier).semantics { contentDescription = label ?: placeholder },
+                field, { val typed = it.text != shown.text; shown = it; if (typed) onChange(it.text) },
+                Modifier.fillMaxWidth().then(if (focus != null) Modifier.focusRequester(focus) else Modifier)
+                    // opened again: the cursor at the end (a tap on the text focuses first, then places its own cursor)
+                    .onFocusChanged { if (it.isFocused) shown = shown.copy(selection = TextRange(shown.text.length)) }.semantics { contentDescription = label ?: placeholder },
                 textStyle = Type2.row.copy(color = c.text), singleLine = true, cursorBrush = SolidColor(c.text),
                 keyboardOptions = when {
                     password -> androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password)
@@ -565,35 +594,32 @@ fun frostFill(pressed: Boolean = false): Color = animateColorAsState(frostTarget
 @Composable
 fun frostTarget(pressed: Boolean): Color {
     val c = T2.c
-    return LocalFrostTint.current()?.let { androidx.compose.ui.graphics.lerp(it, c.text, if (pressed) FROST_LIFT_PRESSED else FROST_LIFT).copy(alpha = FROST_ALPHA) }
+    return com.wetune.ui2.Tint.calm(LocalFrostTint.current(), c.frost)?.let { androidx.compose.ui.graphics.lerp(it, c.text, if (pressed) FROST_LIFT_PRESSED else FROST_LIFT).copy(alpha = FROST_ALPHA) }
         ?: if (pressed) c.fillPressed else c.fill
 }
 
 /** [frostFill] behind this, in [shape], with the hairline. */
 @Composable
 fun Modifier.frostButton(shape: androidx.compose.ui.graphics.Shape, pressed: Boolean = false): Modifier =
-    background(frostFill(pressed), shape).border(Dp.Hairline, T2.c.separator, shape)
+    background(frostFill(pressed), shape).border(Dp.Hairline, T2.c.hairline, shape)
 
 private const val FROST_LIFT = 0.1f
 private const val FROST_LIFT_PRESSED = 0.18f
 private const val FROST_ALPHA = 0.72f
 
 /**
- * The PRIMARY button fill (2026-12-11, the user, ref 25's Follow): solid, no frost: the cover's colour (LocalFrostTint)
- * carried most of the way to the ink, so it reads as a filled button and the ink on it ([Colors2.bg]) keeps high
+ * The PRIMARY button fill (2026-12-11, the user, ref 25's Follow): solid, no frost: the cover's hue (LocalFrostTint)
+ * in the button's fixed tone ([Accent2.button]), so it reads as a filled button and the ink on it ([Colors2.bg]) keeps high
  * contrast. Play, Follow, the selected chip and segment, a toggle that's on. No cover tint: the plain ink (white).
  * Secondary buttons take [frostButton].
  */
 @Composable
-fun primaryFill(pressed: Boolean = false): Color {
+fun primaryFill(pressed: Boolean = false, tint: Color? = LocalFrostTint.current()): Color {
     val c = T2.c
-    val target = LocalFrostTint.current()?.let { if (c.dark) androidx.compose.ui.graphics.lerp(it, c.text, if (pressed) PRIMARY_INK_PRESSED else PRIMARY_INK) else Accent2.lightPrimary(it, pressed) }
+    val target = tint?.let { Accent2.button(it, c.dark, pressed) }
         ?: if (pressed) c.playPressed else c.text
     return animateColorAsState(target, Motion2.fade(), label = "primaryFill").value
 }
-
-private const val PRIMARY_INK = 0.72f
-private const val PRIMARY_INK_PRESSED = 0.6f
 
 /**
  * A row's pressed wash (sheet rows, menus, lists; 2026-12-11, the user: never a plain dark background): the cover tint
@@ -602,7 +628,7 @@ private const val PRIMARY_INK_PRESSED = 0.6f
 @Composable
 fun rowPress(): Color {
     val c = T2.c
-    return LocalFrostTint.current()?.let { androidx.compose.ui.graphics.lerp(it, c.text, ROW_LIFT).copy(alpha = FROST_ALPHA) } ?: c.fillPressed
+    return com.wetune.ui2.Tint.calm(LocalFrostTint.current(), c.frost)?.let { androidx.compose.ui.graphics.lerp(it, c.text, ROW_LIFT).copy(alpha = FROST_ALPHA) } ?: c.fillPressed
 }
 
 private const val ROW_LIFT = 0.28f

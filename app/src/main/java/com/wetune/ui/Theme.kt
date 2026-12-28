@@ -13,30 +13,13 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
-import kotlin.math.sqrt
-import kotlin.math.tan
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
-import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
-import com.wetune.R
 import com.wetune.Settings
 
 /** Design spec §2. Neutral surfaces; the cover never tints UI, it only glows faintly behind Now Playing. */
@@ -80,10 +63,8 @@ val Light = WeColors(
  * or a typeface cache eviction) came back as the font's default, thinnest instance.
  */
 @OptIn(androidx.compose.ui.text.ExperimentalTextApi::class)
-private class AxisFont(val path: String, override val weight: FontWeight) :
+private class AxisFont(val path: String, override val weight: FontWeight, override val style: androidx.compose.ui.text.font.FontStyle) :
     androidx.compose.ui.text.font.AndroidFont(androidx.compose.ui.text.font.FontLoadingStrategy.Blocking, Loader, FontVariation.Settings(FontVariation.weight(weight.weight))) {
-    override val style = androidx.compose.ui.text.font.FontStyle.Normal
-
     object Loader : TypefaceLoader {
         override fun loadBlocking(context: android.content.Context, font: androidx.compose.ui.text.font.AndroidFont): android.graphics.Typeface =
             (font as AxisFont).let { f ->
@@ -93,10 +74,10 @@ private class AxisFont(val path: String, override val weight: FontWeight) :
     }
 }
 
-private fun variable(path: String) = FontFamily(listOf(200, 300, 400, 500, 600, 700, 800).map { AxisFont(path, FontWeight(it)) })
+private fun variable(path: String, style: androidx.compose.ui.text.font.FontStyle) = listOf(200, 300, 400, 500, 600, 700, 800).map { AxisFont(path, FontWeight(it), style) }
 
-/** Geist everywhere (OFL, Vercel; assets/fonts/geist-OFL.txt). */
-val Geist = variable("fonts/geist.ttf")
+/** Geist everywhere, upright and its own italic (OFL, Vercel; assets/fonts/geist-OFL.txt covers both). */
+val Geist = FontFamily(variable("fonts/geist.ttf", androidx.compose.ui.text.font.FontStyle.Normal) + variable("fonts/geist-italic.ttf", androidx.compose.ui.text.font.FontStyle.Italic))
 
 val LocalColors = staticCompositionLocalOf { Dark }
 object WT {

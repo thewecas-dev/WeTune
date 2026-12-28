@@ -125,30 +125,11 @@ object CoverTone {
     private const val STANDS_OUT = 0.01 // less is a stray pixel or a dull one
     private const val HUE_SHARE = 0.15 // of the heaviest's weight: less is a detail, not the cover's colour
     private const val HUE_APART = 30f // degrees: closer is the same colour by name
-
-    /** A deep paper shade of [tone]: its hue, saturation kept rich (a grey stays grey), dark enough for white type. */
-    fun paper(tone: Int): Color {
-        val hsv = FloatArray(3).also { android.graphics.Color.colorToHSV(tone, it) }
-        val s = if (hsv[1] < 0.12f) hsv[1] else hsv[1].coerceIn(0.45f, 0.75f)
-        return Color(android.graphics.Color.HSVToColor(floatArrayOf(hsv[0], s, 0.30f)))
-    }
 }
 
 /** WCAG contrast ratio of [a] on [b] (both opaque). */
 fun contrast(a: Color, b: Color): Float {
     val la = a.luminance() + 0.05f; val lb = b.luminance() + 0.05f
     return maxOf(la, lb) / minOf(la, lb)
-}
-
-/**
- * [c] moved the least toward [toward] (white for light text, black for dark) that reads at [min]:1 on [bg]; [toward]
- * itself when even that can't (then it's as readable as plain text there).
- */
-fun liftToContrast(c: Color, bg: Color, toward: Color, min: Float = 4.5f): Color {
-    if (contrast(c, bg) >= min) return c
-    if (contrast(toward, bg) < min) return toward
-    var lo = 0f; var hi = 1f
-    repeat(14) { val mid = (lo + hi) / 2f; if (contrast(androidx.compose.ui.graphics.lerp(c, toward, mid), bg) >= min) hi = mid else lo = mid }
-    return androidx.compose.ui.graphics.lerp(c, toward, hi)
 }
 

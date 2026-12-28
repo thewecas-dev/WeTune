@@ -152,12 +152,35 @@ class Ui2RoomTest {
         assertEquals(0L, LyricPick.followWait(0L, 11_000L, -1, 0)) // never touched: follows
     }
 
-    @Test fun queueOpensAtTheTopWhenThePlayingSongFits() {
-        assertEquals(0, QueueOrder.restItem(2, rows = 9)) // header + 3 songs fit: nothing hidden under the bar
-        assertEquals(0, QueueOrder.restItem(0, rows = 9))
-        assertEquals(30, QueueOrder.restItem(30, rows = 9)) // deep in the queue: one row above the playing song
-        assertEquals(8, QueueOrder.restItem(8, rows = 9))
-        assertEquals(0, QueueOrder.restItem(-1, rows = 9))
+    @Test fun queueOpensAtThePlayingSong() {
+        assertEquals(0, QueueOrder.restItem(0)) // the first song: right under the header
+        assertEquals(3, QueueOrder.restItem(2)) // item 0 is the header: the third song itself, even in a short queue
+        assertEquals(31, QueueOrder.restItem(30))
+        assertEquals(2, QueueOrder.place(2, null, 5))
+        assertEquals(0, QueueOrder.place(0, null, 1)) // a single song
+        assertEquals(0, QueueOrder.place(-1, null, 5)) // none known yet
+        assertEquals(4, QueueOrder.place(9, null, 5))
+    }
+
+    @Test fun queueOpensAtThePlayingCopyAndInShuffleOrder() {
+        val ids = listOf("a", "b", "a", "c") // "a" twice: the copy that plays, not the first
+        assertEquals("a#2", QueueOrder.keys(ids)[QueueOrder.place(2, null, ids.size)])
+        val plays = listOf(3, 0, 2, 1)
+        assertEquals(2, QueueOrder.place(2, plays, 4)) // the shuffle's third
+        assertEquals(0, QueueOrder.place(3, plays, 4))
+        assertEquals("a#2", QueueOrder.keys(plays.map { ids[it] })[QueueOrder.place(2, plays, 4)])
+        assertEquals(0, QueueOrder.place(7, plays, 4)) // not in the order: the top
+    }
+
+    @Test fun anySongCanSitAtTheTopOfTheQueue() {
+        val row = 138; val height = 1500
+        for (size in 1..40) for (top in 1 until size) {
+            val under = (size - top) * row + QueueOrder.tail(height, row, top, size) // from the playing row to the list's end
+            assertTrue("$top of $size", under >= height) // so the list can scroll that far
+            if ((size - top) * row >= height) assertEquals(0, QueueOrder.tail(height, row, top, size)) // and no more than needed
+        }
+        assertEquals(height - row, QueueOrder.tail(height, row, 19, 20)) // the last song
+        assertEquals(0, QueueOrder.tail(height, row, 0, 1)) // a single song: no blank to scroll
     }
 
     @Test fun tapSeeksWithTheOffsetTakenOut() {
@@ -269,6 +292,69 @@ class Ui2RoomTest {
         assertEquals(g.art.right - RoomGeo.OVERLAP, g.colLeft, 0.01f) // the column starts on the art's faded edge
         assertFalse(g.extrasShown) // 200 dp of extras don't fit above the controls here
         assertTrue(g.anchor > g.barBottom && g.anchor < g.slimTop)
+    }
+
+    /** Every size and dock: upright phones, a tablet, narrow (the bar in two rows), sideways. */
+    private val rooms = listOf(501f to 1113f, 480f to 1067f, 411f to 914f, 360f to 800f, 360f to 640f, 800f to 1280f, 1113f to 501f).map { (w, h) -> RoomGeo(w, h, 36f, 24f, 0f, 0f, 328f, RoomGeo.DOCK, 0f) }
+
+    @Test fun theLyricsCoverFollowsHideStatusBarAsNowPlayingDoes() {
+        for (cover in listOf(false, true)) {
+            assertTrue(Room2.restingBar(Room2.Ui(), cover))
+            assertEquals(cover, Room2.restingBar(Room2.Ui(mode = Room2.Mode.Lyrics), cover)) // without it: shown, as before
+            assertFalse(Room2.restingBar(Room2.Ui(mode = Room2.Mode.Queue), cover))
+            assertFalse(Room2.restingBar(Room2.Ui(mode = Room2.Mode.Audio), cover))
+        }
+    }
+
+    @Test fun theCoverOverTheLyricsNeedsRoomForAFewLines() {
+        val on = rooms.filter { it.coverRoom }
+        assertTrue(on.any { it.w == 501f } && on.any { it.w == 360f && it.h == 800f })
+        assertFalse(rooms.any { it.wide && it.coverRoom })
+        assertFalse(rooms.any { it.h == 640f && it.coverRoom }) // 360 × 640: no lines would be left
+        on.forEach { g ->
+            assertTrue(g.slimTop - g.w >= RoomGeo.COVER_LINES)
+            assertEquals(1f, g.share, 0.001f) // the whole square is what its surface was made for
+            assertTrue(g.coverAnchor + com.wetune.ui2.Space2.m.value >= g.w + RoomGeo.COVER_FADE) // the sung line's letters are past the fade
+        }
+    }
+
+    @Test fun underTheCoverTheSungLinesMiddleRestsHalfwayToTheOpenBar() = rooms.filter { it.coverRoom }.forEach { g ->
+        for (half in listOf(30f, 48f, 75f)) { // one row, two, with English
+            val y = g.coverRest(half)
+            assertEquals(y + half - g.w, g.slimTop - y - half, 0.01f)
+        }
+        assertEquals(g.coverAnchor, g.coverRest(null), 0f) // not timed: from the top
+        assertEquals(g.coverAnchor, g.coverRest(400f), 0f) // too tall for the room: never over the cover
+    }
+
+    @Test fun lyricToolsHideOnlyWithTheCoverOrInFullScreen() {
+        val ui = Room2.Ui(mode = Room2.Mode.Lyrics)
+        assertTrue(Room2.lyricTools(ui, cover = false, chrome = false)) // no cover: always there, as before
+        assertFalse(Room2.lyricTools(ui, cover = true, chrome = false))
+        assertTrue(Room2.lyricTools(ui, cover = true, chrome = true))
+        assertTrue(Room2.lyricTools(ui.copy(stepper = true), cover = true, chrome = false)) // the offset is being set
+        assertFalse(Room2.lyricTools(ui.copy(full = true), cover = false, chrome = false))
+        assertTrue(Room2.lyricTools(ui.copy(full = true), cover = true, chrome = true))
+    }
+
+    @Test fun aHeldRowStaysInTheListAndTakesItAlongAtItsEnds() {
+        assertEquals(0f, QueueOrder.held(200f, 64f, 800f), 0.01f)
+        assertEquals(-14f, QueueOrder.held(750f, 64f, 800f), 0.01f) // over the tools: it shows whole, right above them
+        assertEquals(30f, QueueOrder.held(-30f, 64f, 800f), 0.01f)
+        assertEquals(0f, QueueOrder.edge(200f, 64f, 800f, true, true), 0.01f)
+        assertTrue(QueueOrder.edge(780f, 64f, 800f, true, true) > 0f)
+        assertTrue(QueueOrder.edge(-20f, 64f, 800f, true, true) < 0f)
+        assertEquals(0f, QueueOrder.edge(780f, 64f, 800f, true, false), 0.01f) // the last song: nowhere to go
+        assertEquals(0f, QueueOrder.edge(-20f, 64f, 800f, false, true), 0.01f)
+        assertEquals(QueueOrder.edge(5000f, 64f, 800f, true, true), QueueOrder.edge(9000f, 64f, 800f, true, true), 0.01f) // at most so fast
+    }
+
+    /** At rest only the gap over the first row fades, so that row is whole and the one before it gone; scrolled, the fade follows the list down, never faster than it. */
+    @Test fun theQueuesFadeFollowsTheList() {
+        assertEquals(8f, QueueOrder.fade(0f, 8f, 0f), 0f)
+        assertEquals(13f, QueueOrder.fade(5f, 8f, 0f), 0f)
+        assertEquals(RoomGeo.TOOLS_FADE, QueueOrder.fade(500f, 8f, 0f), 0f)
+        assertEquals(8f, QueueOrder.fade(500f, 8f, 1f), 0f) // a row in the hand
     }
 
     @Test fun edgeAveragesTheFootOrTheRightSide() {

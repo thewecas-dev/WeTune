@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The widget at 4 x 2: the title over previous, play / pause, next, beside the cover. Only the blur (widget_back) stretches: the cover takes its width from the height, so it keeps its shape at any size the launcher gives. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/widget_panel" android:layout_width="match_parent" android:layout_height="match_parent" android:layoutDirection="ltr">
+    <ImageView android:id="@+id/widget_back" android:layout_width="match_parent" android:layout_height="match_parent" android:scaleType="fitXY" android:importantForAccessibility="no" />
+    <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="horizontal" android:baselineAligned="false">
+        <ImageView android:id="@+id/widget_cover" android:layout_width="wrap_content" android:layout_height="match_parent" android:adjustViewBounds="true" android:scaleType="fitStart" android:importantForAccessibility="no" />
+        <FrameLayout android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:layout_marginLeft="-8dp">
+            <LinearLayout android:id="@+id/widget_text" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:layout_marginLeft="16dp" android:layout_marginRight="16dp" android:paddingTop="24dp">
+                <TextView android:id="@+id/widget_title" android:layout_width="match_parent" android:layout_height="wrap_content" android:textSize="20sp" android:fontFamily="sans-serif" android:textStyle="bold"
+                    android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false" android:importantForAccessibility="no" />
+                <TextView android:id="@+id/widget_artist" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="3dp" android:textSize="13sp" android:fontFamily="sans-serif"
+                    android:maxLines="1" android:ellipsize="end" android:includeFontPadding="false" android:importantForAccessibility="no" />
+            </LinearLayout>
+            <FrameLayout android:id="@+id/widget_buttons" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_gravity="bottom" android:paddingBottom="16dp" android:layout_marginRight="8dp">
+                <ImageButton android:id="@+id/widget_prev" android:layout_width="48dp" android:layout_height="48dp" android:layout_gravity="left"
+                    android:padding="12dp" android:scaleType="fitCenter" android:src="@drawable/ic_prev" android:background="?android:attr/selectableItemBackgroundBorderless" />
+                <ImageButton android:id="@+id/widget_play" android:layout_width="48dp" android:layout_height="48dp" android:layout_gravity="center"
+                    android:padding="8dp" android:scaleType="fitCenter" android:src="@drawable/ic_play" android:background="?android:attr/selectableItemBackgroundBorderless" />
+                <ImageButton android:id="@+id/widget_next" android:layout_width="48dp" android:layout_height="48dp" android:layout_gravity="right"
+                    android:padding="12dp" android:scaleType="fitCenter" android:src="@drawable/ic_next" android:background="?android:attr/selectableItemBackgroundBorderless" />
+            </FrameLayout>
+        </FrameLayout>
+    </LinearLayout>
+</FrameLayout>

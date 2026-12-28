@@ -6,11 +6,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import com.wetune.Library
 import com.wetune.Playback
 import com.wetune.Settings
@@ -32,6 +31,10 @@ object LibraryGrid {
     val FILTERS = listOf("All", "Playlists", "Albums", "Artists", "Songs")
     /** The selected filter, kept for the session (the page leaves the composition when an album opens). */
     val selected = mutableIntStateOf(0)
+    /** Songs follows the grid / list toggle like the cards do (it used to always show rows). */
+    fun songGrid(f: Int, grid: Boolean): Boolean = grid && FILTERS.getOrNull(f) == "Songs"
+    /** Song indices in rows of [cols], for the Songs grid. */
+    fun songCells(n: Int, cols: Int): List<IntRange> = (0 until n step cols).map { it until minOf(it + cols, n) }
     val SORTS = listOf("recent" to "Recently played", "name" to "Name", "added" to "Recently added")
 
     fun filter(items: List<Card>, f: Int): List<Card> = when (FILTERS.getOrNull(f)) {
@@ -50,6 +53,15 @@ object LibraryGrid {
 
     /** A Library card's covers: the newest songs' (lists are newest first), each picture once, four at most. */
     fun covers(songs: List<Track>): List<String> = songs.mapNotNull { it.art?.takeIf(String::isNotBlank) }.distinct().take(4)
+
+    /** The Liked songs and Downloads cards' count lines ("1,204 songs", "86 songs · 412 MB"). */
+    fun likedLine(n: Int): String = if (n == 0) "No liked songs yet" else String.format(java.util.Locale.ROOT, "%,d songs", n)
+    fun downloadsLine(n: Int, bytes: Long): String = if (n == 0) "Nothing downloaded yet" else String.format(java.util.Locale.ROOT, "%,d songs · %s", n, SettingsText.size(bytes))
+
+    /** History's count line: [opened] are the albums, playlists and artists among it. */
+    fun historyLine(songs: Int, opened: Int): String = listOfNotNull(
+        "$songs songs".takeIf { songs > 1 }, "1 song".takeIf { songs == 1 }, "$opened opened".takeIf { opened > 0 },
+    ).joinToString(" · ").ifEmpty { "Nothing played yet" }
 }
 
 /** Your songs marked liked: YouTube's (signed in) and this device's own. */
@@ -65,12 +77,14 @@ fun LibraryPage(list: LazyListState, pad: PaddingValues, onGroup: (Route2) -> Un
     val c = T2.c
     val open = opener(onOpen)
     val sheets = LocalSheets.current
+    val openCard = LocalOpenCard.current
     var filter by LibraryGrid.selected // kept for the session: opening an album and coming Back keeps Albums (and the list keeps its scroll)
-    val scope = rememberCoroutineScope()
     val grid = Settings.libraryGrid
     val sort = Settings.librarySort
     val recent = remember(Settings.recents()) { Settings.recents().filterIsInstance<Card>().map { it.browseId } }
-    val cards = LibraryGrid.sort(LibraryGrid.filter(libraryCards(), filter), sort, recent)
+    // playlists still coming in from Spotify lead, whatever the order
+    val importing = if (filter <= 1) com.wetune.Imports.all.filter { !it.saved }.map(::importCard) else emptyList()
+    val cards = importing + LibraryGrid.sort(LibraryGrid.filter(libraryCards(), filter), sort, recent)
     val liked = likedSongs()
     val dl = Library.downloads
     // three across need 480 dp; under it two, each half the row, so names stay readable
@@ -83,24 +97,30 @@ fun LibraryPage(list: LazyListState, pad: PaddingValues, onGroup: (Route2) -> Un
                 IconButton2(if (grid) Icons2.List else Icons2.Grid, if (grid) "Show as a list" else "Show as a grid") { Settings.libraryGrid = !grid }
             }
         }
-        // the cards and the pills at half the cover tint (2026-12-12, the user: too much colour)
-        item("entries") { CompositionLocalProvider(LocalFrostTint provides calmFrostTint()) {
-            Row(Modifier.padding(horizontal = Space2.gutter, vertical = Space2.s), horizontalArrangement = Arrangement.spacedBy(Space2.s)) {
-                EntryTile(Icons2.HeartOn, "Liked songs", if (liked.isEmpty()) "No liked songs yet" else "${liked.size} songs", Modifier.weight(1f), covers = LibraryGrid.covers(liked)) { onGroup(Route2.Group("liked", "Liked songs")) }
-                EntryTile(Icons2.Downloaded, "Downloads", if (dl.isEmpty()) "Nothing downloaded yet" else "${dl.size} songs · ${SettingsText.size(com.wetune.Downloads.usedBytes())}", Modifier.weight(1f), covers = LibraryGrid.covers(dl)) { onGroup(Route2.Group("downloads", "Downloads")) }
+        // Liked songs and Downloads stacked, full width, on Home's frost with no cover tint (direction C, 2026-12-24)
+        item("entries") {
+            Column(Modifier.padding(horizontal = Space2.gutter, vertical = Space2.s), verticalArrangement = Arrangement.spacedBy(Space2.s)) {
+                EntryTile(Icons2.HeartOn, c.liked, "Liked songs", LibraryGrid.likedLine(liked.size), covers = LibraryGrid.covers(liked)) { onGroup(Route2.Group("liked", "Liked songs")) }
+                EntryTile(Icons2.Downloaded, c.text, "Downloads", LibraryGrid.downloadsLine(dl.size, com.wetune.Downloads.usedBytes()), covers = LibraryGrid.covers(dl)) { onGroup(Route2.Group("downloads", "Downloads")) }
             }
-        } }
-        item("filters") { CompositionLocalProvider(LocalFrostTint provides calmFrostTint()) {
-            FilterRow(LibraryGrid.FILTERS, filter, Modifier.padding(vertical = Space2.s), onSort = {
-                sheets?.show {
-                    SheetHeading("Sort by", Icons2.Sort, Modifier.padding(start = SheetDims.INSET, end = SheetDims.INSET, bottom = SheetDims.GAP))
-                    LibraryGrid.SORTS.forEach { (k, label) -> MenuRow2(Icons2.Check.takeIf { k == sort }, label) { Settings.librarySort = k; close() } }
-                }
-            }) { if (it != filter) { filter = it; scope.launch { list.scrollToItem(0) } } } // a new filter starts at the top
-        } }
+        }
+        // scrolled past, the shell's pinned copy ([LibraryChrome]) takes its place: this one hides so the two never show at once
+        item("filters") { LibraryFilters(list, Modifier.padding(vertical = Space2.s).graphicsLayer { alpha = if (libraryPinned(list)) 0f else 1f }) }
         if (LibraryGrid.FILTERS[filter] == "Songs") {
             if (liked.isEmpty()) item("none") { Note("No songs yet", "Songs you like show up here.") }
-            itemsIndexed(liked, key = { i, t -> "s:$i:${t.id}" }) { i, t -> SongRow(t) { Playback.play(liked, i, "Playlist" to "Liked songs") } }
+            val play = { i: Int -> Playback.play(liked, i, "Playlist" to "Liked songs") }
+            if (LibraryGrid.songGrid(filter, grid)) {
+                // the same tiles as the cards' grid: cover, title, artist; long-press = the song menu
+                items(LibraryGrid.songCells(liked.size, cols), key = { row -> "sg:${row.first}:${liked[row.first].id}" }, contentType = { "songs" }) { row ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = Space2.gutter, vertical = Space2.s), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.Top) {
+                        row.forEach { i ->
+                            val t = liked[i]
+                            CoverTile(t.art, t.title, t.artist, size = tile, playing = playingAccent(t.id), onLongClick = { sheets?.show { SongSheet(t, open = openCard) } }) { play(i) }
+                        }
+                        repeat(cols - row.count()) { Spacer(Modifier.width(tile)) }
+                    }
+                }
+            } else itemsIndexed(liked, key = { i, t -> "s:$i:${t.id}" }, contentType = { _, _ -> "song" }) { i, t -> SongRow(t) { play(i) } }
             return@LazyColumn
         }
         val newPlaylist = { sheets?.show { NewPlaylistSheet() }; Unit }
@@ -132,6 +152,38 @@ fun LibraryPage(list: LazyListState, pad: PaddingValues, onGroup: (Route2) -> Un
     }
 }
 
+/** Library's filter pills and sort button; a new filter starts the list at the top. */
+@Composable
+private fun LibraryFilters(list: LazyListState, modifier: Modifier = Modifier) = CompositionLocalProvider(LocalFrostTint provides calmFrostTint()) {
+    val sheets = LocalSheets.current
+    val scope = rememberCoroutineScope()
+    var filter by LibraryGrid.selected
+    val sort = Settings.librarySort
+    FilterRow(LibraryGrid.FILTERS, filter, modifier, onSort = {
+        sheets?.show {
+            SheetHeading("Sort by", Icons2.Sort, Modifier.padding(start = SheetDims.INSET, end = SheetDims.INSET, bottom = SheetDims.GAP))
+            LibraryGrid.SORTS.forEach { (k, label) -> MenuRow2(Icons2.Check.takeIf { k == sort }, label) { Settings.librarySort = k; close() } }
+        }
+    }) { if (it != filter) { filter = it; scope.launch { list.scrollToItem(0) } } }
+}
+
+/** The filter row has scrolled up to its pinned place (the list's top, under the status bar). Read at draw/layout time. */
+internal fun libraryPinned(list: LazyListState): Boolean =
+    list.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "filters" }?.let { it.offset < 0 } ?: (list.firstVisibleItemIndex > 0)
+
+/**
+ * The filter row pinned at the top of Library once it scrolls up there (2026-12-24, the user: keep the pills and sort on
+ * screen). Beside the page like Search's pills, so they take the navbar's frost of the app backdrop ([LocalChromeBackdrop]):
+ * the page can't blur itself. Shown only while pinned, exactly where the list's row would be, so nothing jumps.
+ */
+@Composable
+internal fun LibraryChrome(bd: Backdrop, list: LazyListState, top: androidx.compose.ui.unit.Dp) {
+    val pinned by remember(list) { derivedStateOf { libraryPinned(list) } }
+    Box(Modifier.fillMaxSize()) { // the page's own size: the same slide as the page
+        if (pinned) CompositionLocalProvider(LocalChromeBackdrop provides bd) { LibraryFilters(list, Modifier.padding(top = top + Space2.s)) }
+    }
+}
+
 /** New playlist: a name, then Create (on YouTube Music when signed in, else on this device). */
 @Composable
 private fun SheetScope.NewPlaylistSheet() {
@@ -151,4 +203,5 @@ private fun SheetScope.NewPlaylistSheet() {
             }
         }
     }
+    SheetGroup { MenuRow2(Icons2.Import, "Import from Spotify", "Paste a playlist link or open a file") { push { ImportStep() } } }
 }

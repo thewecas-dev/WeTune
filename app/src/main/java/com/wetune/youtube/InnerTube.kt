@@ -82,9 +82,13 @@ object InnerTube {
         }.getOrNull() ?: "IN"
     }
 
-    /** [continuation]: the next page's token, sent as YouTube's ctoken / continuation URL parameters (a radio's next songs). */
-    fun post(endpoint: String, body: JSONObject = JSONObject(), client: String = "WEB_REMIX", version: String = clientVersion, continuation: String? = null): JSONObject {
-        val v = visitor
+    /**
+     * [continuation]: the next page's token, sent as YouTube's ctoken / continuation URL parameters (a radio's next songs).
+     * [anonymous]: not as the user, so hundreds of searches (an import) never land in their search history.
+     */
+    fun post(endpoint: String, body: JSONObject = JSONObject(), client: String = "WEB_REMIX", version: String = clientVersion, continuation: String? = null, anonymous: Boolean = false): JSONObject {
+        val v = if (anonymous) null else visitor
+        val signedIn = !anonymous && signedIn
         body.put(
             "context", JSONObject().put(
                 "client", JSONObject()
@@ -97,7 +101,7 @@ object InnerTube {
             .url("$ORIGIN/youtubei/v1/$endpoint?prettyPrint=false" + continuation?.let { "&ctoken=$it&continuation=$it&type=next" }.orEmpty()) // tokens come URL-encoded already
             .header("User-Agent", UA)
             .post(body.toString().toRequestBody("application/json".toMediaType()))
-        headers().forEach { (k, v) -> b.header(k, v) }
+        headers().filterKeys { !anonymous || (it != "Cookie" && it != "Authorization" && it != "X-Goog-AuthUser") }.forEach { (k, v) -> b.header(k, v) }
         if (v != null) b.header("X-Goog-Visitor-Id", v)
         http.newCall(b.build()).execute().use { r ->
             // 401 only: a 403 is usually YouTube's bot check, not a lapsed sign-in
@@ -106,7 +110,7 @@ object InnerTube {
             if (r.code == 401) throw HttpError(401, "YouTube sign-in expired. Sign in again from the You tab.")
             if (!r.isSuccessful) throw HttpError(r.code, "YouTube Music request failed (${r.code})")
             return JSONObject(r.body!!.string()).also { o ->
-                o.optJSONObject("responseContext")?.optString("visitorData")?.takeIf { it.isNotBlank() }?.let { visitor = it }
+                o.optJSONObject("responseContext")?.optString("visitorData")?.takeIf { it.isNotBlank() }?.let { if (!anonymous) visitor = it }
             }
         }
     }

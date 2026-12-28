@@ -1,32 +1,48 @@
 package com.wetune
 
 import com.wetune.ui2.np.NpLook
+import com.wetune.ui2.np.PatchMath
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
 import org.junit.Test
 
 /** The Look settings as the new Now Playing reads them. */
 class Ui2LookTest {
-    private val field = Color(0xFF1A2340)
-
     private val hues = com.wetune.ui.CoverTone.Hues(listOf(Color(0xFFFF2D55), Color(0xFFE8C547), Color(0xFF2E7D32)), Color(0xFFE8C547))
 
     @Test fun titleAndSungLineChoicesEachLookDifferent() {
-        val gradient = NpLook.sung("cover", hues, field)!!
-        val accent = NpLook.sung("accent", hues, field)!!
-        val dominant = NpLook.sung("dominant", hues, field)!!
+        val gradient = NpLook.sung("cover", hues)!!
+        val accent = NpLook.sung("accent", hues)!!
+        val dominant = NpLook.sung("dominant", hues)!!
         assertTrue(gradient.size >= 2) // a gradient
         assertEquals(1, accent.size); assertEquals(1, dominant.size)
         assertNotEquals(accent, dominant) // they used to collapse into one accent
         assertNotEquals(gradient, accent)
-        assertNull(NpLook.sung("white", hues, field)) // the plain ink
-        assertEquals(accent, NpLook.sung("vibrant", hues, field)) // an old choice, migrated to Accent
-        assertNull(NpLook.sung("muted", hues, field)) // an old choice, migrated to White
-        assertNull(NpLook.sung("cover", null, field)) // colours not known yet: the plain ink meanwhile
+        assertEquals(listOf("seek", "best"), NpLook.INKS.map { it.first }.filter(NpLook::everyLine))
+        assertNull(NpLook.sung("white", hues)) // the plain ink
+        assertEquals(accent, NpLook.sung("vibrant", hues)) // an old choice, migrated to Accent
+        assertNull(NpLook.sung("muted", hues)) // an old choice, migrated to White
+        assertNull(NpLook.sung("cover", null)) // colours not known yet: the plain ink meanwhile
+    }
+
+    /** One list for the title, the lyrics and the seek bar: no two choices look alike, whatever the cover; Pale main colour, gone, looked like White. */
+    @Test fun noTwoColourChoicesLookAlike() {
+        fun lab(c: Color) = com.wetune.ui2.kit.Mesh.lab(c.toArgb())
+        fun far(a: Color, b: Color) = lab(a).zip(lab(b)).sumOf { (x, y) -> ((x - y) * (x - y)).toDouble() }.let(Math::sqrt)
+        val white = com.wetune.ui2.Dark2.text
+        for (h in 0 until 360 step 5) for (second in listOf(null, 60f, 120f, 180f)) {
+            val own = Color.hsl(h.toFloat(), 0.7f, 0.5f)
+            val x = com.wetune.ui.CoverTone.Hues(listOf(own), second?.let { Color.hsl((h + it) % 360f, 0.8f, 0.5f) })
+            val all = NpLook.INKS.map { (k, _) -> k to (NpLook.sung(k, x) ?: listOf(white)) }
+            for ((i, a) in all.withIndex()) for (b in all.drop(i + 1)) if (a.second.size == b.second.size) assertTrue("$h $second ${a.first} ${b.first} ${far(a.second[0], b.second[0])}", far(a.second[0], b.second[0]) >= (if (setOf(a.first, b.first) == setOf("dominant", "accent")) 0.02 else 0.04)) // the two light tints get close only where the cover's two hues are
+            assertTrue(far(com.wetune.ui2.Accent2.of(h.toFloat(), com.wetune.ui2.Accent2.Role.Pale), white) < 0.035)
+        }
+        assertEquals(NpLook.INKS.size, NpLook.INKS.map { it.second }.toSet().size)
     }
 
     @Test fun seekBarStylesDiffer() {
@@ -64,11 +80,24 @@ class Ui2LookTest {
     }
 
     @Test fun seekColourAndAlignment() {
-        assertTrue(NpLook.seekCover("cover"))
-        assertFalse(NpLook.seekCover("theme"))
         assertTrue(NpLook.centred("center"))
         assertFalse(NpLook.centred("start"))
         assertFalse(NpLook.centred("weird")) // unknown: left
+    }
+
+    @Test fun fullScreenLineIsAQuarterOfTheWayToTheLyricsPage() {
+        assertEquals(18.75f, NpLook.fullLineSp(24, 17f), 0f)
+        assertEquals(20.25f, NpLook.fullLineSp(30, 17f), 0f)
+        assertEquals(21.75f, NpLook.fullLineSp(36, 17f), 0f)
+    }
+
+    /** The blur under the words: nothing where there are none, full under the letters, and no step on the way. */
+    @Test fun patchFadesWithoutAnEdge() {
+        for (top in listOf(30, 60, 200)) {
+            assertEquals(0, PatchMath.alpha(0, top)); assertEquals(255, PatchMath.alpha(top, top))
+            for (v in 1..top) assertTrue(PatchMath.alpha(v, top) >= PatchMath.alpha(v - 1, top))
+        }
+        assertEquals(0, PatchMath.alpha(0, 0)) // an empty row
     }
 
     @Test fun lyricSizesAreSmallMediumLarge() {

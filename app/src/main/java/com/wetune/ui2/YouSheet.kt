@@ -6,6 +6,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.unit.Dp
@@ -32,21 +45,86 @@ object SyncLine {
     }
 }
 
+/** The sleep timer's minutes left, counted up so 30 minutes start at 30 and the last one says 1; null when it's off or over. Pure, so it's tested. */
+object SleepLeft {
+    fun minutes(endsAt: Long, now: Long): Int? = if (endsAt <= now) null else ((endsAt - now + 59_999) / 60_000).toInt()
+
+    /** How long until [minutes] changes. */
+    fun next(endsAt: Long, now: Long): Long = (endsAt - now - 1) % 60_000 + 1
+}
+
+/** [SleepLeft.minutes], counting down while on screen. */
 @Composable
-private fun Separator() = Box(Modifier.padding(horizontal = Space2.gutter, vertical = Space2.xs).fillMaxWidth().height(1.dp).background(T2.c.separator))
+private fun sleepLeft(): Int? {
+    val ends = Playback.sleepEndsAt
+    val life = LocalLifecycleOwner.current
+    var now by remember(ends) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(life, ends) {
+        life.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                now = System.currentTimeMillis()
+                if (ends <= now) break
+                delay(SleepLeft.next(ends, now))
+            }
+        }
+    }
+    return SleepLeft.minutes(ends, now)
+}
+
+/** History, Downloads and Sleep timer in one strip (2026-12-27, the user): three equal parts, the card's look and corner. The timer's part shows the minutes left while it's on. */
+@Composable
+private fun Shortcuts(modifier: Modifier, onHistory: () -> Unit, onDownloads: () -> Unit, onSleep: () -> Unit) {
+    val r = Shape2.rounded(SheetDims.inner(LocalScreenCorner.current))
+    val left = sleepLeft()
+    Row(modifier.fillMaxWidth().frostButton(r).clip(r).height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
+        Shortcut(Icons2.History, "History", onClick = onHistory)
+        PartLine()
+        Shortcut(Icons2.Download, "Downloads", onClick = onDownloads)
+        PartLine()
+        Shortcut(Icons2.Sleep, "Sleep timer", left?.let { "$it min" }, onSleep)
+    }
+}
+
+@Composable
+private fun PartLine() = Box(Modifier.width(1.dp).fillMaxHeight().padding(vertical = Space2.m).background(T2.c.separator))
+
+/** One part of the strip; [value] stands in for [name] and is read out with it. */
+@Composable
+private fun RowScope.Shortcut(ic: Ic2, name: String, value: String? = null, onClick: () -> Unit) {
+    val c = T2.c
+    val source = remember { MutableInteractionSource() }
+    val down = pressedOf(source, null)
+    val wash by animateFloatAsState(if (down) 1f else 0f, if (down) Motion2.pressIn() else Motion2.pressOut(), label = "wash")
+    val s = pressScale(down)
+    Box(
+        Modifier.weight(1f).fillMaxHeight().heightIn(min = Space2.row).drawBehind { drawRect(c.fillPressed, alpha = wash) }.tap(source, name, true, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            Modifier.graphicsLayer { scaleX = s; scaleY = s }.padding(vertical = Space2.s).clearAndSetSemantics { contentDescription = if (value == null) name else "$name, $value left" },
+            horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(Space2.xs),
+        ) {
+            Icon2(ic, c.text, Ctl.SMALL)
+            BasicText(value ?: name, style = Type2.secondary.copy(color = c.text, fontWeight = if (value != null) FontWeight.SemiBold else FontWeight.Medium), maxLines = 1)
+        }
+    }
+}
+
+/** How tall the You sheet opens: all of it, at the default text size. */
+private val YOU_OPEN = 744.dp
 
 /**
- * The You sheet (Browse board): account and the sync line, shortcuts (History, Downloads, Sleep timer), the settings
- * groups.
+ * The You sheet (Browse board): account and the sync line, Your days, the shortcuts (History,
+ * Downloads, Sleep timer), the settings groups.
  */
 @Composable
-fun SheetScope.YouSheet(onGroup: (Route2.Group) -> Unit) {
+fun SheetScope.YouSheet(onPage: (Route2) -> Unit) {
     val account = Sync.account
     val (state, detail) = SyncLine.of(
         InnerTube.signedIn, Sync.expired, Sync.pulling, Sync.pending,
         Sync.lastPull.takeIf { it > 0 }?.let { (System.currentTimeMillis() - it) / 60_000 },
     )
-    fun go(g: Route2.Group) = openPage { onGroup(g) }
+    fun go(r: Route2) = openPage { onPage(r) }
     // behind it: your own photo, blurred (2026-12-11, the user: never the song's cover while signed in). Signed out
     // (2026-12-21, the user): the song playing's colours, like any other sheet; nothing playing, the neutral frost
     tintFrom(account?.photo)
@@ -57,23 +135,17 @@ fun SheetScope.YouSheet(onGroup: (Route2.Group) -> Unit) {
     val scroll = rememberScrollState()
     var grown by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(scroll.value > 0) { if (scroll.value > 0) grown = true }
-    Column(Modifier.animateContentSize(Motion2.glide()).heightIn(max = if (grown) Dp.Infinity else 720.dp).verticalScroll(scroll)) {
+    Column(Modifier.animateContentSize(Motion2.glide()).heightIn(max = if (grown) Dp.Infinity else YOU_OPEN).verticalScroll(scroll)) {
         YouHeader(account?.photo, account?.name ?: "You", state, detail, Modifier.padding(top = Space2.s, bottom = SheetDims.GAP), centred = true)
-        // redesign (ref 25): what's playing, as a frosted card with its Play circle
-        Playback.current?.let { t ->
-            FeatureCard(t.art, if (Playback.wanted) "Now playing" else "Paused", t.title, t.artist, Modifier.padding(start = SheetDims.INSET, end = SheetDims.INSET, bottom = SheetDims.GAP)) {
-                PlayCircle(Playback.wanted, size = Space2.touch) { Playback.toggle() }
-            }
-        }
-        Separator()
-        MenuRow2(Icons2.History, "History") { go(Route2.Group("history", "History")) }
-        MenuRow2(Icons2.Download, "Downloads") { go(Route2.Group("downloads", "Downloads")) }
-        MenuRow2(Icons2.Sleep, "Sleep timer", Playback.sleepEndsAt.takeIf { it > 0 }?.let { "On · ends in ${((it - System.currentTimeMillis()) / 60_000).coerceAtLeast(1)} min" }) { push { SleepStep() } }
-        Separator()
-        SettingValueRow(Icons2.Appearance, "Look", "Theme, navbar, screen corner") { go(Route2.Group("look", "Look")) }
-        SettingValueRow(Icons2.Playback, "Playback", "Audio quality, crossfade, Canvas") { go(Route2.Group("playback", "Playback")) }
+        DaysCard(Modifier.padding(start = SheetDims.INSET, end = SheetDims.INSET, bottom = SheetDims.GAP)) { go(Route2.Month(java.time.YearMonth.now())) }
+        Shortcuts(
+            Modifier.padding(start = SheetDims.INSET, end = SheetDims.INSET, bottom = SheetDims.GAP),
+            onHistory = { go(Route2.Group("history", "History")) }, onDownloads = { go(Route2.Group("downloads", "Downloads")) }, onSleep = { push { SleepStep() } },
+        )
+        SettingValueRow(Icons2.Appearance, "Look", "Theme, Now Playing, lyrics and Standby") { go(Route2.Group("look", "Look")) }
+        SettingValueRow(Icons2.Playback, "Playback", "Quality, crossfade, queue and sources") { go(Route2.Group("playback", "Playback")) }
         SettingValueRow(Icons2.SyncNow, "Account and sync", if (account != null) "${account.name} · YouTube Music" else "Sign in to YouTube Music") { go(Route2.Group("account", "Account and sync")) }
-        SettingValueRow(Icons2.Storage, "Storage", "Downloads and cache") { go(Route2.Group("storage", "Storage")) }
+        SettingValueRow(Icons2.Storage, "Storage", "Downloads, cache and backups") { go(Route2.Group("storage", "Storage")) }
         SettingValueRow(Icons2.Info, "About", "WeTune ${Updates.installed()}") { go(Route2.Group("about", "About")) }
     }
 }
@@ -85,6 +157,10 @@ private fun SheetScope.StepHead(title: String) {
         BasicText(title, style = Type2.title.copy(color = T2.c.text))
     }
 }
+
+/** The Sleep timer row of Now Playing's ⋯ menu: the same step, and the minutes left while it's on. */
+@Composable
+internal fun SheetScope.SleepRow() = MenuRow2(Icons2.Sleep, "Sleep timer", sleepLeft()?.let { "$it min left" }) { push { SleepStep() } }
 
 @Composable
 private fun SheetScope.SleepStep() {
@@ -117,14 +193,15 @@ fun SheetScope.ExpiredSheet(onSignIn: () -> Unit) {
     MenuRow2(Icons2.Close, "Later") { close() }
 }
 
-/** Ported: a newer WeTune on GitHub, its notes, Update (download, then Android's installer) or Later. */
+/** Ported: a newer WeTune on GitHub, its notes, Update (download, then Android's installer) or Open release page (Settings.updateHow), or Later. */
 @Composable
 fun SheetScope.UpdateSheet() {
     val rel = Updates.available ?: return
     val p = Updates.progress
     SheetText("WeTune ${rel.version} is out", "You have ${Updates.installed()}", Icons2.Download)
     if (rel.notes.isNotBlank()) Notes(rel.notes)
-    MenuRow2(Icons2.Download, if (p == null) "Update" else "Downloading ${(p * 100).toInt()}%", enabled = p == null) { Updates.install(rel) }
+    if (Updates.inApp(Settings.updateHow)) MenuRow2(Icons2.Download, if (p == null) "Update" else "Downloading ${(p * 100).toInt()}%", enabled = p == null) { Updates.get(rel) }
+    else MenuRow2(Icons2.External, "Open release page") { Updates.get(rel); Updates.dismiss(); close() }
     MenuRow2(Icons2.Close, "Later") { Updates.dismiss(); close() }
 }
 

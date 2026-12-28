@@ -9,6 +9,7 @@
         <include domain="sharedpref" path="pins.xml" />
         <include domain="file" path="library.json" />
         <include domain="file" path="sync.json" />
+        <include domain="file" path="plays.log" />
     </cloud-backup>
     <device-transfer>
         <include domain="sharedpref" path="settings.xml" />
@@ -17,5 +18,6 @@
         <include domain="sharedpref" path="pins.xml" />
         <include domain="file" path="library.json" />
         <include domain="file" path="sync.json" />
+        <include domain="file" path="plays.log" />
     </device-transfer>
 </data-extraction-rules>

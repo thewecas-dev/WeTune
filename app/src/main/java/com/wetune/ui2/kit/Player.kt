@@ -7,18 +7,10 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -60,17 +52,32 @@ class Tool(val ic: Ic2, val label: String, val on: Boolean, val open: Boolean = 
 
 /**
  * Home's "Continue where you left off" (2026-12-11, the user: Moments took the hero, this is a small strip under it):
- * the song's cover (16:9 whole for a video), what it's doing ([heroLabel]), its title, and Play; a tap opens Now Playing.
+ * the song's cover (16:9 whole for a video), what it's doing ([heroLabel]; restored: where it stopped, [stoppedAt]), its
+ * title, who it's by, and Play; a tap opens Now Playing. No outline (2026-12-24, the user). It leads the Continue area (2026-12-24,
+ * the user: "give it some emphasis"): taller than the cells with a 64 cover, the title a step up, "Stopped at" in the cover's
+ * accent, the plain fill (the cells take half), and a thin line along its bottom edge for how far the song got ([stoppedFraction]).
  */
 @Composable
-fun ContinueStrip(t: Track, playing: Boolean?, accent: Color, modifier: Modifier = Modifier, onPlay: () -> Unit, onOpen: () -> Unit) {
+fun ContinueStrip(t: Track, playing: Boolean?, accent: Color, modifier: Modifier = Modifier, at: Long = 0, length: Long = 0, onPlay: () -> Unit, onOpen: () -> Unit) {
     val c = T2.c
-    val shape = Shape2.rounded(Shape2.card(LocalScreenCorner.current, Space2.row))
-    val art = Space2.xxl
+    val h = Space2.row + Space2.gutter
+    val shape = Shape2.rounded(Shape2.card(LocalScreenCorner.current, h))
+    val art = Space2.row
     val video = remember(t.art) { com.wetune.youtube.isVideoArt(t.art) }
+    val got = if (playing == null) stoppedFraction(at, length) else null
     Row(
-        modifier.padding(horizontal = Space2.gutter).fillMaxWidth().height(Space2.row).frostButton(shape)
-            .tap(remember { MutableInteractionSource() }, "Open Now Playing", true, onClick = onOpen).padding(horizontal = Space2.s),
+        modifier.padding(horizontal = Space2.gutter).fillMaxWidth().height(h).clip(shape).background(c.fill)
+            .drawWithContent {
+                drawContent()
+                got?.let { f -> // the track, then how far it got, flush with the bottom edge (the clip rounds its ends with the corners)
+                    val line = PROGRESS_LINE.toPx(); val y = size.height - line
+                    drawRect(c.separator, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Size(size.width, line))
+                    drawRect(accent, androidx.compose.ui.geometry.Offset(0f, y), androidx.compose.ui.geometry.Size(size.width * f, line))
+                }
+            }
+            .tap(remember { MutableInteractionSource() }, "Open Now Playing", true, onClick = onOpen)
+            // each end sits as far from its side as from the top and bottom; the line's room is always kept, so nothing shifts when it goes
+            .padding(start = (h - PROGRESS_LINE - art) / 2, end = (h - PROGRESS_LINE - Ctl.CIRCLE) / 2, bottom = PROGRESS_LINE),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.m),
     ) {
         ArtImage(t.art, Modifier.height(art).width(if (video) art * 16 / 9 else art), Shape2.cover(art), size = if (video) null else art)
@@ -78,19 +85,32 @@ fun ContinueStrip(t: Track, playing: Boolean?, accent: Color, modifier: Modifier
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.xs)) {
                 val (ic, label, ink) = heroLabel(playing, accent, c.text2)
                 Icon2(ic, ink, Ctl.TINY)
-                BasicText(if (playing == null && narrowScreen()) "Continue" else label, style = Type2.caption.copy(color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis) // the whole line is too long for a narrow strip
+                val text = (if (playing == null) stoppedAt(at, length) else null) ?: if (playing == null && narrowScreen()) "Continue" else label // the whole line is too long for a narrow strip
+                BasicText(text, style = Type2.caption.copy(color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            BasicText(t.title, style = Type2.row.copy(color = c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(t.title, style = Type2.title.copy(color = c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(com.wetune.ui2.lineOf(t), style = Type2.secondary.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        PlayCircle(playing == true, size = Space2.touch - Space2.s, onClick = onPlay)
+        PlayCircle(playing == true, size = Ctl.CIRCLE, onClick = onPlay) // the house size, as the shelves' and pages' Play
     }
 }
+
+/** "Stopped at 2:14 of 4:05" (no length known: "Stopped at 2:14"); null at the very start, where there's nothing to say. Pure, so it's tested. */
+fun stoppedAt(at: Long, length: Long): String? = when {
+    at < 1000 -> null
+    length > 0 -> "Stopped at ${clock(at)} of ${clock(length)}"
+    else -> "Stopped at ${clock(at)}"
+}
+
+/** How far the stopped song got (0..1) for the strip's bottom line; null when there's nothing to draw (no length, or at the start). Pure, so it's tested. */
+fun stoppedFraction(at: Long, length: Long): Float? = if (length <= 0 || at < 1000) null else (at.toFloat() / length).coerceIn(0f, 1f)
+private val PROGRESS_LINE = 2.dp
 
 /** The hero's label: what the song is doing. Pure, so it's tested. */
 fun heroLabel(playing: Boolean?, accent: Color, quiet: Color): Triple<Ic2, String, Color> = when (playing) {
     true -> Triple(Icons2.Playing, "Playing now", accent)
     false -> Triple(Icons2.Pause, "Paused", quiet)
-    null -> Triple(Icons2.History, "Continue where you left off", quiet)
+    null -> Triple(Icons2.Seek, "Continue where you left off", accent) // the strip's lead line, in the cover's accent
 }
 
 enum class SyncState { Synced, Syncing, Off }

@@ -49,7 +49,10 @@ class CustomizationMigrationTest {
         assertEquals("start", alignMigration("end"))
         assertEquals("accent", sungMigration("vibrant"))
         assertEquals("white", sungMigration("muted"))
-        listOf("cover", "accent", "dominant", "primary", "white").forEach { assertEquals(it, sungMigration(it)) }
+        com.wetune.ui2.np.NpLook.INKS.forEach { (k, _) -> assertEquals(k, sungMigration(k)) }
+        assertEquals("white", sungMigration("primary")) // Pale main colour looked white
+        // the seek bar's old two, onto the shared list: its "cover" was the cover's main colour, not the blend
+        assertEquals("seek", seekColorMigration("cover")); assertEquals("white", seekColorMigration("theme"))
         assertEquals("cover", sungMigration("gone"))
         // the title colour: never saved → the sung line's; saved → its own, cut like the sung line
         assertEquals("dominant", titleColorMigration(null, "dominant"))

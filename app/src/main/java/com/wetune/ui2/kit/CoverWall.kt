@@ -65,20 +65,18 @@ internal object CoverWall {
     fun shift(rows: Double, loop: Int): Float = (rows.mod(loop.toDouble()) - loop).toFloat()
 
     /** A page's square covers, each picture once (YouTube links one at several sizes); video frames are 16:9, so they stay out. */
-    fun covers(feed: List<Section>): List<String> =
-        feed.flatMap { s -> s.cards.mapNotNull { it.art } + s.tracks.mapNotNull { it.art } }.filter { it.isNotBlank() && !isVideoArt(it) }.distinctBy(::hiRes)
+    fun covers(feed: List<Section>): List<String> = arts(feed.flatMap { s -> s.cards.map { it.art } + s.tracks.map { it.art } })
+
+    /** The same for a list of pictures (Liked songs', Downloads' songs, newest first). */
+    fun arts(arts: List<String?>): List<String> = arts.filterNotNull().filter { it.isNotBlank() && !isVideoArt(it) }.distinctBy(::hiRes)
 }
 
 /** The emblem on a [BrowseHero]: a stronger shade of the page's [tint], its glyph at 4.5:1 or more. Pure, so it's tested. */
 internal object Emblem {
-    private const val SAT = 0.45f
-    private const val LIGHTNESS = 0.42f // dark theme; less where a bright hue (yellow, green) would wash out the white glyph
-
     fun fill(tint: Color?, c: Colors2): Color {
         val argb = tint?.toArgb()
         if (argb == null || Accent2.ofTint(argb, c.dark) == null) return lerp(tint ?: c.frost.copy(alpha = 1f), c.text, if (c.dark) 0.14f else 0.08f)
-        if (!c.dark) return Accent2.lightPrimary(tint)!! // the Play button's own fill there
-        return generateSequence(LIGHTNESS) { it - 0.01f }.map { Color.hsl(Accent2.hue(argb), SAT, it) }.first { contrast(Color.White, it) >= 4.5f }
+        return if (c.dark) Accent2.of(Accent2.hue(argb), Accent2.Role.Deep) else Accent2.button(tint, false)!! // the Play button's own fill there
     }
 
     fun ink(tint: Color?, c: Colors2): Color = if (tint == null || contrast(Color.White, fill(tint, c)) < 4.5f) c.text else Color.White

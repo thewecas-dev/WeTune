@@ -184,6 +184,8 @@ class ShellState {
     // Search's results and filter, by query: they outlive the page while an album or artist opens from them (Back returns to the same list)
     var results by mutableStateOf<Pair<String, Triple<Any?, String?, Map<String, List<Any>>>>?>(null)
     var filter by mutableStateOf("" to 0)
+    /** Search as it first opens (the recent searches are saved elsewhere and stay). */
+    fun clearSearch() { query = ""; submitted = ""; results = null; filter = "" to 0 }
 }
 
 /** A tab's icon and label on the frost: the navbar's and [Segmented]'s. */
@@ -387,7 +389,6 @@ internal fun SearchBar(bd: Backdrop, shell: ShellState, modifier: Modifier = Mod
  */
 // Shared (2026-12-11, the user): Now Playing's open bar and its full-screen modes show this same one: [background] carries
 // their frost (the row's own is drawn by the row's glass), [cover] their cover thread, [openLabel] what a tap does there.
-private const val MINI_LINE_CONTRAST = 3f // a non-text mark on the frost (WCAG 1.4.11)
 
 @Composable
 internal fun MiniPlayer(
@@ -399,7 +400,7 @@ internal fun MiniPlayer(
 ) {
     val c = T2.c
     // the line's colour has the frost's source (the active page's cover, else the playing song's: the user, 2026-12-11): the
-    // accent of the frost tint's hue, eased because the shell eases the frost, and lifted until it reads on the frost
+    // accent of the frost tint's hue, eased because the shell eases the frost
     val frostTint = LocalFrostTint.current
     val wide = remember { floatArrayOf(0f) } // its line's width, px
     val pos = rememberBarPosition(live && progress == null) { wide[0] }
@@ -429,11 +430,9 @@ internal fun MiniPlayer(
                 val w = size.width - 2 * inset
                 wide[0] = w
                 val y = size.height - lh
-                val ground = (frostTint() ?: c.frost).copy(alpha = 1f)
-                val accent = Accent2.ofTint(ground.toArgb(), c.dark) ?: c.text
-                val line = com.wetune.ui.liftToContrast(accent, ground, if (c.dark) androidx.compose.ui.graphics.Color.White else androidx.compose.ui.graphics.Color.Black, MINI_LINE_CONTRAST)
+                val line = frostTint()?.let { Accent2.ofTint(it.toArgb(), c.dark) }?.let { Tint.calm(it, c.text) } ?: c.text
                 drawRoundRect(line.copy(alpha = Alpha2.TRACK), Offset(inset, y), Size(w, lh), CornerRadius(lh / 2))
-                val f = progress?.invoke() ?: if (dur > 0) pos.value.toFloat() / dur else 0f
+                val f = progress?.invoke() ?: com.wetune.songFraction(pos.value, dur)
                 drawRoundRect(line, Offset(inset, y), Size(w * f.coerceIn(0f, 1f), lh), CornerRadius(lh / 2), alpha = light.rest)
                 if (light.k.value > 0f) drawRoundRect(light.brush(c.text, inset, inset + w), Offset(inset, y), Size(w, lh), CornerRadius(lh / 2))
             }

@@ -2,7 +2,6 @@ package com.wetune.ui2.np
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.snap
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.animation.animateColorAsState
@@ -45,14 +44,15 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import com.wetune.Playback
@@ -72,9 +72,7 @@ import kotlinx.coroutines.withContext
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.TileMode
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
@@ -82,7 +80,7 @@ import kotlin.math.roundToInt
  * Now Playing, one room (np4: the user's controls board, 2026-12-11). Resting: the art fills the top of the room and fades
  * into a field of its own edge colour; under it the title row, the seek bar and the transport, and the room capsule
  * Lyrics · Audio · Queue on the navbar's line. Lyrics (also a swipe up) or Queue: all of that
- * gives way to Lyrics | the mini player | Queue, the list and the room's labelled tools, in one move upwards; nothing shrinks
+ * gives way to Lyrics | the mini player | Queue, the list and the room's labelled tools at the top, in one move upwards; nothing shrinks
  * (2026-12-17, the user). Audio: the controls stay; the art gives way to
  * Overview · Source · Pipeline. Swipe down or Back returns. Tap the art: Cover ↔ Canvas (none: a nudge and a tick); while
  * the Canvas shows, the top-right button grows it to the full-screen immersive view (over Lyrics: full-screen lyrics). Long-press: Standby. Always dark.
@@ -161,11 +159,19 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
     LaunchedEffect(ui.full, ui.immersive, canvasOn) { chrome = !(ui.full || ui.immersive); poke++ }
     // full screen: the tools, the side buttons and the leave button show and hide with [chrome]
     val chromeIn by animateFloatAsState(if (chrome) 1f else 0f, if (reduced) snap() else Motion2.fade(), label = "chrome")
+    // Look › Cover in lyrics, where the room is tall enough ([RoomGeo.coverRoom]): its tools lie over the cover: they show as the page opens and at a touch, then fade too
+    val coverOn = Settings.lyricsCover && RoomShown.coverFits
+    val coverOnNow by rememberUpdatedState(coverOn)
+    LaunchedEffect(ui.mode, coverOn) { if (coverOn && ui.mode == Room2.Mode.Lyrics && !ui.full) { chrome = true; poke++ } }
+    val ctxRoom = LocalContext.current
+    val spoken = remember { ctxRoom.getSystemService(android.view.accessibility.AccessibilityManager::class.java)?.isTouchExplorationEnabled == true } // TalkBack: nothing hides from it
+    val toolsIn by animateFloatAsState(if (Room2.lyricTools(ui, coverOn, chrome || spoken)) 1f else 0f, if (reduced) snap() else Motion2.fade(), label = "tools")
+    val cov = animateFloatAsState(if (coverOn && !ui.full) 1f else 0f, if (reduced) snap() else Motion2.glide(), label = "cover") // full screen: the lines have the whole height
     val zones = remember { arrayOfNulls<Rect>(3) }
     val canvasNow by rememberUpdatedState(canvasOn)
     val corner = Room2.corner(ui, canvasOn) // the top-right button: it enters and leaves full screen in one place (2026-12-17, the user)
-    // the status bar hides only on the resting room; Lyrics, Queue and Audio show it (the shell reads this)
-    SideEffect { RoomShown.resting = ui.mode == Room2.Mode.Rest; RoomShown.bare = (ui.full || ui.immersive) && !chrome } // full screen: the status bar goes with the rest
+    // the status bar hides on the resting room and over the lyrics' cover; Lyrics without it, Queue and Audio show it (the shell reads this)
+    SideEffect { RoomShown.resting = Room2.restingBar(ui, coverOn); RoomShown.bare = (ui.full || ui.immersive) && !chrome } // full screen: the status bar goes with the rest
     DisposableEffect(Unit) { onDispose { RoomShown.resting = true; RoomShown.bare = false } }
 
     // the nudge (no Canvas) and the one-time Standby hint, both on the art
@@ -202,17 +208,18 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
     val groundRef = remember { mutableStateOf<Color?>(null) }
     val pillRef = remember { mutableStateOf<Color?>(null) }
     val glassRef = remember { arrayOf<() -> Color?>({ null }) } // the frost's own colour: the navbar's song tint (2026-12-12, the user)
-    CompositionLocalProvider(LocalRoomBackdrop provides roomBd, LocalFrostTint provides { fieldRef[0]() }, LocalRoomGlassTint provides { glassRef[0]() }, LocalRoomGround provides { groundRef.value }, LocalPillGround provides { pillRef.value }) {
+    val stir = remember { { glassUntil = android.os.SystemClock.uptimeMillis() + GLASS_FOLLOW_MS } }
+    CompositionLocalProvider(LocalRoomStir provides stir, LocalRoomBackdrop provides roomBd, LocalFrostTint provides { fieldRef[0]() }, LocalRoomGlassTint provides { glassRef[0]() }, LocalRoomGround provides { groundRef.value }, LocalPillGround provides { pillRef.value }) {
         BoxWithConstraints(
             modifier.fillMaxSize().clip(RoundedCornerShape(topStart = screen, topEnd = screen)).nestedScroll(pull)
                 // any touch puts the Standby hint away
-                .pointerInput(Unit) { awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); if (hint) hint = false } } }
+                .pointerInput(Unit) { awaitPointerEventScope { while (true) { awaitPointerEvent(PointerEventPass.Initial); if (hint) hint = false; glassUntil = android.os.SystemClock.uptimeMillis() + GLASS_FOLLOW_MS } } } // and the frost follows what a finger moves (a drag in the queue, a tap)
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                         val st = uiNow
                         val fs = st.full || st.immersive
-                        if (!fs && !(canvasNow && k.value == 0f && au.value == 0f)) return@awaitEachGesture
+                        if (!fs && !(coverOnNow && st.mode == Room2.Mode.Lyrics) && !(canvasNow && k.value == 0f && au.value == 0f)) return@awaitEachGesture
                         if (chrome) { poke++; return@awaitEachGesture } // shown: a touch keeps it a while longer
                         chrome = true
                         // full screen: a touch only reveals, except on the mini player (lyrics: [zones] 2, Canvas: 1), which never
@@ -232,8 +239,6 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
             val dir = LocalLayoutDirection.current
             var panelFull by rememberSaveable { mutableFloatStateOf(PANEL_FULL) } // the resting controls + the gap + the room capsule
             val panelSlim = RoomGeo.DOCK // the open bar (a narrow room adds its second row, [RoomGeo.twoRow])
-            val lineH = with(d) { NpLine.lineHeight.toDp().value } // one line, always: loading, a short one, a long one ([InlineLyric])
-            val lineBox = maxOf(lineH, Space2.touch.value) // its touch area
             // the sung line's slot over the title ([LyricSlot]): opening and closing is one movement ([slot] 0 closed … 1 open), read
             // only in layout and draw, that carries the cover and everything round it
             val lineOn = Settings.npShowLine
@@ -254,7 +259,11 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
                 font = d.fontScale,
             )
             val geo = geoAt(0f) // the slot closed
-            val geoLine = geoAt(lineH) // and open: only the art, its fade and the line sit elsewhere
+            // and open: only the art, its fade and the line sit elsewhere. Where the line's English doesn't fit (sideways on a short screen), the line alone
+            val lineTwo = lyricRowH().let { h -> com.wetune.Translate.inline && geoAt(h.value).extrasShown }
+            val lineH = lyricRowH(two = lineTwo).value // one height, always: loading, a short line, a long one ([InlineLyric]); with [com.wetune.Translate.inline], two rows
+            val lineBox = maxOf(lineH, Space2.touch.value) // its touch area
+            val geoLine = geoAt(lineH + lyricClear(lineTwo).value).takeIf { it.extrasShown } ?: geoAt(lineH)
             val geoNow = if (slotOpen) geoLine else geo
             val coverDp = { lerp(geo.cover, geoLine.cover, slot.value) }
             val framed = geo.cover != geo.art
@@ -270,7 +279,7 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
             val coverHaze = rememberHaze(t.art)
             val neutral = NpStyleLook.neutralFrost(bg) // Midnight: no cover tint on the frost
             // the frost's tint: exactly the navbar's (Shell: the song cover's average hue as a page tint), never the field
-            val navTint = animateColorAsState(coverHaze?.takeUnless { neutral }?.let { Accent2.page(Accent2.hue(it.avg.toArgb()), c.dark) } ?: c.frost.copy(alpha = 1f), Motion2.fade(), label = "navTint")
+            val navTint = animateColorAsState(rememberSongTint(t.art, coverHaze)?.takeUnless { neutral } ?: c.frost.copy(alpha = 1f), Motion2.fade(), label = "navTint")
             glassRef[0] = remember { { navTint.value } }
             val haze = still?.haze ?: coverHaze
             val fieldTarget = if (neutral) Color.Black else if (bg.haze) haze?.let { Bleed.field(it.avg.toArgb()) } ?: c.bg
@@ -279,9 +288,12 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
             val tint = remember { { field.value } }
             fieldRef[0] = tint
             val ctx = LocalContext.current
-            val coverPx = geoNow.image.maxDimension.dp.let { with(d) { it.roundToPx() } }
+            // the slot closed: asked for by the line's room, Translate (a taller line) and a song without lyrics (none) had the cover loaded and faded in again (2026-12-28, the user: a flash)
+            val coverPx = geo.image.maxDimension.dp.let { with(d) { it.roundToPx() } }
             val footSpec = RoomFoot(geoNow.share, neutral)
-            val footed = footSpec.takeIf { geo.foot }
+            val coverRoom = geoAt((lyricRowH(two = Settings.lyricsLineEnglish) + lyricClear(Settings.lyricsLineEnglish)).value).coverRoom // whether Translate is on or not
+            SideEffect { RoomShown.coverFits = coverRoom }
+            val footed = footSpec.takeIf { geo.foot || coverOn } // the cover over the lyrics melts whatever the resting one does
             // what shows of each song behind the controls ([CoverStack]): its picture, surface and background change as one
             fun softPage(x: com.wetune.sources.Track, note: Boolean = x.art == null) =
                 CoverPage(null, null, null, knownHaze(x.art)?.let { Bleed.field(it.avg.toArgb()) } ?: com.wetune.ui.CoverTone.cached(x.art)?.let(Bleed::field) ?: fieldTarget, note = note)
@@ -289,7 +301,8 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
             // the old song's Canvas is gone with its song: its still stands in for it as it leaves
             val canvasWas = remember { arrayOfNulls<Pair<String, Haze?>>(1) }
             remember(t.id) {
-                canvasWas[0]?.takeIf { (id, _) -> id != t.id && id == stack.top.id }?.let { (id, h) ->
+                canvasWas[0]?.takeIf { (id, _) -> id != t.id && id == stack.top.id && !Room2.compact(uiNow.mode) } // over Lyrics or Queue it wasn't showing
+                    ?.let { (id, h) ->
                     CanvasStill.of(id)?.let { s -> stack.top.freeze(CoverPage(s.image, if (geo.foot) RoomShown.canvas?.takeIf { it.first == id }?.third ?: stack.top.page.foot else null, h, region = true)) }
                 }
             }
@@ -302,7 +315,7 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
                 if (art != null && footed != null) stack.top.takeIf { it.id == t.id && it.page.whole }?.let { l -> CoverPages.sharp(ctx, art, footed, coverPx, l.page)?.let { stack.show(t.id, it, 0) } }
             }
             // Full width's surface ([CoverTail]) lies behind the text: coloured text is lifted to read on the lighter of it and the field
-            val footArt = stack.top.page.foot
+            val footArt = stack.top.page.foot.takeIf { geo.foot }
             // the Canvas's own, live; it fades with the video. Its first frame's stays the text's and the pill's ground, or their inks would flicker
             val live = remember(t.id, footSpec) { CanvasFoot(RoomShown.canvas?.takeIf { it.first == t.id && it.second == footSpec }?.third) }
             var liveFirst by remember(live) { mutableStateOf(live.tail) }
@@ -324,10 +337,10 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
             val groundNow by animateColorAsState(ground, tween(FIELD_MS), label = "ground")
             val pillNow by animateColorAsState(pillFoot?.let { f -> geoNow.pillRows().map { f.over(under, it) }.maxByOrNull { it.luminance() } } ?: under, tween(FIELD_MS), label = "pill")
             SideEffect { groundRef.value = groundNow; pillRef.value = pillNow }
-            // Look › Sung line: Gradient, Accent, Dominant or White, each its own colours, lifted to read on the field
+            // Lyrics colour: the cover's hues in fixed tones ([NpLook.sung])
             val hues = rememberHues(t.art)
             val sungKey = Settings.lyricsSung
-            val sung = remember(sungKey, hues, ground) { NpLook.sung(sungKey, hues, ground) } // eased where it's drawn ([easeInk])
+            val sung = remember(sungKey, hues) { NpLook.sung(sungKey, hues) } // eased where it's drawn ([easeInk])
             // Look › Background › Colour flow: the mesh's clock (seconds), read only while drawing. It runs on frames (so it
             // stops with the app hidden), pauses while Lyrics / Queue or the full-screen Canvas cover it, still under Reduce motion
             val flowT = remember { mutableFloatStateOf(0f) }
@@ -343,16 +356,35 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
                     }
                 }
             }
+            // Look › Now Playing › Moving cover ([CoverDrift]): its clock (seconds), read only while drawing. It runs on frames while the cover
+            // shows at rest: not with the app hidden, in Standby, while the room is dragged, or with Lyrics / Queue / Audio over it. A Canvas
+            // has its own motion: the cover eases back to still under it (its surface is made for the frame as it is)
+            val driftOn = Settings.npCoverDrift && CoverDrift.offered(Settings.npCover) && !reduced
+            val driftT = remember { mutableFloatStateOf(0f) }
+            val driftM = animateFloatAsState(if (driftOn && !canvasOn) 1f else 0f, if (driftOn) tween(CoverDrift.FADE_MS) else snap(), label = "drift")
+            LaunchedEffect(driftOn) {
+                if (!driftOn) return@LaunchedEffect
+                var last = -1L
+                while (true) {
+                    snapshotFlow { k.value == 0f && au.value == 0f && imm.value == 0f && !canvasNow && !com.wetune.ui.player.AlwaysOn.on && RoomShown.up() }.first { it }
+                    withFrameMillis { now ->
+                        if (last < 0L || now - last > CoverDrift.FRAME_MS * 4) last = now // resumed: on from where it stopped
+                        if (now - last >= CoverDrift.FRAME_MS) { driftT.floatValue += (now - last) / 1000f; last = now }
+                    }
+                }
+            }
 
             val risen by remember { derivedStateOf { k.value > 0f || Room2.compact(uiNow.mode) } }
-            // the frost over the lists (tools, the open bar) redraws with them: every frame while the lyrics move (playing)
-            // or a list scrolls, as the shell's glass clock does under the navbar; still otherwise
+            // the frost over the lists (tools, the open bar) redraws with them: while a list scrolls, a lyric line changes
+            // ([LocalRoomStir]), a finger is on the room or the song changes, as the shell's glass clock does under the navbar; still otherwise
+            // (it used to tick every frame a song played: the room's blur redone 90 times a second for lyrics that move once a line)
+            LaunchedEffect(t.id) { stir() } // the queue's rows move with a new song
             LaunchedEffect(risen, shown) {
                 if (!risen) return@LaunchedEffect
                 glassUntil = android.os.SystemClock.uptimeMillis() + GLASS_FOLLOW_MS // and while the page comes in
                 while (true) {
-                    if (Playback.playing || android.os.SystemClock.uptimeMillis() < glassUntil) withFrameNanos { roomBd.tick += 1f }
-                    else snapshotFlow { Playback.playing || glassUntil > android.os.SystemClock.uptimeMillis() }.first { it }
+                    if (android.os.SystemClock.uptimeMillis() < glassUntil) withFrameNanos { roomBd.tick += 1f }
+                    else snapshotFlow { glassUntil > android.os.SystemClock.uptimeMillis() }.first { it }
                 }
             }
             // where between Lyrics (0) and Queue (1) the room is: a finger sliding on the bar's two moves it
@@ -364,6 +396,12 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
             val immOn by remember { derivedStateOf { imm.value > 0f } }
             val audioOn by remember { derivedStateOf { au.value > 0f || uiNow.mode == Room2.Mode.Audio } }
             val stepperIn by animateFloatAsState(if (ui.stepper && ui.mode == Room2.Mode.Lyrics) 1f else 0f, Motion2.fade(), label = "stepper")
+
+            val pillH = Space2.l + Space2.xs
+            // the "Playing from" row, the top-right button's and the tools' too: one place, whether the status bar shows just now or not ([PillGap.row])
+            val rowTop = if (geo.wide) geo.top.dp + Space2.l
+                else with(d) { PillGap.row(Settings.npHideStatus, WindowInsets.statusBarsIgnoringVisibility.getTop(this).toDp().value, WindowInsets.displayCutout.getTop(this).toDp().value) }.dp
+            val toolsTop = rowTop + pillH / 2 - Space2.touch / 2 // the open room's tools: centred on the same line
 
             // the background (field or the T4 backdrop, art) is the frost's backdrop: every frosted surface in the room blurs it
             Box(Modifier.fillMaxSize().backdropSource(roomBd)) {
@@ -442,6 +480,9 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
                     LaunchedEffect(l) { if (l.p < 1f) { l.come(); stack.done(l) } }
                     LaunchedEffect(l, l.turn) { l.fade() }
                     val x = { if (reduced) 0f else stack.drift(l) * with(d) { DRIFT.toPx() } }
+                    val born = remember { androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation { driftT.floatValue } } // each cover starts its own path
+                    val path = remember(l.id) { CoverDrift.Path(l.id.hashCode()) }
+                    val at = { path.at(driftT.floatValue - born) }
                     Box(Modifier.fillMaxSize().graphicsLayer { alpha = l.p; translationX = swipe.x.value + if (l === side) sideNow * wPx else 0f; clip = true }) {
                         // ---- Look › Background: Blurred art (T4), Midnight (black), or the cover's mesh, still (Gradient) or drifting (Colour flow) ----
                         val h = if (mine && still != null) haze else l.page.haze
@@ -453,7 +494,7 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
                         Box(frame) {
                             Spacer(
                                 Modifier.fillMaxSize().then(if (l.page.note) Modifier.note() else Modifier).drawBehind {
-                                    drifted(x()) {
+                                    drifted(x()) { drifting(at(), driftM.value, maxOf(size.width, size.height), geo.foot, size.width / 2, if (geo.foot) size.height else size.height / 2, if (geo.foot) size.height else null) {
                                         fun one(p: CoverPage, a: Float) = p.picture?.let { b ->
                                             // a cover is the square that crops to the region; a Canvas's still has the region's shape
                                             if (p.region) drawCrop(b, 0f, 0f, size.width, size.height, a)
@@ -462,7 +503,7 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
                                         val was = l.was?.takeIf { it.picture !== l.page.picture && it.picture != null }
                                         if (was != null) one(was, 1f)
                                         one(l.page, if (was != null) l.q else 1f)
-                                    }
+                                    } }
                                 },
                             )
                             if (mine) {
@@ -477,8 +518,8 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
                                 alpha = artAlpha() * (1f - imm.value)
                                 compositingStrategy = if (alone(l.feet().size, if (mine) live.tails().size else 0, canvasSeen(held != null))) CompositingStrategy.Auto else CompositingStrategy.Offscreen
                             }.drawBehind {
-                                val s = RoomGeo.square(coverRect())
-                                drifted(x()) { drawFeet(l.feet(), s.left, s.width, coverRect().bottom, if (mine) live.tails() else emptyList(), if (mine) canvasSeen(held != null) else 0f) }
+                                val r = coverRect(); val s = RoomGeo.square(r)
+                                drifted(x()) { drifting(at(), driftM.value, s.width, true, r.center.x, r.bottom) { drawFeet(l.feet(), s.left, s.width, coverRect().bottom, if (mine) live.tails() else emptyList(), if (mine) canvasSeen(held != null) else 0f, if (driftOn) CoverDrift.LAP else 0f) } }
                             },
                         )
                     }
@@ -523,6 +564,30 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
                     if (neutral) null else coverHaze, Modifier.fillMaxSize().graphicsLayer { alpha = away() * (1f - imm.value) }, base = if (neutral) Color.Black else c.bg,
                 )
 
+                // ---- Look › Cover in lyrics: the whole square from the screen's very top, melting into the page's ground ([CoverTail]); it
+                // comes and goes with the page, never moving or changing size ----
+                val covSeen by remember { derivedStateOf { cov.value > 0f && k.value > 0f } }
+                if (covSeen && glide != null && !geo.wide) Box(Modifier.fillMaxSize().graphicsLayer { alpha = away() * cov.value * (1f - glide.at.value).coerceIn(0f, 1f) * (1f - imm.value) }) {
+                    for (l in stack.layers) key(l) {
+                        val x = { if (reduced) 0f else stack.drift(l) * with(d) { DRIFT.toPx() } }
+                        Box(Modifier.fillMaxSize().graphicsLayer { alpha = l.p }) {
+                            GradientBackdrop(if (neutral) null else l.page.haze, Modifier.fillMaxSize(), base = if (neutral) Color.Black else c.bg)
+                            if (l.page.soft) Spacer(Modifier.fillMaxSize().drawBehind { drawRect(Brush.verticalGradient(listOf(l.page.tint, androidx.compose.ui.graphics.lerp(l.page.tint, Color.Black, if (neutral) 1f else 0.5f)))) })
+                            Spacer(Modifier.size(geo.w.dp).then(if (l.page.note) Modifier.note() else Modifier))
+                            Spacer(Modifier.fillMaxSize().drawBehind { drifted(x()) {
+                                val s = size.width
+                                val was = l.was?.takeIf { it.picture !== l.page.picture && it.picture != null }
+                                was?.picture?.let { drawCrop(it, 0f, 0f, s, s) }
+                                l.page.picture?.let { drawCrop(it, 0f, 0f, s, s, if (was != null) l.q else 1f) }
+                            } })
+                            // two fading into each other are added up, so in a layer of their own ([alone]), or they light up the cover's foot
+                            Spacer(Modifier.fillMaxSize().graphicsLayer { compositingStrategy = if (alone(l.feet().size, 0, 0f)) CompositingStrategy.Auto else CompositingStrategy.Offscreen }
+                                .drawBehind { drifted(x()) { drawFeet(l.feet(), 0f, size.width, size.width, emptyList(), 0f) } })
+                        }
+                    }
+                    Spacer(Modifier.fillMaxSize().drawBehind { drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = TOP_SHADE), 1f to Color.Transparent, endY = (geo.top + TOP_SHADE_H).dp.toPx())) }) // the clock reads on it
+                }
+
                 // ---- Lyrics or Queue: from the tools down to the screen's foot; the list runs on under the open bar, whose
                 // frost blurs it (it's inside the backdrop), and its last row can still scroll up above the bar ----
                 if (glide != null) Box(
@@ -530,9 +595,14 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
                         .then(if (geo.wide) Modifier.padding(start = (geo.colLeft - Space2.gutter.value).dp, end = geo.right.dp) else Modifier)
                         .graphicsLayer { alpha = Room2.opens(k.value) * (1f - imm.value); translationY = if (reduced) 0f else (1f - k.value) * Room2.RISE.dp.toPx() },
                 ) {
-                    val padTop = (RoomGeo.BAR + Space2.s.value).dp
+                    val foot = toolsTop + Space2.touch - geo.barTop.dp // the tools' row ends here, wherever the status bar's setting has it
+                    val padTop = foot + Space2.s // as Library's list under its filters
                     val padBottom = (geo.h - geo.slimTop + Space2.s.value).dp // the bar, the gap under it and the navigation bar
-                    val rows = ((geo.slimTop - geo.barBottom - 2 * Space2.s.value) / Space2.row.value).toInt()
+                    val anchorNow by rememberUpdatedState { half: (() -> Dp)? ->
+                        val bare = if (half == null) padTop.value + geo.barTop else geo.anchor // not timed: from the top
+                        (bare + (if (cov.value > 0f) (geo.coverRest(half?.invoke()?.value) - bare) * cov.value else 0f) - geo.barTop).dp // under the cover, while it's there
+                    }
+                    val anchor = remember { { half: (() -> Dp)? -> anchorNow(half) } }
                     // from the tools' top (never over the status bar) to the screen's foot
                     Box(Modifier.fillMaxSize().padding(top = geo.barTop.dp).clipToBounds()) {
                         // side by side, Lyrics left and Queue right, and both move (Reduce motion: the fade only)
@@ -542,10 +612,21 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
                                 Modifier.fillMaxSize().graphicsLayer {
                                     val off = i - glide.at.value
                                     if (reduced) alpha = 1f - kotlin.math.abs(off).coerceAtMost(1f) else translationX = off * size.width
+                                    if (m == Room2.Mode.Lyrics && (cov.value > 0f || toolsIn > 0f)) compositingStrategy = CompositingStrategy.Offscreen // for the fades
+                                }.drawWithContent {
+                                    drawContent()
+                                    if (m == Room2.Mode.Queue) return@drawWithContent // its own ([QueueRoom])
+                                    val on = cov.value
+                                    if (on > 0f) goneAbove((geo.w - geo.barTop) * on, RoomGeo.COVER_FADE * on) // the cover's foot: nothing is drawn over it
+                                    if (on < 1f && toolsIn > 0f) goneAbove(foot.value - TOOL_AIR, RoomGeo.TOOLS_FADE, toolsIn * (1f - on)) // nor behind the tools (2026-12-28, the user)
                                 },
                             ) {
-                                if (m == Room2.Mode.Queue) QueueRoom(accent, openPage, padTop, padBottom, rows)
-                                else LyricsRoom(t, sung, (geo.anchor - geo.barTop).dp) // Look › Sung line
+                                if (m == Room2.Mode.Queue) QueueRoom(accent, openPage, padTop, padBottom)
+                                else LyricsRoom(t, sung, anchor, coverOn && !ui.full) // Lyrics colour
+                                // the cover isn't the lines': a tap on it plays none of those faded out under it (a drag down still closes the page)
+                                // nor are the tools' gaps the rows' gone behind them
+                                val hidden = if (m == Room2.Mode.Lyrics && coverOn && !ui.full && !geo.wide) geo.w - geo.barTop else if (ui.full) 0f else foot.value
+                                if (hidden > 0f) Box(Modifier.fillMaxWidth().height(hidden.dp).pointerInput(Unit) { detectTapGestures { } })
                             }
                         }
                     }
@@ -553,16 +634,11 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
             }
 
             // the grabber first, "Playing from" 8 under it (2026-12-12, the user); sideways the pill sits on the left, the handle stays on top
-            val from = Playback.from?.second
+            val from = Playback.fromLine
             val pillOn = Settings.npPlayingFrom && from != null
-            val pillH = Space2.l + Space2.xs
-            // the "Playing from" row, the top-right button's and the tools' too: one place, whether the status bar shows just now or not ([PillGap.row])
-            val rowTop = if (geo.wide) geo.top.dp + Space2.l
-                else with(d) { PillGap.row(Settings.npHideStatus, WindowInsets.statusBarsIgnoringVisibility.getTop(this).toDp().value, WindowInsets.displayCutout.getTop(this).toDp().value) }.dp
             val grabTop = rowTop - (PillGap.GAP + PillGap.GRABBER).dp // the grabber right over the pill
             val cornerClear = pillH + Space2.s
             val pillClear = Space2.gutter + cornerClear // the pill stays clear of that button (both sides, so it stays centred)
-            val toolsTop = rowTop + pillH / 2 - Space2.touch / 2 // the open room's tools: centred on the same line
             val grabberSource = remember { MutableInteractionSource() }
             Box(
                 Modifier.align(Alignment.TopCenter).padding(top = if (geo.wide) geo.top.dp else grabTop).size(Space2.row, PillGap.GRABBER.dp)
@@ -570,17 +646,25 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
                     .tap(grabberSource, "Close Now Playing", true, onClick = onClose),
                 contentAlignment = Alignment.Center,
             ) { Box(Modifier.size(36.dp, Space2.xs).background(c.text.copy(alpha = 0.5f), Shape2.rounded(Shape2.FLOOR / 2))) }
-            // a secondary surface: the cover-tinted frost, its words white (the user, 2026-12-11)
+            // the source's type icon and its name on plain frost, no cover tint (2026-12-24, the user: an icon, not the words "Playing from")
             if (pillOn) Frost(
                 pillH / 2,
                 Modifier.align(if (geo.wide) Alignment.TopStart else Alignment.TopCenter)
                     .padding(top = rowTop, start = if (geo.wide) geo.colLeft.dp else pillClear, end = pillClear) // clear of the full-screen button
-                    .graphicsLayer { alpha = (1f - away()) * (1f - imm.value) },
+                    .graphicsLayer { alpha = (1f - away()) * (1f - imm.value) }
+                    .clearAndSetSemantics { contentDescription = "Playing from $from" },
+                neutral = true,
             ) {
-                BasicText(
-                    "Playing from $from", Modifier.height(pillH).wrapContentHeight().padding(horizontal = Space2.m),
-                    style = Type2.caption.copy(color = Color.White, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
+                androidx.compose.foundation.layout.Row(
+                    Modifier.height(pillH).padding(start = Space2.s, end = Space2.m),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(Space2.xs),
+                ) {
+                    Icon2(fromIcon(Playback.from?.first), c.text2, 14.dp)
+                    BasicText(
+                        from.orEmpty(), Modifier.weight(1f, fill = false),
+                        style = Type2.caption.copy(color = c.text, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
             val sink = { if (reduced) 0f else (1f - Room2.rests(k.value)) * Room2.DROP * d.density } // what leaves slides down as it fades
@@ -591,7 +675,7 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
                     .then(if (geo.wide) Modifier.width(colW + Space2.gutter * 2) else Modifier.fillMaxWidth())
                     .graphicsLayer { alpha = Room2.part(slot.value, 0.4f, 1f) * Room2.rests(away()) * (1f - imm.value); translationY = sink() }
                     .height(lineBox.dp),
-            ) { InlineLyric(t, slotLines, sung, centre = ctl == NpControls.Style.Split) }
+            ) { InlineLyric(t, slotLines, sung, centre = ctl == NpControls.Style.Split, english = lineTwo) }
 
             // ---- Audio (board AUA): the tabs at the top, the tab's content between them and the resting controls ----
             if (audioOn) {
@@ -646,35 +730,37 @@ private fun Room(modifier: Modifier, onClose: () -> Unit) {
                 chrome = { if (uiNow.full) chromeIn else 1f }, chromeOn = !ui.full || chrome, onRoom = onRoom, onBack = { set(Room2.Ui()) },
             )
 
-            // ---- the open room's tools at the top (board 2a/2b), and the lyrics offset stepper under them ----
+            // ---- the open room's tools at the top (board 2a/2b; 2026-12-28, the user: not at the bottom), and the lyrics offset stepper under them ----
             // Source · Offset · Romanize ↔ Shuffle · Repeat · Automix crossfade with the switch
             if (risen) Crossfade(
                 shown,
                 Modifier.offset(x = geo.colLeft.dp, y = toolsTop).offset { IntOffset(0, if (reduced) 0 else ((1f - k.value) * Room2.DROP * d.density).roundToInt()) }.width(colW) // placed, not a layer's move: their frost follows
-                    .graphicsLayer { alpha = Room2.opensLate(k.value) * (1f - imm.value) * (if (uiNow.full) chromeIn else 1f) },
+                    .graphicsLayer { alpha = Room2.opensLate(k.value) * (1f - imm.value) },
                 tween(SWITCH_MS), label = "tools",
-            ) { m -> if (m == Room2.Mode.Queue) RoomTools(queueTools()) else RoomTools(lyricsTools(t, ui.stepper) { set(Room2.stepper(ui)) }, clear = cornerClear) }
+            ) { m -> if (m == Room2.Mode.Queue) RoomTools(queueTools()) else if (toolsIn > 0f) RoomTools(lyricsTools(t, ui.stepper) { set(Room2.stepper(ui)) }, Modifier.graphicsLayer { alpha = toolsIn }, clear = cornerClear) }
             if (stepperIn > 0f) Frost(
                 Space2.touch / 2,
                 Modifier.align(Alignment.TopCenter).offset(y = toolsTop + Space2.touch + Space2.s).padding(start = if (geo.wide) geo.colLeft.dp else 0.dp).width(STEPPER_W)
-                    .graphicsLayer { alpha = stepperIn * Room2.opens(k.value) * (if (uiNow.full) chromeIn else 1f); translationY = -(1f - stepperIn) * Space2.s.toPx() },
+                    .graphicsLayer { alpha = stepperIn * Room2.opens(k.value) * toolsIn; translationY = -(1f - stepperIn) * Space2.s.toPx() },
             ) { Box(Modifier.padding(horizontal = Space2.xs)) { OffsetStepper(t) } }
             // ---- full screen: the app's own mini player at the foot is the control (Canvas and lyrics alike; it never hides) ----
             // full-screen lyrics keep the open bar's (above); the full-screen Canvas's has the row to itself
             val fsMini by remember { derivedStateOf { imm.value > 0f } }
             val fsSlot = NpControls.fullMini(colW.value)
+            // Look › Show the current lyric line, in full screen too (2026-12-15, the user): centred just above the mini player,
+            // the resting line's style, bigger; it stays with the mini player, never hiding with the chrome
+            // it comes before the mini player, which covers the foot of the words' blur ([PATCH_BLEED])
+            val fullBox = lyricRowH(full = true) + (Space2.m + PATCH_BLEED) * 2
+            DisposableEffect(fsMini && slotOpen) { onDispose { zones[0] = null } }
+            if (fsMini && slotOpen) Box(
+                Modifier.align(Alignment.BottomStart).offset(x = geo.colLeft.dp - Space2.gutter, y = -((geo.h - geo.bottomEdge).dp + fsSlot.h.dp + lyricClear() - PATCH_BLEED))
+                    .width(colW + Space2.gutter * 2).height(fullBox).onGloballyPositioned { zones[0] = it.boundsInParent().let { b -> with(d) { b.copy(top = b.top + PATCH_BLEED.toPx(), bottom = b.bottom - PATCH_BLEED.toPx()) } } }.graphicsLayer { alpha = imm.value },
+            ) { InlineLyric(t, slotLines, sung, centre = true, full = true) }
             if (fsMini) MiniPlayer(
                 t, { fsSlot.copy(alpha = imm.value) }, Modifier, ui.immersive, { set(Room2.afterBack(uiNow)) },
                 modifier = Modifier.align(Alignment.BottomStart).offset(x = geo.colLeft.dp, y = -(geo.h - geo.bottomEdge).dp).onGloballyPositioned { zones[1] = it.boundsInParent().translate(fsSlot.x * d.density, 0f) }, // the slot's own offset sits inside
                 background = Modifier.roomGlass(BarGeometry.corner(screen.value).dp), cover = Modifier, openLabel = "Leave full screen", gap = BarGeometry.miniGap(colW.value).dp,
             )
-            // Look › Show the current lyric line, in full screen too (2026-12-15, the user): centred just above the mini player,
-            // the resting line's style; it stays with the mini player, never hiding with the chrome
-            DisposableEffect(fsMini && slotOpen) { onDispose { zones[0] = null } }
-            if (fsMini && slotOpen) Box(
-                Modifier.align(Alignment.BottomStart).offset(x = geo.colLeft.dp - Space2.gutter, y = -((geo.h - geo.bottomEdge).dp + fsSlot.h.dp)) // the line's own air over it
-                    .width(colW + Space2.gutter * 2).height(lineBox.dp).onGloballyPositioned { zones[0] = it.boundsInParent() }.graphicsLayer { alpha = imm.value },
-            ) { InlineLyric(t, slotLines, sung, centre = true) }
 
             // ---- the immersive view's own overlay ----
             if (immOn) ImmersiveOverlay(geo.top.dp) { imm.value * chromeIn }
@@ -766,9 +852,13 @@ private val STEPPER_W = 240.dp
 private const val CHROME_MS = 2500L
 private const val GLASS_FOLLOW_MS = 800L
 
-/** Whether the room rests (nothing open): the shell hides the status bar only then. */
+/** Keeps the room's frost following for [GLASS_FOLLOW_MS]: what moves under it without a scroll (a new lyric line) calls it. */
+internal val LocalRoomStir = staticCompositionLocalOf<() -> Unit> { {} }
+
+/** Whether the room rests (nothing open, or Lyrics with its cover: [Room2.restingBar]): the shell hides the status bar only then. */
 internal object RoomShown {
     var resting by mutableStateOf(true)
+    var coverFits by mutableStateOf(false) // room for Look › Cover in lyrics, as last measured: known before the room's first frame, or the status bar would blink
     var bare by mutableStateOf(false) // full-screen lyrics with their chrome hidden: the status bar hides too
     var up: () -> Boolean = { true } // fully open (the shell's)
     // how the room last drew its cover: its size in px (0: never) and how much of the square shows, to ready the next one by ([PrepareCovers])
@@ -788,3 +878,17 @@ private const val CANVAS_MS = 500L // between two frames of the Canvas for its s
 private const val CANVAS_PX = 64 // a frame's width
 private const val FLOW_WRAP_S = 3_600f // Colour flow's clock wraps hourly, a float staying precise (one small jump an hour)
 private const val FLOW_FRAME_MS = 33L // Colour flow redraws at 30 fps
+
+/** The "Playing from" row's icon: the source's own kind (Playback.from's first: Radio, Artist, Album, Playlist). */
+internal fun fromIcon(kind: String?): Ic2 = when (kind) {
+    "Radio" -> Icons2.Radio
+    "Artist" -> Icons2.Artist
+    "Album" -> Icons2.Album
+    else -> Icons2.Queue // a playlist, or a list of songs
+}
+
+/** In a layer of its own: nothing of it above [from] dp, all of it from [over] further down; [by]: how much of that. */
+internal fun androidx.compose.ui.graphics.drawscope.DrawScope.goneAbove(from: Float, over: Float, by: Float = 1f) =
+    drawRect(Brush.verticalGradient(*Bleed.STOPS.map { (x, a) -> x to Color.Black.copy(alpha = 1f - by * (1f - a)) }.toTypedArray(), startY = from.dp.toPx(), endY = (from + over).dp.toPx()), blendMode = BlendMode.DstIn)
+
+internal const val TOOL_AIR = 4f // a tool's touch box runs this far past its pill

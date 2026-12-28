@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
@@ -23,11 +24,11 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -95,13 +96,25 @@ private class EdgeSpring(stiffness: Float) {
     }
 }
 
-/** [colors] spread from [x0] to [edge], the last [feather] px fading out: Word bloom's colour, stretching as the line fills. */
-private fun fillBrush(colors: List<Color>, x0: Float, edge: Float, feather: Float): Brush {
+/** How far an italic line's letters lean to the right for each px up from the baseline: Geist Italic's 12° (the system's own slant, for scripts Geist lacks, is 14°). */
+private const val LEAN = 0.21f
+
+/** The part of [row] between [x0] and [x1] (half up the small letters, where Geist Italic stands over its upright self), its sides leaning with the letters: what lights up never cuts through one. */
+private fun Path.addSlice(l: TextLayoutResult, row: Int, x0: Float, x1: Float, top: Float, lean: Float) {
+    val bottom = l.getLineBottom(row)
+    val base = l.getLineBaseline(row).let { it - (it - l.getLineTop(row)) / 4 }
+    val up = (base - top) * lean; val down = (base - bottom) * lean
+    moveTo(x0 + up, top); lineTo(x1 + up, top); lineTo(x1 + down, bottom); lineTo(x0 + down, bottom); close()
+}
+
+/** [colors] spread from [x0] to [edge] (on the baseline [base]), the last [feather] px fading out: Word bloom's colour, stretching as the line fills. [lean]: [LEAN], its bands along the letters. */
+private fun fillBrush(colors: List<Color>, x0: Float, edge: Float, feather: Float, base: Float, lean: Float): Brush {
     val cs = if (colors.size >= 2) colors else listOf(colors.first(), colors.first())
     val span = (edge - x0).coerceAtLeast(1f)
     val fe = (feather / span).coerceIn(0f, 1f)
     val stops = cs.mapIndexed { i, c -> (i.toFloat() / cs.lastIndex) * (1f - fe) to c } + (1f to cs.last().copy(alpha = 0f))
-    return Brush.horizontalGradient(*stops.toTypedArray(), startX = x0, endX = edge)
+    val across = span / (1f + lean * lean)
+    return Brush.linearGradient(*stops.toTypedArray(), start = Offset(x0, base), end = Offset(x0 + across, base + across * lean))
 }
 
 /** [colors] across a row ([x0]..[x1]) kept only left of a soft [feather]-px ramp centred on [edge]: Wipe's sung part. */
@@ -152,6 +165,7 @@ internal fun LyricLine(
     text: String, words: List<Lyrics.Word>?, style: TextStyle, colors: List<Color>?, anim: String,
     near: () -> Float, now: State<Long>, id: String, startMs: Long, nextMs: Long,
     modifier: Modifier = Modifier, lift: Dp = 1.5.dp, maxLines: Int = Int.MAX_VALUE, on: Color = WT.c.on, // [on]: the unsung ink (the new UI passes its own)
+    unsung: Float = 0f, // the least the words still to come dim to: over a picture they need more
 ) {
     val ink = colors ?: listOf(on)
     val brush = remember(colors) { colors?.let { if (it.size >= 2) Brush.horizontalGradient(it) else SolidColor(it.single()) } }
@@ -159,8 +173,9 @@ internal fun LyricLine(
     val starts = remember(words) { words?.runningFold(0) { a, w -> a + w.text.length } }
     val spring = remember { EdgeSpring(300f) }
     val clip = remember { Path() }
+    val lean = if (style.fontStyle == FontStyle.Italic) LEAN else 0f
     // the base text's colour: the unsung part dims as the line comes in (never in one frame)
-    val dimTo = when (anim) { "wipe" -> 0.35f; "focus" -> if (words != null) 0.4f else 1f; else -> 1f }
+    val dimTo = when (anim) { "wipe" -> 0.35f; "focus" -> if (words != null) 0.4f else 1f; else -> 1f }.coerceAtLeast(unsung)
     BasicText(
         text,
         modifier.drawWithContent {
@@ -211,7 +226,7 @@ internal fun LyricLine(
                         this@drawWithContent.drawContent()
                         if (brush != null) drawText(l, brush, alpha = k, shadow = androidx.compose.ui.graphics.Shadow.None)
                     }
-                } else drawWords(l, words, starts, text.length, t, k, on, ink, lift.toPx())
+                } else drawWords(l, words, starts, text.length, t, k, on, ink, lift.toPx(), lean, clip)
                 else -> { // focus
                     drawContent()
                     if (words != null && starts != null) {
@@ -228,7 +243,7 @@ internal fun LyricLine(
                             val top = l.getLineTop(row)
                             clip.reset()
                             if (top > 0f) clip.addRect(androidx.compose.ui.geometry.Rect(0f, 0f, size.width, top))
-                            clip.addRect(androidx.compose.ui.geometry.Rect(0f, top, xs + (xe - xs) * frac, l.getLineBottom(row)))
+                            clip.addSlice(l, row, -size.height, if (lean != 0f && wi == words.lastIndex && frac >= 1f) size.width + size.height else xs + (xe - xs) * frac, top, lean) // sung to its end: the last letter's lean too
                             clipPath(clip) {
                                 if (brush != null) drawText(l, brush, alpha = k, shadow = androidx.compose.ui.graphics.Shadow.None)
                                 else drawText(l, on, alpha = k, shadow = androidx.compose.ui.graphics.Shadow.None)
@@ -252,7 +267,7 @@ internal fun LyricLine(
  */
 private fun DrawScope.drawWords(
     l: TextLayoutResult, words: List<Lyrics.Word>, starts: List<Int>, len: Int, t: Long, k: Float,
-    on: Color, ink: List<Color>, liftPx: Float,
+    on: Color, ink: List<Color>, liftPx: Float, lean: Float, clip: Path,
 ) {
     val rest = 1f + (0.4f - 1f) * k // an unsung word, dimming as the line comes in
     // the fill edge: today's word timing (start of word + progress × its width)
@@ -269,15 +284,18 @@ private fun DrawScope.drawWords(
         val p = if (w.ms > t) 0f else Motion.Decelerate.transform(((t - w.ms).toFloat() / minOf(260L, wordEnd(words, i) - w.ms)).coerceIn(0f, 1f))
         val a = rest + (1f - rest) * p
         val dy = -liftPx * p * k
-        val top = l.getLineTop(b.row); val bottom = l.getLineBottom(b.row)
-        clipRect(b.left, top - liftPx, b.right, bottom) {
+        val top = l.getLineTop(b.row) - liftPx
+        clip.reset()
+        // the row's outer words keep what leans out past its ends
+        if (lean != 0f) clip.addSlice(l, b.row, if (b.left <= l.getLineLeft(b.row)) b.left - size.height else b.left, if (b.right >= l.getLineRight(b.row)) b.right + size.height else b.right, top, lean) else clip.addRect(androidx.compose.ui.geometry.Rect(b.left, top, b.right, l.getLineBottom(b.row)))
+        clipPath(clip) {
             translate(top = dy) {
                 drawText(l, on, alpha = a, shadow = androidx.compose.ui.graphics.Shadow.None)
                 if (b.row <= edgeRow) {
                     if (brushRow != b.row) {
                         brushRow = b.row
-                        val x0 = l.getLineLeft(b.row)
-                        rowBrush = if (b.row < edgeRow) fillBrush(ink, x0, l.getLineRight(b.row) + feather, feather) else fillBrush(ink, x0, edgeX + feather, feather)
+                        val x0 = l.getLineLeft(b.row); val base = l.getLineBaseline(b.row)
+                        rowBrush = if (b.row < edgeRow) fillBrush(ink, x0, l.getLineRight(b.row) + feather, feather, base, lean) else fillBrush(ink, x0, edgeX + feather, feather, base, lean)
                     }
                     rowBrush?.let { drawText(l, it, alpha = k, shadow = androidx.compose.ui.graphics.Shadow.None) }
                 }

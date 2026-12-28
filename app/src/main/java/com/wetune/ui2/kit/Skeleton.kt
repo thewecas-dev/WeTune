@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onPlaced
@@ -72,7 +73,8 @@ fun Modifier.skeleton(shape: Shape): Modifier {
     val tint = LocalFrostTint.current
     val moves = sweeps()
     val at = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    return onPlaced { at[0] = it }.drawWithCache {
+    // its own layer: the sweep redraws the skeletons alone, never the page round them (the glass's backdrop: it re-blurred every frame)
+    return onPlaced { at[0] = it }.graphicsLayer().drawWithCache {
         val outline = shape.createOutline(size, layoutDirection, this)
         val glow = SkeletonLook.sweep(c).let { listOf(it.copy(alpha = 0f), it, it.copy(alpha = 0f)) }
         val band = SkeletonLook.BAND.toPx()

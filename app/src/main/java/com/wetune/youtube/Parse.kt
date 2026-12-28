@@ -136,6 +136,7 @@ fun parseRow(r: JSONObject): Any? {
         r.obj("playlistItemData")?.optString("playlistSetVideoId").nonEmpty(),
         segs.firstOrNull { it.endsWith(" views", ignoreCase = true) }.orEmpty(),
         by,
+        r.optJSONObject("index").text().trim().toIntOrNull() ?: 0,
     )
 }
 

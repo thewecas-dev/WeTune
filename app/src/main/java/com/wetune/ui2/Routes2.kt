@@ -40,6 +40,10 @@ internal fun ShellPage(r: Route2, x: PageCtx) {
         is Route2.Shelf -> ShelfPage(r, list, x.groupPad, x.open)
         is Route2.Mood -> MoodPage(r, list, x.groupPad, x.open, x.nav::push)
         Route2.Moods -> MoodsPage(list, x.groupPad, x.nav::push)
+        is Route2.Month -> MonthPage(r, list, x.groupPad, x.nav::push)
+        is Route2.Year -> YearPage(r, list, x.groupPad, x.nav::push)
+        is Route2.Ten -> TenPage(r, list, x.groupPad, x.nav::push)
+        is Route2.Share -> SharePage(r, x.pagePad.calculateTopPadding()) { x.nav.back() }
         Route2.Login -> LoginPage2(x.groupPad) { x.nav.back() }
         Route2.SpotifyLogin -> SpotifyLoginPage2(x.groupPad) { x.nav.back() }
     }
@@ -52,7 +56,11 @@ internal fun routeTitle(r: Route2): String? = when (r) {
     is Route2.Collection -> r.card.title
     is Route2.Shelf -> r.title
     is Route2.Mood -> r.chip.title
-    Route2.Moods -> "Moods & genres"
+    is Route2.Month -> com.wetune.DayText.name(r.at)
+    is Route2.Year -> com.wetune.DayText.name(r.at)
+    is Route2.Ten -> com.wetune.ui2.moments.RecapPick.name(r.of)
+    is Route2.Share -> null // its own top, over the picture
+    Route2.Moods -> "Moods and genres"
     Route2.Login -> "Sign in to YouTube Music"
     Route2.SpotifyLogin -> "Sign in to Spotify"
 }
@@ -70,4 +78,4 @@ internal fun AnimatedContentTransitionScope<Route2>.pageMove(reduced: Boolean, n
 }.apply { targetContentZIndex = nav.stack(nav.tab).size.toFloat() }
 
 /** The You sheet. */
-internal fun PageCtx.showYou() = sheets.show { YouSheet(onGroup = nav::push) }
+internal fun PageCtx.showYou() = sheets.show { YouSheet(onPage = nav::push) }

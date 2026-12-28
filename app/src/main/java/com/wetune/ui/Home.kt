@@ -1,75 +1,11 @@
 package com.wetune.ui
 
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.pager.HorizontalPager
-import androidx.compose.foundation.pager.PageSize
-import androidx.compose.foundation.pager.rememberPagerState
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.SideEffect
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
-import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import coil3.compose.AsyncImage
-import com.wetune.Playback
-import com.wetune.R
 import com.wetune.Settings
 import com.wetune.appScope
 import com.wetune.sources.Card
@@ -115,7 +51,10 @@ object HomeFeed {
     var shownAt by mutableLongStateOf(0L); private set
     /** One "deal" of Home (Top picks' ranking, the resume card, the scroll reset): new on each app open and each pull to refresh. */
     var seed by mutableLongStateOf(System.nanoTime()); private set
-    fun reroll() { seed = System.nanoTime() }
+    fun reroll() { seed = System.nanoTime(); dealGenres() }
+    /** The moods and genres played lately, best first; dealt when the app opens or Home is refreshed, never while the row is looked at. */
+    var genres by mutableStateOf<List<YouTube.Chip>>(emptyList()); private set
+    fun dealGenres() { genres = com.wetune.GenreLog.top(chips + com.wetune.ui2.SearchFeed.all) }
     /** "Continue where you left off" as dealt with [seed]: held for the deal, so it only leaves when [Resume.left] (its song played). */
     var resume by mutableStateOf<Resume?>(null)
     class Resume(val seed: Long, val track: Track, val pos: Long, val from: String?) {
@@ -123,6 +62,9 @@ object HomeFeed {
         var left by mutableStateOf(false)
     }
     var toppedFor = 0L // the seed Home last scrolled to the top for
+    /** How many Speed dial cells Home showed last, kept across launches: the loading grid reserves exactly its rows, so nothing shrinks. */
+    var dialCells by mutableIntStateOf(homePrefs.getInt("dialCells", 6)); private set
+    fun shownDial(n: Int) { if (n != dialCells) { dialCells = n; homePrefs.edit().putInt("dialCells", n).apply() } }
     /** Home's scroll, for the session. */
     val list = androidx.compose.foundation.lazy.LazyListState()
     // by chip params ("" = All); state, so a mood's scene shows its art once its feed is in
@@ -203,8 +145,8 @@ object HomeFeed {
         val k = key(c)
         if (cache[k] != null || !fetching.add(k)) return@launch
         val who = cacheFor
-        runCatching { withContext(Dispatchers.IO) { YouTube.home(c.params) } }
-            .onSuccess { h -> if (cacheFor == who && cache[k] == null) cache[k] = Feed(h.sections, h.token) }
+        runCatching { withContext(Dispatchers.IO) { if (c.browseId == "FEmusic_home") YouTube.home(c.params).let { it.sections to it.token } else YouTube.feed(c) to null } }
+            .onSuccess { (s, t) -> if (cacheFor == who && cache[k] == null) cache[k] = Feed(s, t) }
         fetching -= k
     }
 

@@ -2,6 +2,7 @@ package com.wetune
 
 import android.content.Context
 import androidx.compose.runtime.mutableStateMapOf
+import com.wetune.lyrics.Kept
 import com.wetune.lyrics.Query
 import com.wetune.lyrics.diff
 import com.wetune.lyrics.jioSaavn
@@ -10,6 +11,13 @@ import com.wetune.lyrics.lrcRed
 import com.wetune.lyrics.netease
 import com.wetune.lyrics.youtubeMusic
 import com.wetune.sources.Track
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.Callable
@@ -57,6 +65,14 @@ object Lyrics {
     /** Which version (index) the user picked per song; 0 = the best match. */
     val choice = mutableStateMapOf<String, Int>()
 
+    /** The user picked version [i] of [versions] for [t]; a downloaded song keeps that one offline. */
+    fun choose(t: Track, i: Int, versions: List<Version>): Job? {
+        choice[t.id] = i
+        // a single version is no choice (offline there's only the kept one)
+        if (versions.size < 2) return null
+        return appScope.launch(Dispatchers.IO) { runCatching { Kept.save(t, versions[i], picked = i > 0) } }
+    }
+
     private val prefs by lazy { App.ctx.getSharedPreferences("lyrics_offset", Context.MODE_PRIVATE) }
     private val offsets = mutableStateMapOf<String, Long>()
 
@@ -80,20 +96,84 @@ object Lyrics {
     // ---- fetching ----
 
     /** Blocking. All versions for [t], best first (exact match, then synced, then plain); cached. */
-    fun versions(t: Track): List<Version> = cache[t.id] ?: load(t).also { if (it.isNotEmpty() || !troubled.remove(t.id)) cache[t.id] = it }
+    fun versions(t: Track): List<Version> = cache[t.id] ?: look(t).let { (list, sure) -> if (sure) cache[t.id] = list; list }
+
+    /** Asks the providers; a downloaded song's kept lyrics stand in when none answer, and are renewed when some do. False: not to be trusted. */
+    private fun look(t: Track): Pair<List<Version>, Boolean> {
+        val kept = Kept.read(t)
+        val list = search(t, kept?.version)
+        val fresh = list.any { it !== kept?.version }
+        val offline = troubled.remove(t.id)
+        val sure = fresh || offline == null
+        // the user's pick stays the pick, wherever it ranks now
+        val at = if (kept?.picked == true) list.indexOfFirst { same(it, kept.version) } else -1
+        if (at >= 0) choice[t.id] = at
+        if (if (kept?.picked == true) fresh && at >= 0 else sure) keep(t, list, kept?.picked == true)
+        // refused or busy, but asked: the background waits a week too
+        else if (offline == false) runCatching { Kept.save(t, null, false) }
+        return list to sure
+    }
+
+    private fun same(a: Version, b: Version) = a.source == b.source && a.id == b.id
+
+    /** Keeps the version of [list] the player shows, when [t] is downloaded. */
+    private fun keep(t: Track, list: List<Version>, picked: Boolean) {
+        val i = choice[t.id] ?: 0
+        runCatching { Kept.save(t, list.getOrNull(i) ?: list.firstOrNull(), picked || i > 0) }
+    }
+
+    // ---- downloaded songs keep their lyrics ----
+
+    private val oneByOne = Mutex()
+
+    /** Finds and keeps [t]'s lyrics in the background, one song at a time; never throws, a failure is left for [fillIn]. */
+    fun keepSoon(t: Track) = appScope.launch(Dispatchers.IO) { keepNow(t) }
+
+    // not put in the session's cache: a whole library of lyrics would fill the memory
+    private suspend fun keepNow(t: Track) = oneByOne.withLock {
+        runCatching { cache[t.id]?.let { keep(t, it, false) } ?: look(t) }
+        Unit
+    }
+
+    private val filling = Mutex()
+
+    /** On Wi-Fi, downloaded songs without kept lyrics get theirs (at most one try a week each): one song every half minute, to go easy on the providers. */
+    fun fillIn() = appScope.launch {
+        if (!filling.tryLock()) return@launch
+        try {
+            withContext(Dispatchers.IO) {
+                for (t in Library.downloads) {
+                    if (!Kept.due(t)) continue
+                    delay(30_000)
+                    if (!Downloads.unmetered()) break
+                    keepNow(t)
+                }
+            }
+        } finally { filling.unlock() }
+    }
 
     // songs whose last lookup hit a busy server, a timeout or no connection: "nothing found" isn't trusted for them, so
     // the next look (the next play or reopening the player) asks again instead of remembering "no lyrics"
-    private val troubled = ConcurrentHashMap.newKeySet<String>()
+    // (true: for want of a connection, so it doesn't count as asked)
+    private val troubled = ConcurrentHashMap<String, Boolean>()
+
+    /** A provider failed on song [id] without saying whether it has lyrics; an HTTP error is still an answer, anything else is the connection. */
+    internal fun trouble(id: String, e: Throwable) {
+        troubled.merge(id, e.message?.startsWith("Request failed (") != true) { a, b -> a || b }
+    }
 
     // lookups block on the network, so each provider gets its own thread (the shared ForkJoin pool can be one thread wide)
     private val pool = Executors.newCachedThreadPool()
 
-    private fun load(t: Track): List<Version> {
+    /** [load], replaced in tests. */
+    internal var search: (Track, Version?) -> List<Version> = ::load
+
+    /** Every provider's versions, ranked together with the [kept] one. */
+    private fun load(t: Track, kept: Version?): List<Version> {
         val q = Query.of(t)
         val jobs: List<() -> List<Version>> = listOf(
-            { listOfNotNull(betterLyrics(q, t.album)) },
-            { lrclib(t, q) { troubled.add(t.id) } },
+            { listOfNotNull(betterLyrics(q, t.album) { trouble(t.id, it) }) },
+            { lrclib(t, q) { trouble(t.id, it) } },
             { listOfNotNull(lrcRed(q)) },
             { listOfNotNull(kugou(q)) },
             { listOfNotNull(netease(q)) },
@@ -106,11 +186,17 @@ object Lyrics {
         fun collect(budgetMs: Long) = futures.flatMap { f ->
             runCatching { f.get((start + budgetMs - System.currentTimeMillis()).coerceAtLeast(0), TimeUnit.MILLISECONDS) }.getOrDefault(emptyList())
         }
-        // what arrived within 4 s; only when nothing did, wait longer for the slow ones (a bad network)
-        val found = collect(4_000).ifEmpty { collect(15_000) }
-        if (found.isEmpty() && futures.any { !it.isDone }) troubled.add(t.id)
-        return rank(found, t.durationMs, Settings.lyricsWords, t.title, t.artist, Settings.lyricsOrder.split(',').filter { it.isNotBlank() })
+        // what arrived within 4 s; only when nothing did (and none are kept), wait longer for the slow ones (a bad network)
+        val found = collect(4_000).ifEmpty { if (kept == null) collect(15_000) else emptyList() }
+        if (found.isEmpty() && futures.any { !it.isDone }) {
+            // a slow site alone isn't a lost connection; the first two (BetterLyrics, LRCLIB) report their own failures once done
+            troubled.merge(t.id, futures.take(2).any { !it.isDone }) { a, b -> a || b }
+        }
+        return rank(withKept(found, kept), t.durationMs, Settings.lyricsWords, t.title, t.artist, Settings.lyricsOrder.split(',').filter { it.isNotBlank() })
     }
+
+    /** [found] and the [kept] version, unless its provider just sent it again (the new one may be corrected). */
+    internal fun withKept(found: List<Version>, kept: Version?) = if (kept == null || found.any { same(it, kept) }) found else found + kept
 
     /** Lyric sources, in the order Settings › Lyrics lists them for reordering. */
     val Sources = listOf("BetterLyrics", "LRCLIB", "lrc.red", "KuGou", "NetEase", "YouTube Music", "Spotify", "JioSaavn")
@@ -140,15 +226,18 @@ object Lyrics {
             .take(15)
     }
 
+    /** 404: the provider has no lyrics. Any other failure (busy, timeout, offline, BetterLyrics' 401 "API key required" for songs it hasn't cached) doesn't say. */
+    private fun saysNone(e: Throwable) = e.message?.contains("(404)") == true
+
     /** BetterLyrics: Apple-Music-style TTML, timed word by word ("Word"), by line ("Line"), or not at all. */
-    private fun betterLyrics(q: Query, album: String): Version? {
+    internal fun betterLyrics(q: Query, album: String, get: (String) -> String = ::httpGet, onTrouble: (Throwable) -> Unit): Version? {
         fun url(withLength: Boolean) = "https://lyrics-api.boidu.dev/getLyrics?s=${q.title.urlEncode()}&a=${q.artist.urlEncode()}" +
             (if (withLength && q.durationMs > 0) "&d=${q.durationMs / 1000}" else "") + (if (album.isNotBlank()) "&al=${album.urlEncode()}" else "")
         // it only accepts a length within 2 s; music videos run longer than the song, so ask again without it
         var length = q.durationMs
-        val body = runCatching { httpGet(url(true)) }.getOrElse { e ->
-            if (e.message?.contains("(404)") == true && length > 0) httpGet(url(false)).also { length = 0 } else throw e
-        }
+        val body = runCatching { get(url(true)) }.recoverCatching { e ->
+            if (saysNone(e) && length > 0) get(url(false)).also { length = 0 } else throw e
+        }.onFailure { if (!saysNone(it)) onTrouble(it) }.getOrElse { return null }
         val ttml = JSONObject(body).str("ttml") ?: return null
         val lines = parseTtml(ttml).takeIf { it.isNotEmpty() } ?: return null
         val words = lines.any { it.words != null }
@@ -189,9 +278,8 @@ object Lyrics {
 
     private fun unescape(s: String) = s.replace("&amp;", "&").replace("&apos;", "'").replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">")
 
-    private fun lrclib(t: Track, query: Query, onTrouble: () -> Unit): List<Version> {
-        // LRCLIB answers 404 when it simply has no lyrics; anything else (busy, timeout, offline) is trouble
-        fun trouble(e: Throwable) { if (e.message?.contains("(404)") != true) onTrouble() }
+    private fun lrclib(t: Track, query: Query, onTrouble: (Throwable) -> Unit): List<Version> {
+        fun trouble(e: Throwable) { if (!saysNone(e)) onTrouble(e) }
         val api = "https://lrclib.net/api"
         fun q(title: String) = "track_name=${title.urlEncode()}&artist_name=${query.artist.urlEncode()}"
         val exact = if (t.durationMs > 0) runCatching {

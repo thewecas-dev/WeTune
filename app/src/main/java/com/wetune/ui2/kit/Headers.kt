@@ -8,11 +8,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
-import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.SpanStyle
@@ -20,6 +16,8 @@ import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -35,8 +33,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.BlendMode
@@ -108,11 +104,11 @@ fun SectionHeader(
     }
 }
 
-/** Settings group labels: Label style, secondary grey, 32 tall. */
+/** Settings group headings: the section header's Title style in full ink (2026-12-24, the grey label went unnoticed); more room above than below, so it sits with its rows. */
 @Composable
 fun SettingsGroupLabel(text: String, modifier: Modifier = Modifier) =
-    Box(modifier.fillMaxWidth().height(Space2.xl).padding(horizontal = Space2.gutter), contentAlignment = Alignment.CenterStart) {
-        BasicText(text, style = Type2.label.copy(color = T2.c.text2))
+    Box(modifier.fillMaxWidth().padding(start = Space2.gutter, end = Space2.gutter, top = Space2.s, bottom = Space2.xs), contentAlignment = Alignment.CenterStart) {
+        BasicText(text, Modifier.semantics { heading() }, style = Type2.title.copy(color = T2.c.text))
     }
 
 /**
@@ -145,7 +141,7 @@ internal fun GlowPicture(art: String, modifier: Modifier) {
     val ctx = coil3.compose.LocalPlatformContext.current
     val model = remember(art, blurs) { coil3.request.ImageRequest.Builder(ctx).data(art).size(if (blurs) 96 else 540).build() } // blurred anyway: a small decode
     coil3.compose.AsyncImage(
-        model, null, modifier.then(if (blurs) Modifier.blur(HeaderDims.GLOW_BLUR, BlurredEdgeTreatment.Rectangle) else Modifier).graphicsLayer { alpha = HeaderDims.GLOW_ALPHA },
+        model, null, modifier.then(if (blurs) Modifier.lowBlur(HeaderDims.GLOW_BLUR) else Modifier).graphicsLayer { alpha = HeaderDims.GLOW_ALPHA }, // a 96 px decode: 1/8 size loses nothing
         contentScale = ContentScale.Crop,
     )
 }
@@ -395,10 +391,10 @@ fun ArtistBio(bio: String, source: String, modifier: Modifier = Modifier) {
 
 /**
  * Redesign (refs 21 and 25): a frosted card at the gutter: a cover ([artSize]), a caption [eyebrow], the title and
- * [sub], and a [trailing] control (a circle button). The artist's latest release, the album's artist, the You sheet's now playing.
+ * [sub], and a [trailing] control (a circle button). The artist's latest release, the album's artist.
  */
 @Composable
-fun FeatureCard(art: String?, eyebrow: String, title: String, sub: String, modifier: Modifier = Modifier, round: Boolean = false, artSize: Dp = FEATURE_ART, onClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}) {
+fun FeatureCard(art: String?, eyebrow: String, title: String, sub: String, modifier: Modifier = Modifier, round: Boolean = false, artSize: Dp, onClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}) {
     val c = T2.c
     val r = Shape2.card(LocalScreenCorner.current, artSize + Space2.gutter * 2)
     val source = remember { MutableInteractionSource() }
@@ -419,8 +415,6 @@ fun FeatureCard(art: String?, eyebrow: String, title: String, sub: String, modif
         trailing()
     }
 }
-
-private val FEATURE_ART = 64.dp
 
 /**
  * The feature cards under a page's header (2026-12-14, the user): two or more share ONE row that scrolls sideways, each

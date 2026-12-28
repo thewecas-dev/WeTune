@@ -17,7 +17,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -87,6 +86,22 @@ object Back2 {
 
     /** The keyboard went down (the system's Back hides it) while the field had focus: drop the focus with it, so the next Back leaves. */
     fun dropFocus(wasUp: Boolean, up: Boolean, focused: Boolean) = wasUp && !up && focused
+}
+
+/**
+ * How far the keyboard lifts the bottom row (px). A page's own field takes the row up with the keyboard; a sheet's moves
+ * only the sheet: from its opening until its keyboard has slid away the row never rises, only follows a keyboard that
+ * was already under it down. Pure, so it's tested.
+ */
+class DockLift {
+    private var held = 0
+    private var sheets = false // the keyboard is, or was last, a sheet's
+
+    fun at(keyboard: Int, sheet: Boolean): Int {
+        sheets = sheet || sheets && keyboard > held // closed, but its keyboard is still sliding away
+        held = if (sheets) minOf(held, keyboard) else keyboard
+        return held
+    }
 }
 
 /** Opens Now Playing the way the mini player does (Home's and a mood's cover taps). */
@@ -177,6 +192,7 @@ internal fun Shell(onCorner: () -> Unit) {
     sheets.place = {
         if (!room.open) null else roomKept.let { k -> { (Playback.current != null).also { if (it) { roomKept = k; room.show() } } } }
     }
+    Playback.genreHere = { if (room.open) null else nav.genre }
     LaunchedEffect(room.open) { if (room.open) nav.leave() }
     val thread = remember { CoverThread() }
     val reduced = reducedMotion()
@@ -186,8 +202,8 @@ internal fun Shell(onCorner: () -> Unit) {
     // phase 6: a page opens at its top (never at an old scroll), and counts as recently opened
     val open: (com.wetune.sources.Card, Origin?) -> Unit = { card, origin ->
         ShellLists.remove(Route2.Collection(card).key)
-        com.wetune.Settings.addRecent(card)
-        thread.open(card.browseId, origin, card.art); nav.push(Route2.Collection(card, origin))
+        if (!card.browseId.startsWith(IMPORT)) com.wetune.Settings.addRecent(card)
+        thread.open(card.browseId, origin, card.art); nav.push(Route2.Collection(card, origin).also { it.fromPlayer = room.p > 0f }) // Now Playing is still closing then
     }
     val d = LocalDensity.current
     val focus = LocalFocusManager.current
@@ -233,6 +249,16 @@ internal fun Shell(onCorner: () -> Unit) {
     }
     val song = Playback.current
     LaunchedEffect(song == null) { if (song == null && room.open) room.to(false) }
+    LaunchedEffect(nav.askRoom) {
+        if (!nav.askRoom) return@LaunchedEffect
+        // opened from closed: the saved song is on its way; none after a while, forget it
+        if (kotlinx.coroutines.withTimeoutOrNull(5_000) { snapshotFlow { Playback.current }.first { it != null } } != null) {
+            if (AlwaysOn.on) AlwaysOn.exit()
+            sheets.hide()
+            room.to(true)
+        }
+        nav.askRoom = false
+    }
     val bars = WindowInsets.systemBarsIgnoringVisibility.asPaddingValues() // the same when Now Playing or Standby hide the bars: no jump under them
     val top = bars.calculateTopPadding()
     val navBottom = bars.calculateBottomPadding()
@@ -241,9 +267,9 @@ internal fun Shell(onCorner: () -> Unit) {
     val groupPad = PaddingValues(top = top + Space2.s + Ctl.BAR + Space2.s, bottom = pagePad.calculateBottomPadding())
     fun pageCtx() = PageCtx(::listFor, pagePad, groupPad, open, nav, shell, sheets, onCorner)
     // Now Playing open: the status bar hides when the setting says so (the room lays out as if it were there, so nothing jumps)
-    com.wetune.ui.player.HideStatusBar(room.open && (Settings.npHideStatus && com.wetune.ui2.np.RoomShown.resting || com.wetune.ui2.np.RoomShown.bare) && !AlwaysOn.on) // Lyrics, Queue, Audio: shown; full-screen lyrics: hidden with their chrome
+    com.wetune.ui.player.HideStatusBar(room.open && (Settings.npHideStatus && com.wetune.ui2.np.RoomShown.resting || com.wetune.ui2.np.RoomShown.bare) && !AlwaysOn.on) // Queue, Audio, Lyrics without their cover: shown; full-screen lyrics: hidden with their chrome
     // the room is always dark (cover-coloured): light status bar icons once it covers the top, the theme's again after
-    val roomTop by remember { derivedStateOf { room.p > 0.5f || nav.route is Route2.Collection } } // the collection pages are dark too
+    val roomTop by remember { derivedStateOf { room.p > 0.5f || nav.route.alwaysDark } }
     val view = androidx.compose.ui.platform.LocalView.current
     DisposableEffect(roomTop, c.dark) {
         val w = (view.context as? android.app.Activity)?.window
@@ -261,12 +287,11 @@ internal fun Shell(onCorner: () -> Unit) {
     // loaded, the neutral frost. Sheets about something take their subject's (SheetHost)
     // the song's tint is its cover's average colour (the T4 backdrop's 64 px copy, 2026-12-12), the page tone till that's known
     val songHaze = com.wetune.ui2.kit.rememberHaze(Playback.current?.art)
-    val songTone = rememberPageTint(Playback.current?.art)
-    val songTint = songHaze?.let { Accent2.page(Accent2.hue(it.avg.toArgb()), c.dark) } ?: songTone
+    val songTint = rememberSongTint(Playback.current?.art, songHaze)
     val pageTint = if (room.open) songTint else Chrome2.tint[nav.route.key] ?: songTint
     val frostState = androidx.compose.animation.animateColorAsState(pageTint ?: c.frost.copy(alpha = 1f), Motion2.fade(), label = "frost")
     val frost = remember(frostState) { { frostState.value } } // read at draw time: the colour animates without recomposing
-    CompositionLocalProvider(LocalFrostTint provides frost, LocalOpenRoom provides { room.to(true) }) { SheetHost(sheets, toasts, dark = if (nav.route is Route2.Collection) true else null) { CompositionLocalProvider(LocalCoverThread provides thread, LocalOpenCard provides { card -> open(card, null) }, LocalHomeHeld provides { homeHeld }, com.wetune.ui2.kit.LocalRoomUp provides { roomUp }) {
+    CompositionLocalProvider(LocalFrostTint provides frost, LocalOpenRoom provides { room.to(true) }) { SheetHost(sheets, toasts, dark = if (nav.route.alwaysDark) true else null) { CompositionLocalProvider(LocalCoverThread provides thread, LocalOpenCard provides { card -> open(card, null) }, LocalHomeHeld provides { homeHeld }, com.wetune.ui2.kit.LocalRoomUp provides { roomUp }) {
         BoxWithConstraints(
             Modifier.fillMaxSize() // Root2 paints the background once
                 // every touch (seen, never taken) restarts Standby's idle timer
@@ -280,18 +305,21 @@ internal fun Shell(onCorner: () -> Unit) {
             Box(Modifier.fillMaxSize().graphicsLayer { translationY = drift(); alpha = if (room.p >= 1f && room.seen >= 1f) 0f else 1f }.onPlaced { thread.rowFrame = it }) {
                 // one transition moves the pages and what floats over them (the title bars, Search's field): they can't drift apart
                 val pages = updateTransition(nav.route, label = "pages")
+                val searchGone = nav.searchGone(pages.currentState)
+                LaunchedEffect(searchGone) { if (searchGone) { shell.clearSearch(); lists.remove(Route2.Root(Tab2.Search).key) } }
                 Box(Modifier.fillMaxSize().backdropSource(bd).background(c.bg).nestedScroll(scroll)) {
                     pages.AnimatedContent(
                         contentKey = { it.key },
                         transitionSpec = { pageMove(reduced, nav) }, // phase 6: shared with the title bar
                     ) { r ->
                         // playlist, album and artist pages are the cover-coloured dark look in either theme (2026-12-11, the user)
-                        CompositionLocalProvider(LocalThreadPage provides r.key) { Theme2(dark = if (r is Route2.Collection) true else null) {
+                        CompositionLocalProvider(LocalThreadPage provides r.key) { Theme2(dark = if (r.alwaysDark) true else null) {
                             Box(Modifier.fillMaxSize()) {
                                 // pages without their own cover art: the song's cover, blurred, at the top (theirs paint over it anyway)
-                                val washed = Settings.bgWash && r !is Route2.Collection && r !is Route2.Mood && r != Route2.Login && r != Route2.SpotifyLogin && song?.art != null // Look › Colour wash
+                                val art = if (r is Route2.Month || r is Route2.Year || r is Route2.Ten) Chrome2.wash[r.key] else song?.art
+                                val washed = Settings.bgWash && !r.alwaysDark && r !is Route2.Mood && !(r is Route2.Group && !r.plain) && r != Route2.Login && r != Route2.SpotifyLogin && art != null // Look › Colour wash
                                 val ground = if (r.plain) rememberGround() else null // its tabs' frost looks through it
-                                Box(Modifier.fillMaxSize().then(if (ground != null) Modifier.backdropSource(ground) else Modifier).background(T2.c.bg)) { if (washed) CoverWash(song?.art) }
+                                Box(Modifier.fillMaxSize().then(if (ground != null) Modifier.backdropSource(ground) else Modifier).background(T2.c.bg)) { if (washed) { val l = listFor(r.key); val seen = remember(l) { HashMap<Int, Int>() }; CoverWash(art, Modifier.graphicsLayer { translationY = washTop(l.layoutInfo, seen, size.height) }) } }
                                 // phase 6: the real screens (Routes2.kt)
                                 CompositionLocalProvider(LocalGround provides ground) { ShellPage(r, pageCtx()) }
                             }
@@ -300,9 +328,10 @@ internal fun Shell(onCorner: () -> Unit) {
                     // the tile → header cover: above the pages, under the title bar and the bottom row
                     OpenOverlay(thread)
                 }
-                // the top: the page fades out under the status bar (Home scrolled, board 3). Same on every page; a pushed
-                // page at its top keeps its wash or photo bare behind the status bar until it scrolls
-                val under by remember { derivedStateOf { val l = listFor(nav.route.key); (routeTitle(nav.route) == null && !heroShown) || l.firstVisibleItemIndex > 0 || l.firstVisibleItemScrollOffset > 0 } } // Home's cover runs bare under the status bar at its top
+                // the top: the page fades out under the status bar (Home scrolled, board 3). Same on every page: at its top a
+                // page keeps its wash or photo bare behind the status bar until it scrolls (2026-12-24, the user: the tabs' strip
+                // at rest drew a black band over the wash there)
+                val under by remember { derivedStateOf { val l = listFor(nav.route.key); statusScrim(l.firstVisibleItemIndex, l.firstVisibleItemScrollOffset) } }
                 val scrim by animateFloatAsState(if (under) 1f else 0f, Motion2.fade(), label = "scrim")
                 // only the status bar is solid: the title bar is floating pieces now (2026-12-11, no full-width band behind them)
                 // the blur fades from full at the screen top to nothing at 3/4 of the status bar's height (the user, 2026-12-11)
@@ -318,18 +347,23 @@ internal fun Shell(onCorner: () -> Unit) {
                     if (title != null && Chrome2.hidden[r.key] != true) {
                         val l = listFor(r.key)
                         val scrolled by remember(l) { derivedStateOf { Chrome2.titleUnder[r.key] ?: (l.firstVisibleItemIndex > 0 || l.firstVisibleItemScrollOffset > 0) } }
-                        Theme2(dark = if (r is Route2.Collection) true else null) { TitleBar(bd, title, scrolled, Modifier.padding(top = top + Space2.s), onBack = { nav.back() }, onMore = Chrome2.more[r.key]) }
+                        Theme2(dark = if (r.alwaysDark) true else null) { TitleBar(bd, title, scrolled, Modifier.padding(top = top + Space2.s), onBack = { nav.back() }, onMore = Chrome2.more[r.key]) }
                     } else if (r == Route2.Root(Tab2.Search)) SearchChrome(bd, shell, listFor(r.key), top)
                     else if (r == Route2.Root(Tab2.Home)) HomeChrome(bd, listFor(r.key), top) { pageCtx().showYou() }
+                    else if (r == Route2.Root(Tab2.Library)) LibraryChrome(bd, listFor(r.key), top)
                     else Spacer(Modifier.fillMaxWidth())
                 }
-                if (nav.route != Route2.Login && nav.route != Route2.SpotifyLogin) {
+                if (nav.route != Route2.Login && nav.route != Route2.SpotifyLogin && nav.route !is Route2.Share) {
                     val ime = WindowInsets.ime
+                    val lift = remember { DockLift() }
                     BottomRow(
                         bd, shell, nav,
                         Modifier.align(Alignment.BottomCenter).padding(horizontal = Space2.gutter).padding(bottom = rowBottom)
-                            // typing elsewhere: the row rides just above the keyboard; on Search the field is at the top, the row stays down
-                            .offset { IntOffset(0, if (nav.onSearchPage) 0 else -maxOf(0, ime.getBottom(this) + Space2.gutter.roundToPx() - rowBottom.roundToPx())) },
+                            // typing on a page: the row rides just above the keyboard; on Search the field is at the top, the row stays down; a sheet's keyboard leaves it be
+                            .offset {
+                                val up = lift.at(maxOf(0, ime.getBottom(this) + Space2.gutter.roundToPx() - rowBottom.roundToPx()), sheets.stack.isNotEmpty())
+                                IntOffset(0, if (nav.onSearchPage) 0 else -up)
+                            },
                         miniDrag = Modifier.roomDrag(room, { h }, drift, d.density),
                         hideMini = heroShown,
                         covered = { com.wetune.ui2.np.Room2.part(room.p, 0f, MINI_GONE) * room.seen },
@@ -410,10 +444,11 @@ private fun SearchChrome(bd: Backdrop, shell: ShellState, l: LazyListState, top:
     }
 
 /**
- * A page without its own cover art (Home's feed, Library, Search, settings, History…): the active cover (the song
+ * A page without its own cover art (Home's feed, Library, Search, settings…): the active cover (the song
  * playing) as a big, heavily blurred, dimmed field at the top, fading into the page colour (2026-12-11, the user, ref 33).
- * A fixed layer behind the list: drawn at 1/[WASH_SCALE] size, blurred there by one RenderEffect and scaled up, so the
- * blur is small and static and scrolling never touches it. Below API 31 (no blur): the cover's tint, fading the same way.
+ * Drawn at 1/[WASH_SCALE] size, blurred there by one RenderEffect and scaled up; the page's scroll only moves that cached
+ * layer ([washTop], draw phase), so it rides up and away with the page's top and never re-blurs (2026-12-24, the user: it
+ * stuck to the top). Below API 31 (no blur): the cover's tint, fading the same way.
  */
 @Composable
 private fun CoverWash(art: String?, modifier: Modifier = Modifier) {
@@ -435,6 +470,26 @@ private fun CoverWash(art: String?, modifier: Modifier = Modifier) {
         ) else if (tint != null) Box(Modifier.matchParentSize().background(tint))
         Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to c.bg.copy(alpha = WASH_DIM), 1f to c.bg)))
     }
+}
+
+/**
+ * Where the page's top is now (≤ 0, in px): item 0's offset, or worked back from the first item shown through the sizes
+ * [seen] so far (by index). An item never seen above it: the wash is scrolled away ([hide] up). Never below 0: a pull
+ * or overscroll doesn't detach it from the screen top.
+ */
+/** The frosted strip under the status bar: only once the page has scrolled; at its top the page shows bare there. */
+internal fun statusScrim(firstIndex: Int, firstOffset: Int): Boolean = firstIndex > 0 || firstOffset > 0
+
+internal fun washTop(info: androidx.compose.foundation.lazy.LazyListLayoutInfo, seen: HashMap<Int, Int>, hide: Float): Float {
+    val items = info.visibleItemsInfo
+    val first = items.firstOrNull() ?: return 0f
+    items.forEach { seen[it.index] = it.size }
+    var y = first.offset.toFloat()
+    for (i in first.index - 1 downTo 0) {
+        if (y <= -hide) break
+        y -= (seen[i] ?: return -hide) + info.mainAxisItemSpacing
+    }
+    return y.coerceIn(-hide, 0f)
 }
 
 private val WASH_H = 360.dp

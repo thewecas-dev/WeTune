@@ -75,6 +75,11 @@ object MomentFallback {
     fun firstOf(tries: List<() -> String?>): String? = tries.firstNotNullOfOrNull { runCatching(it).getOrNull() }
 }
 
+/** A moment's clock without a player: held (a finger, its share page, still loading) it stays, then goes on from there. Pure, so it's tested. */
+object PreviewClock {
+    fun step(pos: Long, passed: Long, held: Boolean): Long = if (held) pos else pos + passed
+}
+
 /** Whether the phone is on a metered network (mobile data): no video then. */
 fun metered(ctx: Context): Boolean =
     ctx.getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered ?: true
@@ -181,7 +186,7 @@ private fun previewOf(t: Track, d: Details?, active: Boolean, muted: Boolean, pa
             val st = c?.playbackState
             when {
                 c != null && (st == Player.STATE_READY || st == Player.STATE_ENDED) -> p.pos = d.window.start + c.currentPosition
-                c == null && !paused && !p.waiting -> p.pos += now - last // counts only once the moment is showing
+                c == null -> p.pos = PreviewClock.step(p.pos, now - last, held = paused || p.waiting) // counts only once the moment is showing
                 else -> {} // its player is buffering: the moment waits with it
             }
             last = now
@@ -412,7 +417,8 @@ internal object Warm {
 
     /** [n]'s sound (a video moment's stream) put ahead, after the switch's crossfade, so at most two players. */
     suspend fun next(ctx: Context, n: Moment, metered: Boolean, loop: Boolean) {
-        val nd = Moments.details(n.track, metered)
+        if (n.scene is Scene.End) return clear()
+        val nd = Moments.details(n, metered)
         kotlinx.coroutines.delay(300)
         val url = withContext(Dispatchers.IO) { if (nd.kind == Kind.Video) (if (metered) null else Moments.videoUrl(n.track.ref)) else Moments.audioUrl(n.track) }
         if (url != null) put(ctx, url, nd.window, loop)

@@ -1,7 +1,6 @@
 package com.wetune.ui2.moments
 
 import androidx.compose.animation.Crossfade
-import androidx.compose.foundation.background
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicText
@@ -13,8 +12,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -46,21 +43,29 @@ import kotlin.math.roundToInt
 @Composable
 internal fun MomentsHome(onFind: () -> Unit) {
     val list = Moments.rememberList()
-    val loading = list.isEmpty() && !com.wetune.ui.HomeFeed.done && com.wetune.ui.HomeFeed.error == null
+    val card = rememberReady() // a month or year ending or just ended: its card leads the row
+    val ready = card.ready
+    val loading = card.wait || list.isEmpty() && !com.wetune.ui.HomeFeed.done && com.wetune.ui.HomeFeed.error == null
     // the cards fade in over their skeletons, in the same places
-    Crossfade(loading to list.isEmpty(), animationSpec = Motion2.fade(), label = "moments") { (wait, none) ->
+    Crossfade(loading to (list.isEmpty() && ready.isEmpty()), animationSpec = Motion2.fade(), label = "moments") { (wait, none) ->
         when {
             wait -> MomentsLoadingRow()
             none -> MomentsEmpty(onFind)
-            list.isNotEmpty() -> MomentsCards(list)
+            list.isNotEmpty() || ready.isNotEmpty() -> MomentsCards(list, ready)
         }
     }
 }
 
 @Composable
-private fun MomentsCards(list: List<Moment>) {
-    var sel by rememberSaveable { mutableStateOf<String?>(null) }
+internal fun MomentsCards(list: List<Moment>, ready: List<Ready>) {
+    var sel by rememberSaveable { mutableStateOf<String?>(null) } // a moment's or a leading card's id
     val index = list.indexOfFirst { it.id == sel }.takeIf { it >= 0 } ?: 0
+    // new here: the row goes to it, wherever it stood
+    var led by rememberSaveable { mutableStateOf<String?>(null) }
+    val leads = ready.map { it.id }
+    val lead = leads.firstOrNull()
+    LaunchedEffect(lead) { if (lead != null && lead != led) { led = lead; sel = null } }
+    val page = if (sel == null || lead != null && lead != led) 0 else leads.indexOf(sel).takeIf { it >= 0 } ?: (ready.size + index)
     val sheets = LocalSheets.current
     val cardCorner = Shape2.card(LocalScreenCorner.current)
     val openRoom = LocalOpenRoom.current
@@ -84,10 +89,14 @@ private fun MomentsCards(list: List<Moment>) {
     fun play(m: Moment, at: Long) {
         MomentsAudio.played()
         Moments.markSeen(m)
-        Playback.playFrom(m.track, at)
+        Playback.playSong(m.track, at)
         openRoom()
     }
-    MomentsCarousel(list, index, MomentOverlay.shown == null, { sel = list[it].id }, ::view, ::play)
+    key(leads) { // the row with other cards before it is a new row
+        MomentsCarousel(list, page, MomentOverlay.shown == null, ready, { i -> sel = leads.getOrNull(i) ?: list.getOrNull(i - ready.size)?.id }, ::view, ::play) { r ->
+            openRecap(r.of, r.running, r.id, r.list, openRoom, sheets) { ShellNav.push(if (r.of is java.time.Year) Route2.Year(r.of) else Route2.Month(r.of as java.time.YearMonth)) }
+        }
+    }
 }
 
 /** The cards' sizes (the placement board, 2026-12-14). Pure, so they're tested. */
@@ -121,27 +130,30 @@ internal fun momentCardSize(): Pair<Dp, Dp> {
     return (h / CARD_RATIO).dp to h.dp
 }
 
-/** The cards side by side, snapping one at a time; the centred one plays. */
+/** The cards side by side, snapping one at a time; the centred one plays. [ready]: a month's and a year's card before them all. [index]: the page. */
 @Composable
-private fun MomentsCarousel(list: List<Moment>, index: Int, active: Boolean, onIndex: (Int) -> Unit, view: (Int) -> Unit, play: (Moment, Long) -> Unit) {
+private fun MomentsCarousel(list: List<Moment>, index: Int, active: Boolean, ready: List<Ready>, onIndex: (Int) -> Unit, view: (Int) -> Unit, play: (Moment, Long) -> Unit, openReady: (Ready) -> Unit) {
+    val before = ready.size
     val cfg = LocalConfiguration.current
     val (w, h) = momentCardSize()
-    val pager = androidx.compose.foundation.pager.rememberPagerState(index) { list.size }
+    val pager = androidx.compose.foundation.pager.rememberPagerState(index) { list.size + before }
     LaunchedEffect(pager.settledPage) { if (pager.settledPage != index) onIndex(pager.settledPage) }
     LaunchedEffect(index) { if (pager.settledPage != index && !pager.isScrollInProgress) pager.animateScrollToPage(index) }
     val shape = Shape2.rounded(Shape2.card(LocalScreenCorner.current))
     androidx.compose.foundation.pager.HorizontalPager(
         pager, Modifier.padding(vertical = Space2.s).fillMaxWidth().height(h),
         contentPadding = PaddingValues(start = MomentsGeo.START.dp, end = cfg.screenWidthDp.dp - w - MomentsGeo.START.dp),
-        pageSpacing = MomentsGeo.GAP.dp, key = { list[it].id },
-    ) { i ->
+        pageSpacing = MomentsGeo.GAP.dp, key = { ready.getOrNull(it)?.id ?: list.getOrNull(it - before)?.id ?: "none" },
+    ) { page ->
+        val i = page - before
+        ready.getOrNull(page)?.let { r -> return@HorizontalPager RecapCard(r, shape, ::playRecap) { openReady(r) } }
         // centred, Home in sight and the viewer closed: one visit, through which the tag stays
-        val visiting = i == pager.settledPage && active && !LocalHomeHeld.current()
+        val visiting = page == pager.settledPage && active && !LocalHomeHeld.current()
         val tag = remember { booleanArrayOf(false) }
         tag[0] = NewTag.shows(tag[0], list[i].id in Moments.seen, visiting)
         // the tag sits over both kinds of card, so it fades through the snap between them
         Box(Modifier.fillMaxSize()) {
-            if (i == pager.settledPage) MomentCard(list, i, active && !pager.isScrollInProgress, tag[0], onOpen = { view(i) }, onPlay = { play(list[i], it) }, shape = shape)
+            if (page == pager.settledPage) MomentCard(list, i, active && !pager.isScrollInProgress, tag[0], onOpen = { view(i) }, onPlay = { play(list[i], it) }, shape = shape)
             else MomentPeek(list[i], shape, tag[0], onOpen = { view(i) }, onPlay = { play(list[i], it) })
             NewCorner(tag[0])
         }

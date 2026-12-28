@@ -72,6 +72,12 @@ object Library {
         save()
     }
 
+    /** A whole new playlist at once (an import); [name] is free. */
+    fun addPlaylist(name: String, tracks: List<Track>) {
+        playlists = playlists + Playlist(name, tracks)
+        save()
+    }
+
     fun deletePlaylist(name: String) {
         playlists = playlists.filter { it.name != name }
         save()
@@ -96,7 +102,7 @@ object Library {
         if (!InnerTube.signedIn) return
         val (move, keep) = playlists.partition { p -> p.name !in stayHere && p.tracks.all { it.source == "yt" } }
         if (move.isEmpty()) return
-        move.forEach { p -> val pid = Sync.createPlaylist(p.name); p.tracks.forEach { Sync.addToPlaylist(pid, it) } }
+        move.forEach { p -> Sync.addAllToPlaylist(Sync.createPlaylist(p.name), p.tracks) }
         playlists = keep
         save()
     }
@@ -111,6 +117,13 @@ object Library {
     private fun update(name: String, change: (List<Track>) -> List<Track>) {
         playlists = playlists.map { if (it.name == name) it.copy(tracks = change(it.tracks)) else it }
         save()
+    }
+
+    /** [f] on every song kept here. */
+    fun fillArt(f: (Track) -> Track) {
+        val was = Triple(playlists, liked, downloads)
+        playlists = playlists.map { it.copy(tracks = it.tracks.map(f)) }; liked = liked.map(f); downloads = downloads.map(f)
+        if (Triple(playlists, liked, downloads) != was) save()
     }
 
     fun addDownload(t: Track) {

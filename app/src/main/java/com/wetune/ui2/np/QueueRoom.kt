@@ -1,6 +1,7 @@
 package com.wetune.ui2.np
 
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -10,8 +11,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -27,8 +30,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import androidx.compose.animation.core.Animatable
-import androidx.compose.foundation.background
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
@@ -40,17 +44,21 @@ import androidx.compose.ui.semantics.customActions
  * here: right = Play next (the row moves to just after the playing song), left = Remove (Undo). Tap plays it.
  */
 @Composable
-internal fun QueueRoom(accent: Color, openPage: (com.wetune.sources.Card) -> Unit, padTop: Dp, padBottom: Dp, rows: Int, modifier: Modifier = Modifier) {
+internal fun QueueRoom(accent: Color, openPage: (com.wetune.sources.Card) -> Unit, padTop: Dp, padBottom: Dp, modifier: Modifier = Modifier) {
     val c = T2.c
     val queue = Playback.queue
+    if (queue.isEmpty()) return // still loading: the list starts, at the playing song, once there is one
     val index = Playback.index
     // shuffle on: the rows in the order they'll play (the player's shuffle), each still acting on its own queue index
     val plays = Playback.plays.takeIf { Playback.shuffle && it.size == queue.size }
     val sheets = LocalSheets.current
     val toasts = LocalToasts.current
-    // the header is item 0: it opens at the top when the playing song fits there, else one row above the playing song
-    val state = rememberLazyListState(initialFirstVisibleItemIndex = QueueOrder.restItem(plays?.indexOf(index) ?: index, rows))
+    // it opens with the playing song on top, under the tools; the songs already played are above it
+    val place = QueueOrder.place(index, plays, queue.size)
+    val opened = remember { place }
+    val state = rememberLazyListState(initialFirstVisibleItemIndex = QueueOrder.restItem(place))
     val rowPx = with(LocalDensity.current) { Space2.row.toPx() }
+    val rowH = with(LocalDensity.current) { Space2.row.roundToPx() } // as a row is laid out
     var dragging by remember { mutableIntStateOf(-1) }
     var dragFrom by remember { mutableIntStateOf(-1) }
     var dragPx by remember { mutableFloatStateOf(0f) }
@@ -65,18 +73,61 @@ internal fun QueueRoom(accent: Color, openPage: (com.wetune.sources.Card) -> Uni
     val shown = local?.takeUnless { l -> l.size == queue.size && l.indices.all { l[it].id == queue[it].id } } ?: plays?.map { queue[it] } ?: queue
     val keys = remember(shown) { QueueOrder.keys(shown.map { it.id }) }
 
-    LazyColumn(modifier.fillMaxSize(), state, PaddingValues(top = padTop, bottom = padBottom)) {
+    /** The row held at [dragging] goes where [dragPx] has it. */
+    fun settle() {
+        val list = local ?: return
+        val to = QueueOrder.target(dragging, dragPx, rowPx, list.size)
+        if (to == dragging) return
+        // hold the list still (it follows its first row by key otherwise)
+        state.requestScrollToItem(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset)
+        local = QueueOrder.move(list, dragging, to)
+        dragPx -= (to - dragging) * rowPx
+        dragging = to
+    }
+    /** Where the held row is, down the part of the list that shows, and how tall that part is; null: it isn't laid out. */
+    fun heldAt(): Pair<Float, Float>? = state.layoutInfo.let { l -> l.visibleItemsInfo.firstOrNull { it.index == dragging + 1 }?.let { it.offset + dragPx to (l.viewportEndOffset - l.afterContentPadding).toFloat() } }
+    // a row held against the tools or the open bar takes the list along
+    fun edge(): Float = if (dragging < 0) 0f else heldAt()?.let { (y, h) ->
+        val slot = y - dragPx // the first and last rows' own places come into view too
+        QueueOrder.edge(y, rowPx, h, moreUp = dragging > 0 || slot < 0f, moreDown = dragging < (local?.lastIndex ?: 0) || slot > h - rowPx)
+    } ?: 0f
+    val pushing by remember(rowPx) { derivedStateOf { edge() != 0f } }
+    LaunchedEffect(pushing) {
+        if (!pushing) return@LaunchedEffect
+        var last = withFrameNanos { it }
+        while (true) {
+            val now = withFrameNanos { it }
+            val by = edge() * ((now - last) / 1e9f).coerceAtMost(0.05f)
+            val went = state.scrollBy(by)
+            if (by != 0f && went == 0f) break // the list ends here
+            dragPx += went; settle()
+            last = now
+        }
+    }
+
+    // nothing shows behind the tools: opened on the playing song (or at the top) the row before it is wholly gone in the gap over it, and as the list leaves that place the fade reaches down with it
+    val held by animateFloatAsState(if (dragging >= 0) 1f else 0f, Motion2.fade(), label = "held") // a song in the hand shows whole
+    LazyColumn(
+        modifier.fillMaxSize().graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
+            drawContent()
+            val rest = QueueOrder.restItem(opened)
+            val off = state.layoutInfo.visibleItemsInfo.minOfOrNull { if (it.index == 0 || it.index == rest) abs(it.offset).toDp().value else Float.MAX_VALUE } ?: 0f
+            val gap = Space2.s.value // and a row's own air under its cover: none of the one before shows
+            goneAbove(padTop.value - gap, QueueOrder.fade(off, gap, held))
+        },
+        state, PaddingValues(top = padTop, bottom = padBottom),
+    ) {
         item("header") {
-            val from = Playback.from?.second?.let { " · from $it" }.orEmpty()
+            val from = Playback.fromLine?.let { " · from $it" }.orEmpty()
             BasicText("QUEUE$from".uppercase(), Modifier.padding(horizontal = Space2.gutter, vertical = Space2.s), style = Type2.caption.copy(color = c.text3), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
-        itemsIndexed(shown, key = { i, _ -> keys.getOrElse(i) { "$i" } }) { i, t ->
+        itemsIndexed(shown, key = { i, _ -> keys.getOrElse(i) { "$i" } }, contentType = { _, _ -> "song" }) { i, t ->
             val idx by rememberUpdatedState(plays?.getOrNull(i) ?: i)
             val lifted = dragging == i
             val playing = t === queue.getOrNull(index) // the same object: a song queued twice marks only the playing copy
             Box(
                 Modifier.then(if (lifted) Modifier.zIndex(1f) else Modifier.animateItem())
-                    .graphicsLayer { translationY = if (lifted) dragPx else 0f },
+                    .graphicsLayer { translationY = if (lifted) dragPx + (heldAt()?.let { (y, h) -> QueueOrder.held(y, rowPx, h) } ?: 0f) else 0f },
             ) {
                 // right = Play next (just after the playing song), left = Remove from the queue (Undo puts it back)
                 // by the song: the queue may have changed since its sheet opened (Back from a page brings the sheet back)
@@ -87,7 +138,7 @@ internal fun QueueRoom(accent: Color, openPage: (com.wetune.sources.Card) -> Uni
                     onRemove = ::remove,
                 ) { m ->
                     Row2(
-                        t.title, m, lifted = lifted,
+                        t.title, m, lifted = lifted, marked = playing,
                         onLongClick = sheets?.let { s ->
                             {
                                 s.show(valid = { queueAt(Playback.queue, t.id, idx) >= 0 }) {
@@ -113,15 +164,7 @@ internal fun QueueRoom(accent: Color, openPage: (com.wetune.sources.Card) -> Uni
                                 ) { ch, d ->
                                     ch.consume()
                                     dragPx += d.y
-                                    val list = local ?: return@detectDragGestures
-                                    val to = QueueOrder.target(dragging, dragPx, rowPx, list.size)
-                                    if (to != dragging) {
-                                        // hold the list still (it follows its first row by key otherwise)
-                                        state.requestScrollToItem(state.firstVisibleItemIndex, state.firstVisibleItemScrollOffset)
-                                        local = QueueOrder.move(list, dragging, to)
-                                        dragPx -= (to - dragging) * rowPx
-                                        dragging = to
-                                    }
+                                    settle()
                                 }
                             }),
                             contentAlignment = Alignment.Center,
@@ -129,6 +172,14 @@ internal fun QueueRoom(accent: Color, openPage: (com.wetune.sources.Card) -> Uni
                     }
                 }
             }
+        }
+        // near the end of the queue: room under the last song, so the playing one can still sit on top
+        item("tail") {
+            val top = maxOf(opened, place)
+            Spacer(
+                Modifier.layout { m, cs -> m.measure(cs).let { p -> layout(p.width, QueueOrder.tail(p.height, rowH, top, shown.size)) {} } }
+                    .fillParentMaxHeight(), // the list without its paddings
+            )
         }
     }
 }

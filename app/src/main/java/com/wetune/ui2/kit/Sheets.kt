@@ -8,7 +8,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.background
@@ -26,15 +25,8 @@ import androidx.compose.runtime.saveable.SaveableStateRegistry
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -72,6 +64,7 @@ internal object SheetDims {
     val INSET = 16.dp // the sheet's one inset: its edge to the header cover, to the cards, and the handle band on top
     val GAP = 12.dp // the one gap between a sheet's groups: header, quick actions, each card
     val ACTION = 52.dp // a quick action circle
+    const val FROST_DIM = 0.7f // the page colour over a frosted sheet: secondary ink keeps 4.5:1 even over a white page (tested)
 
     /** The sheet floats [EDGE] in, so its corner is the screen's, concentric. */
     fun corner(screen: Dp): Dp = Shape2.concentric(screen, EDGE)
@@ -192,6 +185,8 @@ class Toast2(val msg: String, val undo: (() -> Unit)?, val at: Long = 0L) {
 class Toasts {
     var current by mutableStateOf<Toast2?>(null); private set
     internal var hosted = false
+    /** How far up from the screen's foot the open page has controls of its own: a message stays above them (the share page's two buttons). */
+    var clear by mutableStateOf(0.dp)
     fun show(msg: String, undo: (() -> Unit)? = null) {
         if (!hosted) return com.wetune.toast(msg)
         val now = android.os.SystemClock.uptimeMillis()
@@ -220,8 +215,10 @@ object ToastIcon {
         msg.startsWith("Plays next") -> Icons2.PlayNext
         msg.startsWith("Added to queue") -> Icons2.AddToQueue
         msg.startsWith("Liked") || msg.startsWith("Added to Liked") -> Icons2.HeartOn
+        msg.startsWith("Saved preset") || msg.startsWith("Updated preset") -> Icons2.Equalizer
         msg.startsWith("Added to") || msg.startsWith("Made ") -> Icons2.AddToPlaylist
         msg.startsWith("Removed") || msg.contains("removed") -> Icons2.Trash
+        msg == com.wetune.Translate.ENGLISH || com.wetune.Gemini.Problem.entries.any { it.say == msg } -> Icons2.Translate
         msg.startsWith("Download") -> Icons2.Download
         else -> null
     }
@@ -280,15 +277,20 @@ fun SheetHost(sheets: Sheets, toasts: Toasts, modifier: Modifier = Modifier, dar
                 val outer = LocalFrostTint.current
                 val fill by rememberUpdatedState(sheets.tint ?: subjectTint ?: if (sheets.ownArt) null else outer())
                 val sheetTint = remember { { fill } }
+                val frosted = com.wetune.Settings.frostSheets && Glass2.FROST // Look › Bottom sheet background
+                val frost = if (frosted) rememberFrost(Glass2.SHEET_BLUR) else null
                 CompositionLocalProvider(LocalFrostTint provides sheetTint) { Box(
-                    Modifier.align(Alignment.BottomCenter).statusBarsPadding().navigationBarsPadding().padding(start = SheetDims.EDGE, end = SheetDims.EDGE, bottom = SheetDims.EDGE)
+                    Modifier.align(Alignment.BottomCenter).statusBarsPadding().navigationBarsPadding().imePadding() // every sheet stays above its keyboard
+                        .padding(start = SheetDims.EDGE, end = SheetDims.EDGE, bottom = SheetDims.EDGE)
                         .fillMaxWidth().heightIn(max = if (sheets.full) maxHeight else maxH).onSizeChanged { height = it.height }
                         .graphicsLayer { translationY = (1f - shown.value) * (height + 64.dp.toPx()) + drag.value; alpha = seen.value }
-                        .glass(bd, corner)
+                        .glass(bd, corner, frost = frost)
                         .pointerInput(Unit) { detectTapGestures { } } // taps on the sheet don't reach the dim
                 ) {
-                    SheetGlow(subject, corner, fill)
-                    CompositionLocalProvider(LocalFrostTint provides NoTint) { Column(Modifier.padding(bottom = SheetDims.INSET)) {
+                    // Frosted: the glass under it shows through, tinted by [fill], with a dim for the ink
+                    if (frosted) Box(Modifier.matchParentSize().clip(Shape2.rounded(corner)).background(c.bg.copy(alpha = SheetDims.FROST_DIM)))
+                    else SheetGlow(subject, corner, fill)
+                    CompositionLocalProvider(LocalFrostTint provides NoTint, LocalColors2 provides remember(c) { c.inSheet() }) { Column(Modifier.padding(bottom = SheetDims.INSET)) {
                     // the handle sits centred in the top INSET band, so content starts INSET down, as it sits INSET in;
                     // the band drags the sheet; the list inside keeps its own scroll
                     Box(
@@ -327,14 +329,20 @@ fun SheetHost(sheets: Sheets, toasts: Toasts, modifier: Modifier = Modifier, dar
  * floating just above the bottom row, never over it; 2 s, or 4 s with Undo.
  */
 @Composable
-@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 fun ToastHost(toasts: Toasts, modifier: Modifier = Modifier, bd: Backdrop? = null) {
     DisposableEffect(toasts) { toasts.hosted = true; Toasts.active = toasts; onDispose { toasts.hosted = false; if (Toasts.active === toasts) Toasts.active = null } }
+    ToastView(toasts, modifier, bd)
+}
+
+/** [ToastHost]'s message alone, for a layer that covers the host. */
+@Composable
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+internal fun ToastView(toasts: Toasts, modifier: Modifier = Modifier, bd: Backdrop? = null) {
     val t = toasts.current
     LaunchedEffect(t) { if (t != null) { delay(if (t.undo != null) Toasts.UNDO_MS else Toasts.SHOW_MS); toasts.dismiss(t) } }
     // the bottom row's top, as Shell lays it out
     val nav = WindowInsets.systemBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
-    val bottom = (if (nav > 32.dp) nav else Space2.gutter) + BarGeometry.height(com.wetune.ui2.compactNavbar(), Playback.current != null).dp + Space2.s
+    val bottom = maxOf((if (nav > 32.dp) nav else Space2.gutter) + BarGeometry.height(com.wetune.ui2.compactNavbar(), Playback.current != null).dp, toasts.clear) + Space2.xs // + the toast's own clear band above and below its capsule
     AnimatedVisibility(
         t != null, modifier.padding(start = Space2.gutter, end = Space2.gutter, bottom = bottom),
         enter = slideInVertically(Motion2.glide()) { it / 2 } + fadeIn(Motion2.fade()), exit = fadeOut(Motion2.fade()),
@@ -348,15 +356,18 @@ fun ToastHost(toasts: Toasts, modifier: Modifier = Modifier, bd: Backdrop? = nul
 @Composable
 fun UndoToast(msg: String, onUndo: (() -> Unit)?, modifier: Modifier = Modifier, ic: Ic2? = null, bd: Backdrop? = null) {
     val c = T2.c
-    val h = Space2.touch
-    Row(
-        modifier.height(h).then(if (bd != null) Modifier.glass(bd, h / 2) else Modifier.frostButton(Shape2.capsule))
-            .padding(start = if (ic != null) Space2.m else Space2.gutter, end = if (onUndo != null) Space2.xs else Space2.gutter),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.s),
-    ) {
-        if (ic != null) Icon2(ic, c.text, Ctl.SMALL)
-        BasicText(msg, Modifier.weight(1f, fill = false), style = Type2.row.copy(color = c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (onUndo != null) TextButton2("Undo", onClick = onUndo)
+    val h = Space2.xl + Space2.s // the visible capsule (2026-12-24, the user: smaller and thinner)
+    // the row stays a touch target tall so Undo keeps its 48 dp hit area; the glass is only the middle [h]
+    Box(modifier, contentAlignment = Alignment.CenterStart) {
+        Spacer(Modifier.matchParentSize().padding(vertical = (Space2.touch - h) / 2).then(if (bd != null) Modifier.glass(bd, h / 2) else Modifier.frostButton(Shape2.capsule)))
+        Row(
+            Modifier.height(Space2.touch).padding(start = Space2.m, end = if (onUndo != null) Space2.xs else Space2.m),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.s),
+        ) {
+            if (ic != null) Icon2(ic, c.text, Ctl.TINY)
+            BasicText(msg, Modifier.weight(1f, fill = false), style = Type2.secondary.copy(color = c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (onUndo != null) TextButton2("Undo", onClick = onUndo)
+        }
     }
 }
 
@@ -419,10 +430,10 @@ fun SheetGroup(modifier: Modifier = Modifier, content: @Composable ColumnScope.(
  * Long-press or ⋯ on a song: the sheet takes the song's colour; the big cover, title and artist; four quick actions
  * (Play next, Add to queue, Like, Share); then grouped rows. Hooks: Playback.playNext / enqueue, Library.toggleLike,
  * Downloads, YouTube.links (album / artist pages, opened with [open]), ui.share. [onRemove]: the red last row, labelled
- * [removeLabel] ("Remove from playlist" inside your playlist, "Remove from queue" in the queue).
+ * [removeLabel] ("Remove from playlist" inside your playlist, "Remove from queue" in the queue). [sleep]: the Sleep timer row (Now Playing's ⋯).
  */
 @Composable
-fun SheetScope.SongSheet(t: Track, open: (Card) -> Unit, onRemove: (() -> Unit)? = null, removeLabel: String = "Remove from playlist") {
+fun SheetScope.SongSheet(t: Track, open: (Card) -> Unit, onRemove: (() -> Unit)? = null, removeLabel: String = "Remove from playlist", sleep: Boolean = false) {
     val c = T2.c
     val toasts = LocalToasts.current
     val ctx = LocalContext.current
@@ -454,7 +465,11 @@ fun SheetScope.SongSheet(t: Track, open: (Card) -> Unit, onRemove: (() -> Unit)?
         MenuRow2(Icons2.Album, "Go to album", t.album.ifBlank { null }, onClick = act { goTo(t, "Album", open, toasts) })
         MenuRow2(Icons2.Artist, "Go to artist", onClick = act { goTo(t, "Artist", open, toasts) })
     }
-    if (Standby2.inMenu(t.id, Playback.current?.id)) SheetGroup { MenuRow2(Icons2.Standby, "Standby mode") { Standby2.enterFrom(::close, openRoom) } }
+    val standby = Standby2.inMenu(t.id, Playback.current?.id)
+    if (sleep || standby) SheetGroup {
+        if (sleep) SleepRow()
+        if (standby) MenuRow2(Icons2.Standby, "Standby mode") { Standby2.enterFrom(::close, openRoom) }
+    }
     if (onRemove != null) SheetGroup { MenuRow2(Icons2.RemoveFromList, removeLabel, destructive = true, onClick = act(onRemove)) }
     }
 }
@@ -509,7 +524,7 @@ private fun SheetScope.NewPlaylistStep(t: Track, toYouTube: Boolean) {
 }
 
 @Composable
-private fun SheetScope.StepTitle(title: String, ic: Ic2? = null) {
+internal fun SheetScope.StepTitle(title: String, ic: Ic2? = null) {
     Box(Modifier.fillMaxWidth()) {
         IconButton2(Icons2.Back, "Back", Modifier.align(Alignment.CenterStart).padding(start = Space2.xs)) { pop() }
         SheetTitle(title, ic)
@@ -601,7 +616,16 @@ private val NoTint: () -> Color? = { null }
  */
 @Composable
 private fun BoxScope.SheetGlow(art: String?, corner: Dp, fill: Color?) {
-    val clip = Modifier.matchParentSize().clip(Shape2.rounded(corner))
-    if (art != null) GradientBackdrop(rememberHaze(art), clip, base = fill ?: T2.c.bg)
+    // its colour at [Tint.AMOUNT] of the cover's saturation, its lightness kept (2026-12-24, the user: too much tint)
+    val clip = Modifier.matchParentSize().clip(Shape2.rounded(corner)).drawWithContent {
+        drawContext.canvas.saveLayer(androidx.compose.ui.geometry.Rect(androidx.compose.ui.geometry.Offset.Zero, size), SHEET_CALM)
+        drawContent()
+        drawContext.canvas.restore()
+    }
+    if (art != null) GradientBackdrop(rememberHaze(art), clip, base = fill ?: T2.c.bg, dark = T2.c.dark) // the light theme's dark ink needs the light palette
     else if (fill != null) Box(clip.background(fill))
+}
+
+private val SHEET_CALM = androidx.compose.ui.graphics.Paint().apply {
+    colorFilter = androidx.compose.ui.graphics.ColorFilter.colorMatrix(androidx.compose.ui.graphics.ColorMatrix().apply { setToSaturation(Tint.AMOUNT) })
 }

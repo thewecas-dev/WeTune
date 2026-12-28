@@ -21,11 +21,13 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionToken
 import com.wetune.sources.Track
+import com.wetune.youtube.YouTube
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 const val CMD_SLEEP = "wetune.sleep"
@@ -34,7 +36,7 @@ const val CMD_LIKE = "wetune.like"
 const val CMD_RELOAD = "wetune.reload" // reload the playing song at the same spot (after picking another version)
 
 /** Full MediaItem for a track. The URI is a wetune:// placeholder the service resolves when it loads. */
-fun Track.toMediaItem(): MediaItem {
+fun Track.toMediaItem(genre: YouTube.Chip? = null): MediaItem {
     val downloaded = Downloads.file(this)
     val uri = when {
         downloaded.exists() -> Uri.fromFile(downloaded)
@@ -51,15 +53,44 @@ fun Track.toMediaItem(): MediaItem {
             MediaMetadata.Builder()
                 .setTitle(title).setArtist(artist).setAlbumTitle(album)
                 // notification / lock screen: the high-res cover; a video frame keeps its link (Media3 has no 404 step-down)
-                .setArtworkUri((if (com.wetune.youtube.isVideoArt(art)) art else com.wetune.youtube.hiRes(art))?.let(Uri::parse))
-                .setExtras(bundleOf("track" to toJson().toString()))
+                .setArtworkUri(bigArt()?.let(Uri::parse))
+                .setExtras(bundleOf("track" to toJson().toString(), "genre" to genre?.let(::chipJson)?.toString()))
                 .build()
         )
         .build()
 }
 
+/** The cover outside the app: notification, lock screen, widget. */
+internal fun Track.bigArt(): String? = if (com.wetune.youtube.isVideoArt(art)) art else com.wetune.youtube.hiRes(art)
+
 fun MediaItem.track(): Track? = mediaMetadata.extras?.getString("track")
     ?.let { runCatching { Track.fromJson(JSONObject(it)) }.getOrNull() }
+
+/** The mood or genre whose page (or a playlist, album or mix opened inside it) this song was played from; null: elsewhere, or autoplay added it. */
+fun MediaItem.genre(): YouTube.Chip? = mediaMetadata.extras?.getString("genre")?.let { runCatching { chipOf(JSONArray(it)) }.getOrNull() }
+
+private fun chipJson(c: YouTube.Chip) = JSONArray(listOf(c.title, c.params, c.browseId))
+private fun chipOf(a: JSONArray) = YouTube.Chip(a.getString(0), a.getString(1), a.getString(2))
+
+/** A queued song in the saved queue's file, with its [genre], and back. */
+internal fun MediaItem.saved(): JSONObject? = track()?.toJson()?.apply { genre()?.let { put("genre", chipJson(it)) } }
+internal fun savedItem(o: JSONObject): MediaItem = Track.fromJson(o).toMediaItem(o.optJSONArray("genre")?.let { runCatching { chipOf(it) }.getOrNull() })
+
+/** What a queue was started from: the place ([Playback.from]) and the mood or genre it was opened in. Pure, so it's tested. */
+internal data class PlayedFrom(val from: Pair<String, String>?, val genre: YouTube.Chip? = null) {
+    /** "Indian indie · Indie Chill Mix"; one name when both are the same. */
+    val line: String? get() = from?.second?.let { name -> genre?.title?.takeIf { !it.trim().equals(name.trim(), ignoreCase = true) }?.let { "$it · $name" } ?: name }
+
+    fun save(): String = from?.let { (kind, name) -> JSONArray().put(kind).put(name).apply { genre?.let { put(chipJson(it)) } }.toString() }.orEmpty()
+
+    companion object {
+        fun read(s: String): PlayedFrom = when {
+            s.startsWith("[") -> runCatching { JSONArray(s).let { a -> PlayedFrom(a.getString(0) to a.getString(1), a.optJSONArray(2)?.let(::chipOf)) } }.getOrDefault(PlayedFrom(null))
+            "0000" in s -> PlayedFrom(s.substringBefore("0000") to s.substringAfter("0000")) // as saved up to 1.5.0
+            else -> PlayedFrom(null)
+        }
+    }
+}
 
 /** Where the queue stands: the song at [index], and the ones that play [next] and before it ([prev]; -1: none). Pure, so it's tested. */
 class SongStep(val ids: List<String>, val index: Int, val next: Int, val prev: Int) {
@@ -97,6 +128,13 @@ internal fun queuedOrder(order: IntArray, current: Int, ahead: Int, next: Boolea
     return (order.take(at) + order.size + order.drop(at)).toIntArray()
 }
 
+/**
+ * Settings › Keep my queue: where a tapped song goes so it plays now and the queue carries on after it. The list index
+ * it's added at, and with shuffle on ([shuffled]: the play order) the new play order with it right after [current].
+ */
+internal fun keptAt(count: Int, current: Int, shuffled: IntArray?): Pair<Int, IntArray?> =
+    if (shuffled == null) (current + 1).coerceIn(0, count) to null else count to queuedOrder(shuffled, current, 0, true)
+
 /** UI-side handle on the playback service, exposed as Compose state. */
 object Playback {
     private var c: MediaController? = null
@@ -125,7 +163,16 @@ object Playback {
     var shuffle by mutableStateOf(false); private set
     var repeat by mutableIntStateOf(Player.REPEAT_MODE_OFF); private set
     /** What the queue was started from, shown at the top of the player: kind ("Album", "Playlist", "Search"…) to name. */
-    var from by mutableStateOf(Settings.lastFrom.split("0000").takeIf { it.size == 2 }?.let { it[0] to it[1] }); private set
+    val from: Pair<String, String>? get() = source.from
+    /** The mood or genre [from] was opened in. Apart from it, so what compares [from] doesn't see it. */
+    val genre: YouTube.Chip? get() = source.genre
+    /** [from] as shown: "genre · place". */
+    val fromLine: String? get() = source.line
+    private var source by mutableStateOf(PlayedFrom.read(Settings.lastFrom))
+    private fun startedFrom(f: PlayedFrom) { source = f; Settings.lastFrom = f.save() }
+
+    /** The mood or genre of the page on screen (the shell knows): what's played or queued by hand now comes from it. */
+    var genreHere: () -> YouTube.Chip? = { null }
     /** When the sleep timer stops playback (epoch ms), or 0 when no timer is set. */
     var sleepEndsAt by mutableStateOf(0L); private set
 
@@ -169,7 +216,7 @@ object Playback {
     }
 
     /** After a song failed to load the player sits idle: moving to another song must also start it loading again. */
-    private fun revive(m: MediaController) { if (m.playbackState == Player.STATE_IDLE) m.prepare() }
+    private fun revive(m: Player) { if (m.playbackState == Player.STATE_IDLE) m.prepare() }
 
     fun release() {
         c?.release()
@@ -182,6 +229,8 @@ object Playback {
 
         override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
             if (held?.landed(new.positionMs) == true) { held = null; c?.let(::anchor) }
+            // left a song: where it stopped, for Home's Continue (played to its end: from the top next time)
+            if (old.mediaItemIndex != new.mediaItemIndex) old.mediaItem?.mediaId?.let { PlayStats.stopped(it, if (reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION) 0 else old.positionMs) }
         }
     }
 
@@ -206,6 +255,7 @@ object Playback {
         if (full) queue = (0 until p.mediaItemCount).mapNotNull { p.getMediaItemAt(it).track() }
         index = p.currentMediaItemIndex
         val now = p.currentMediaItem?.track()
+        val same = now?.id == current?.id
         val at = SongStep(if (full) queue.map { it.id } else order.ids, index, p.nextMediaItemIndex, p.previousMediaItemIndex)
         if (now?.id != current?.id) step = order.to(at)
         order = at
@@ -217,29 +267,28 @@ object Playback {
         if (now?.id != current?.id || p.isPlaying) restored = false // played, or another song: no longer "where you left off"
         // a song that starts playing counts once toward Top picks (not a restored song sitting paused)
         if (p.isPlaying && now != null && now.id != lastCounted) { lastCounted = now.id; PlayStats.played(now) }
+        if (playing && !p.isPlaying && now != null && now.id == current?.id) PlayStats.stopped(now.id, p.currentPosition) // paused: where, for Continue
         current = now
         playing = p.isPlaying
         shuffle = p.shuffleModeEnabled
         repeat = p.repeatMode
-        if (!p.playWhenReady || p.playbackSuppressionReason == Player.PLAYBACK_SUPPRESSION_REASON_NONE) armed = false
         wanted = wants(p)
         loading = wanted && p.playbackState == Player.STATE_BUFFERING
         duration().let { if (it != knownDuration) knownDuration = it }
-        anchor(p) // play / pause / seek / skip / speed all arrive here: the clock snaps or stops at once
+        anchor(p, same) // play / pause / seek / skip / speed all arrive here: the clock snaps or stops at once
         if (sleepEndsAt != 0L && System.currentTimeMillis() > sleepEndsAt) sleepEndsAt = 0L
     }
 
-    fun play(list: List<Track>, start: Int = 0, from: Pair<String, String>? = null) {
+    fun play(list: List<Track>, start: Int = 0, from: Pair<String, String>? = null, ms: Long = 0L, genre: YouTube.Chip? = genreHere()) {
         if (list.isEmpty()) return
         // a new queue; startRadio sets its own seed right after (cleared here, not in cmd: a queued cmd would wipe that seed)
         Settings.radioSeed = ""
         cmd { c ->
-            this.from = from
-            Settings.lastFrom = from?.let { "${it.first}0000${it.second}" }.orEmpty()
-            val items = list.map { it.toMediaItem() }; val at = start.coerceIn(0, list.size - 1)
-            // playing already: the new list fades in over the old song (Settings › Crossfade when you switch)
-            if (PlaybackService.live?.switchWithFade(at, items) == true) return@cmd
-            c.setMediaItems(items, at, 0)
+            startedFrom(PlayedFrom(from, genre))
+            val items = list.map { it.toMediaItem(genre) }; val at = start.coerceIn(0, list.size - 1)
+            // playing already: the new list fades in over the old song (Settings › Crossfade when you switch); a fade starts at 0
+            if (ms == 0L && PlaybackService.live?.switchWithFade(at, items) == true) return@cmd
+            c.setMediaItems(items, at, ms)
             c.prepare()
             c.play()
         }
@@ -256,19 +305,18 @@ object Playback {
      * own radio playlist id) when given. Later auto-added songs keep using that seed so they stay related, instead of
      * drifting with whatever plays last.
      */
-    fun startRadio(t: Track, radio: String? = null) {
-        if (t.source != "yt") return play(listOf(t), from = "Radio" to t.title)
+    fun startRadio(t: Track, radio: String? = null, ms: Long = 0L, genre: YouTube.Chip? = genreHere()) {
+        if (t.source != "yt") return play(listOf(t), from = "Radio" to t.title, ms = ms, genre = genre)
         val c0 = c
         if (c0 != null && c0.currentMediaItem?.mediaId == t.id) {
             // radio for the song that's already playing: it keeps playing; only the rest of the queue is replaced
             val i = c0.currentMediaItemIndex
             if (i + 1 < c0.mediaItemCount) c0.removeMediaItems(i + 1, c0.mediaItemCount)
             if (i > 0) c0.removeMediaItems(0, i)
-            from = "Radio" to t.title
-            Settings.lastFrom = "Radio0000${t.title}"
+            startedFrom(PlayedFrom("Radio" to t.title, genre))
         } else {
             // start the song at once; the similar songs join the queue behind it when they arrive
-            play(listOf(t), from = "Radio" to t.title)
+            play(listOf(t), from = "Radio" to t.title, ms = ms, genre = genre)
         }
         val seed = radio ?: t.ref
         Settings.radioSeed = seed
@@ -290,56 +338,67 @@ object Playback {
     fun playMix(card: com.wetune.sources.Card): Boolean {
         val id = card.browseId.removePrefix("VL")
         if (id == card.browseId || !id.startsWith("RD") || id.startsWith("RDCLAK")) return false
+        val genre = genreHere() // now: another page may be open once the songs are in
         appScope.launch {
             val r = withContext(kotlinx.coroutines.Dispatchers.IO) { runCatching { com.wetune.youtube.YouTube.radio(id) }.getOrNull() }
             if (r == null || r.tracks.isEmpty()) return@launch toast("Couldn't load ${card.title}")
-            play(r.tracks, from = "Radio" to card.title)
+            play(r.tracks, from = "Radio" to card.title, genre = genre)
             Settings.radioSeed = id // after play(), which clears it: automix continues this mix
             radioNext = r.next?.let { id to it }
         }
         return true
     }
 
-    fun playNext(t: Track) = cmd { c ->
-        if (c.mediaItemCount == 0) play(listOf(t))
+    fun playNext(t: Track) = t.toMediaItem(genreHere()).let { item -> cmd { c ->
+        if (c.mediaItemCount == 0) play(listOf(t), genre = item.genre())
         else {
             // shuffle on: the service places it in the shuffled order (the controller can't set a shuffle order)
-            if (PlaybackService.live?.queueShuffled(t.toMediaItem(), next = true) != true) c.addMediaItem(c.currentMediaItemIndex + 1, t.toMediaItem())
+            if (PlaybackService.live?.queueShuffled(item, next = true) != true) c.addMediaItem(c.currentMediaItemIndex + 1, item)
             toast("Plays next")
         }
-    }
+    } }
 
     /**
-     * Moments' Play: [t] from [ms] (where its preview was), right after the song playing, so the old queue continues
-     * after it; alone when nothing is queued.
+     * A song tapped on its own, outside a playlist / album (Search, Home, an artist's top songs, Moments, history), from
+     * [ms] (Moments: where its preview was). Settings › Keep my queue on: it plays now and the queue carries on after it;
+     * off, or nothing queued: the queue becomes the song and its radio. Lists play themselves with [play].
      */
-    fun playFrom(t: Track, ms: Long) = cmd { c ->
-        if (c.mediaItemCount == 0) { c.setMediaItems(listOf(t.toMediaItem()), 0, ms); c.prepare(); c.play(); return@cmd }
-        val at = c.currentMediaItemIndex + 1
-        c.addMediaItem(at, t.toMediaItem()); c.seekTo(at, ms); revive(c); c.play()
+    fun playSong(t: Track, ms: Long = 0L) {
+        if (!Settings.keepQueue) return startRadio(t, ms = ms)
+        val genre = genreHere()
+        cmd { c -> if (PlaybackService.live?.playNow(t.toMediaItem(genre), ms) != true) startRadio(t, ms = ms, genre = genre) }
     }
 
-    fun enqueue(t: Track) = cmd { c ->
-        if (c.mediaItemCount == 0) play(listOf(t))
-        else { if (PlaybackService.live?.queueShuffled(t.toMediaItem(), next = false) != true) c.addMediaItem(t.toMediaItem()); toast("Added to queue") }
-    }
+    fun enqueue(t: Track) = t.toMediaItem(genreHere()).let { item -> cmd { c ->
+        if (c.mediaItemCount == 0) play(listOf(t), genre = item.genre())
+        else { if (PlaybackService.live?.queueShuffled(item, next = false) != true) c.addMediaItem(item); toast("Added to queue") }
+    } }
 
     // not after an error (idle) or the queue's end
-    private fun wants(p: Player) = showsPause(p.playWhenReady, p.playbackState, p.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE, armed)
+    internal fun wants(p: Player): Boolean {
+        val suppressed = p.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE
+        if (!p.playWhenReady || !suppressed) armed = false
+        return showsPause(p.playWhenReady, p.playbackState, suppressed, armed)
+    }
 
-    fun toggle() = cmd { c ->
+    fun toggle() = cmd { toggle(it) }
+
+    /** Play / Pause on [c]: the app's link to the player, or the player itself (the widget). */
+    internal fun toggle(c: Player) {
         when {
             wants(c) -> { armed = false; c.pause() }
             // during a call it is already set to resume: the tap only makes that visible (no player event follows)
-            c.playWhenReady && c.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE -> { armed = true; wanted = wants(c) }
-            else -> { revive(c); c.play() }
+            c.playWhenReady && c.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE -> { armed = true; wanted = wants(c); Widget.show() }
+            else -> { revive(c); if (c.playbackState == Player.STATE_ENDED) c.seekToDefaultPosition(); c.play() } // the queue is over: its last song again, as the notification does
         }
     }
 
     // moving to another song also restarts loading if the player went idle after a failed song
-    fun next() = cmd { c -> if (PlaybackService.live?.fadeNext() != true) { c.seekToNext(); revive(c) } }
+    fun next() = cmd { next(it) }
+    internal fun next(c: Player) { if (PlaybackService.live?.fadeNext() != true) { c.seekToNext(); revive(c) } }
     /** The previous song; past the first few seconds of a song, back to its start first (as every player does). */
-    fun prev() = cmd { c -> if (PlaybackService.live?.fadePrev() != true) { c.seekToPrevious(); revive(c) } }
+    fun prev() = cmd { prev(it) }
+    internal fun prev(c: Player) { if (PlaybackService.live?.fadePrev() != true) { c.seekToPrevious(); revive(c) } }
     /** Whether [prev] only goes back to this song's start. */
     val prevRestarts: Boolean get() = before == null || position() > (c?.maxSeekToPreviousPosition ?: 3_000L)
     // with the index: a restored (not yet prepared) song counts as unseekable, so seekTo(ms) alone was dropped while paused
@@ -351,9 +410,10 @@ object Playback {
         cmd { c -> if (PlaybackService.live?.smoothSeek(ms) != true) c.seekTo(c.currentMediaItemIndex, ms) }
     }
     fun skipTo(i: Int) = cmd { c -> if (PlaybackService.live?.switchWithFade(i) != true) { c.seekTo(i, 0); revive(c); c.play() } }
-    fun remove(i: Int) = cmd { c -> c.removeMediaItem(i) }
+    private var removed: MediaItem? = null // Undo puts it back with its genre
+    fun remove(i: Int) = cmd { c -> if (i in 0 until c.mediaItemCount) { removed = c.getMediaItemAt(i); c.removeMediaItem(i) } }
     fun move(from: Int, to: Int) = cmd { c -> c.moveMediaItem(from, to) }
-    fun insert(i: Int, t: Track) = cmd { c -> c.addMediaItem(i.coerceIn(0, c.mediaItemCount), t.toMediaItem()) }
+    fun insert(i: Int, t: Track) = cmd { c -> c.addMediaItem(i.coerceIn(0, c.mediaItemCount), t.toMediaItem(removed?.takeIf { it.mediaId == t.id }?.genre())) }
     fun toggleShuffle() = cmd { c -> c.shuffleModeEnabled = !c.shuffleModeEnabled }
 
     /** off → all → one → off */
@@ -373,15 +433,17 @@ object Playback {
     /** The seek on its way, if any: [clock] stays on its spot until the player is there (a seek fades the sound out first, ~¼ s). */
     private var held: HeldSeek? = null
 
-    private fun anchor(p: Player) {
+    /** [same]: the song the last clock was of; another one starts at its own spot, never gliding on from the old one's. */
+    private fun anchor(p: Player, same: Boolean = true) {
         held = held?.takeIf { it.holds(current?.id, System.nanoTime() / 1_000_000) }
         val now = System.nanoTime() / 1_000_000
-        clock = held?.clock(duration()) ?: PlayClock(p.currentPosition, now, p.isPlaying, p.playbackParameters.speed, duration()).after(clock, now)
+        clock = held?.clock(duration()) ?: PlayClock(p.currentPosition, now, p.isPlaying, p.playbackParameters.speed, duration()).let { if (same) it.after(clock, now) else it }
     }
 
     /** The slow check against the player: re-anchors only if the clock drifted, so the bar never twitches. */
     fun resync() {
         val p = c ?: return
+        duration().let { if (it != knownDuration) { knownDuration = it; anchor(p) } } // the link can learn the length without an event
         if (held != null) return
         if (kotlin.math.abs(clock.at(System.nanoTime() / 1_000_000) - p.currentPosition) > 120) anchor(p)
     }
@@ -414,6 +476,18 @@ object Playback {
         toast(if (minutes > 0) "Stops in $minutes min" else "Sleep timer off")
     }
 }
+
+/** How far [pos] is through a song of [length] ms, for every bar: 0 while the length isn't known (0), never full. */
+fun songFraction(pos: Long, length: Long): Float = if (length <= 0) 0f else (pos.toFloat() / length).coerceIn(0f, 1f)
+
+/**
+ * The length to show for a song [listed] (Track.durationMs) and really [length] ms long: the listed one, as every row shows it, while
+ * they differ only by YouTube's rounding to whole seconds, so the total never changes as the song loads; else the real one.
+ */
+fun shownLength(length: Long, listed: Long): Long = if (listed > 0 && (length <= 0 || kotlin.math.abs(length - listed) < 2_000)) listed else length
+
+/** The time played to show at [pos] of a [length] ms song beside its [shown] length: at the song's end exactly that, never past it. */
+fun shownAt(pos: Long, length: Long, shown: Long): Long = if (shown <= 0) pos else if (pos >= length) shown else minOf(pos, shown)
 
 /**
  * [pos] ms at [atMs] (a monotonic ms clock), moving at [speed] while [playing], kept within 0..[duration] (0 = unknown).
