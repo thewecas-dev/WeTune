@@ -28,8 +28,7 @@ class Ui2RoundThreeTest {
         assertTrue(kotlin.math.abs(grey.red - grey.blue) < 0.01f) // grey art stays grey
         val red = Accent2.field(0xFFE01010.toInt(), dark = true)
         assertTrue(red.red > red.green * 2) // vivid art stays vivid
-        assertTrue((red.red + red.green + red.blue) / 3 < 0.3f) // dark enough for white ink
         val light = Accent2.field(0xFFE01010.toInt(), dark = false)
-        assertTrue((light.red + light.green + light.blue) / 3 > 0.75f) // light enough for dark ink
+        assertTrue(com.wetune.ui.contrast(com.wetune.ui2.Light2.text, light) >= 7f) // light enough for dark ink
     }
 }

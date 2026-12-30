@@ -125,11 +125,6 @@ fun SheetScope.YouSheet(onPage: (Route2) -> Unit) {
         Sync.lastPull.takeIf { it > 0 }?.let { (System.currentTimeMillis() - it) / 60_000 },
     )
     fun go(r: Route2) = openPage { onPage(r) }
-    // behind it: your own photo, blurred (2026-12-11, the user: never the song's cover while signed in). Signed out
-    // (2026-12-21, the user): the song playing's colours, like any other sheet; nothing playing, the neutral frost
-    tintFrom(account?.photo)
-    val own = account != null || Playback.current == null
-    LaunchedEffect(own) { sheets.ownArt = own }
     LaunchedEffect(Unit) { sheets.full = true }
     // the one sheet that may go full screen: once you scroll it, it grows to the screen's height
     val scroll = rememberScrollState()
@@ -180,7 +175,7 @@ private fun SheetText(title: String, body: String?, ic: Ic2? = null) {
         SheetHeading(title, ic)
         if (body != null) {
             Spacer(Modifier.height(Space2.xs))
-            BasicText(body, style = Type2.secondary.copy(color = c.text2))
+            BasicText(body, style = Type2.secondary.copy(color = subInk()))
         }
     }
 }
@@ -219,12 +214,12 @@ fun SheetScope.WhatsNewSheet() {
 internal fun Notes(md: String) {
     val c = T2.c
     Column(Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()).padding(horizontal = SheetDims.INSET).padding(bottom = Space2.s)) {
-        if (md.isBlank()) BasicText("No notes for this version.", style = Type2.secondary.copy(color = c.text2))
+        if (md.isBlank()) BasicText("No notes for this version.", style = Type2.secondary.copy(color = subInk()))
         Updates.noteLines(md).forEach { (kind, text) ->
             when (kind) {
                 Updates.Kind.Heading -> BasicText(text, Modifier.padding(top = Space2.m), style = Type2.row.copy(color = c.text))
                 Updates.Kind.Bullet -> BasicText("•  $text", Modifier.padding(top = Space2.xs), style = Type2.secondary.copy(color = c.text, lineHeight = Type2.row.lineHeight))
-                Updates.Kind.Text -> BasicText(text, Modifier.padding(top = Space2.s), style = Type2.secondary.copy(color = c.text2, lineHeight = Type2.row.lineHeight))
+                Updates.Kind.Text -> BasicText(text, Modifier.padding(top = Space2.s), style = Type2.secondary.copy(color = subInk(), lineHeight = Type2.row.lineHeight))
             }
         }
     }

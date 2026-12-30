@@ -1,5 +1,7 @@
 package com.wetune
 
+import androidx.compose.ui.graphics.toArgb
+import com.wetune.ui2.washAt
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
@@ -11,7 +13,6 @@ import com.wetune.ui2.Light2
 import com.wetune.ui2.TabSlide
 import com.wetune.ui2.frostTint
 import com.wetune.ui2.kit.HazeMath
-import com.wetune.ui2.kit.Mesh
 import com.wetune.ui2.tabInk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -46,35 +47,27 @@ class Ui2TabsLookTest {
         }
         for (c in listOf(Dark2, Light2)) for (hue in listOf<Float?>(null) + (0 until 360 step 15).map { it.toFloat() }) {
             val cover = hue?.let { Accent2.page(it, c.dark) }
-            // the page alone, and the song's glow at its strongest (38 % of a cover, darkened to 82 %)
-            val glow = listOf(Color.White, Color.Black, Color.Red, Color.Green, Color.Blue, Color.Yellow).map { g ->
-                c.bg.copy(alpha = 0.62f).compositeOver(Color(g.red * 0.82f, g.green * 0.82f, g.blue * 0.82f))
-            }
+            // the page alone, and the song's glow at its strongest
+            val glow = listOf(Color.White, Color.Black, Color.Red, Color.Green, Color.Blue, Color.Yellow).map { g -> washAt(Accent2.field(g.toArgb(), c.dark), c.bg) }
             for (g in glow + c.bg) check("settings dark=${c.dark} hue=$hue", c, g, cover, 1f)
         }
-        // the room: Midnight's black, and the cover's mesh behind Audio's tabs (the top of the screen) for the hardest covers
+        // the room: Midnight's black, and behind Audio's tabs the page's colour for the hardest covers
         check("midnight", Dark2, Color.Black, Dark2.frost.copy(alpha = 1f), 0f)
         for (art in listOf(0xFFFFFFFF, 0xFFFFEE00, 0xFF80C0FF, 0xFF00FF00, 0xFFFF00FF)) {
-            val p = Mesh.palette(IntArray(16 * 16) { art.toInt() }, 16, 16)
-            val blobs = Mesh.blobs(p)
-            for (y in 0..20 step 4) for (x in 0..50 step 10) for (hue in 0 until 360 step 45)
-                check("room art=${art.toString(16)} hue=$hue", Dark2, Color(Mesh.pixel(p, blobs, x.toFloat(), y.toFloat(), 50f, 100f)), Accent2.page(hue.toFloat(), true), 0f)
+            for (hue in 0 until 360 step 45) Accent2.field(art.toInt(), true).let { f -> check("field art=${art.toString(16)} hue=$hue", com.wetune.ui2.np.NpLook.inks(Dark2, f), f, Accent2.page(hue.toFloat(), true), 0f) }
         }
         assertTrue(fails.joinToString("\n"), fails.isEmpty())
     }
 
-    /** Sideways the tabs sit on Blurred art itself: the brightest covers get just the black they need, the others none. */
-    @Test fun brightArtInLandscapeIsDimmedOnlyWhenNeeded() {
-        for (art in listOf(0xFFFFFFFF, 0xFFFFEE00, 0xFF80C0FF, 0xFF00FF00, 0xFFFF80C0, 0xFF909090, 0xFF202020).map { it.toInt() }) {
-            val d = HazeMath.tabsDim(intArrayOf(art), 1, 1)
-            val ground = HazeMath.dim(art, HazeMath.VEIL_TOP)
-            if (HazeMath.whiteContrast(ground) >= 4.5f) assertEquals(0f, d, 1e-4f) else assertTrue(d > 0f)
+    /** Sideways the tabs sit on Melt or Colour flow itself, at their lightest in every hue. */
+    @Test fun tabsReadOnTheBackgroundInLandscape() {
+        for (ground in listOf(HazeMath.LIGHTEST) + (0 until 360 step 30).map { Color(com.wetune.ui2.kit.Mesh.lch(HazeMath.ROOM_LIGHT, 0.14f, Math.toRadians(it.toDouble()).toFloat())) }) {
             for (hue in 0 until 360 step 45) {
                 val pane = frostTint(Dark2, Accent2.page(hue.toFloat(), true), 0f).compositeOver(ground)
                 for (on in listOf(false, true)) {
-                    val bg = Color.Black.copy(alpha = d).compositeOver(if (on) Dark2.fillPressed.compositeOver(pane) else pane)
+                    val bg = if (on) Dark2.fillPressed.compositeOver(pane) else pane
                     val k = contrast(Dark2.tabInk(on).compositeOver(bg), bg)
-                    assertTrue("${art.toUInt().toString(16)} hue=$hue on=$on: $k", k >= 4.5f)
+                    assertTrue("$ground hue=$hue on=$on: $k", k >= 4.5f)
                 }
             }
         }

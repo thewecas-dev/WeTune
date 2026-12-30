@@ -83,16 +83,15 @@ class Ui2ControlsStyleTest {
 
     @Test fun capsuleAndSplitArePillsWhateverTheCorner() {
         for (h in listOf(NpControls.SMALL, NpControls.SIDE, NpControls.ROW, NpControls.SPLIT_ROW, RoomGeo.DOCK)) assertEquals(h / 2, NpControls.pill(h), 0f)
-        assertEquals(NpControls.PLAY / 2, NpControls.play(), 0f) // the white Play: a circle
         // Centred still follows the screen corner
-        assertNotEquals(NpControls.corner(20f, NpControls.ROW), NpControls.corner(60f, NpControls.ROW))
+        assertNotEquals(BarGeometry.corner(20f, NpControls.ROW), BarGeometry.corner(60f, NpControls.ROW))
     }
 
     // ---- let them breathe: full sizes, never shrunk ----
 
     @Test fun controlsKeepFullSizes() {
         assertTrue(NpControls.SIDE >= NpControls.MIN_TARGET && RoomGeo.DOCK >= NpControls.MIN_TARGET)
-        assertEquals(NpControls.SIDE, NpControls.PLAY, 0f) // Capsule's white Play, in line with the buttons round it
+        assertEquals(NpControls.SIDE, NpControls.ROW - 2 * NpControls.PLAY_INSET, 0f) // Capsule's white Play, in line with the buttons round it
         assertTrue(NpControls.SPLIT_ROW >= NpControls.MIN_TARGET) // Split's Play circle and its seek capsule
         assertEquals(72f, NpControls.ROW, 0f); assertEquals(64f, NpControls.SPLIT_ROW, 0f) // the seek capsules, slim (2026-12-17)
         // what the seek capsule holds keeps room round it at every font size: at 1.3 in the row as it is, then the row grows

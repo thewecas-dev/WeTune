@@ -34,7 +34,7 @@ internal fun SheetScope.TranslateSheet(lines: List<Lyrics.Line> = emptyList()) {
         Column(Modifier.padding(horizontal = SheetDims.INSET)) {
             SheetHeading("Translate lyrics to English", Icons2.Translate)
             Spacer(Modifier.height(Space2.s))
-            BasicText("WeTune asks Google’s Gemini with your own free key. Each song is translated once and then kept on this phone.", style = Type2.secondary.copy(color = c.text2))
+            BasicText("WeTune asks Google’s Gemini with your own free key. Each song is translated once and then kept on this phone.", style = Type2.secondary.copy(color = subInk()))
             val refused = when (Translate.last.takeIf { had }) {
                 Gemini.Problem.Key -> "Google didn’t accept the key you saved. A new key can take a minute to work."
                 Gemini.Problem.Access -> "Google won’t let the key you saved translate. Google AI Studio shows why, or paste another."
@@ -68,11 +68,11 @@ internal fun SheetScope.TranslateSheet(lines: List<Lyrics.Line> = emptyList()) {
                 BasicText("What leaves this phone", style = Type2.row.copy(color = c.text))
                 BasicText(
                     "The words of the song and your key go to Google, nothing else from WeTune. On a free key, Google may keep the words, and people may read them, to improve its products.",
-                    style = Type2.secondary.copy(color = c.text2),
+                    style = Type2.secondary.copy(color = subInk()),
                 )
             }
         }
-        if (had) SheetGroup {
+        if (had) SheetGroup(destructive = true) {
             MenuRow2(Icons2.Trash, "Remove key", "Turns Translate off. Songs already translated stay.", destructive = true) {
                 GeminiKey.remove(); Settings.lyricsTranslate = false; Translate.keyChanged()
                 toasts.show("Gemini key removed")

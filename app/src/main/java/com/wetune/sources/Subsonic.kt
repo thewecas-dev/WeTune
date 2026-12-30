@@ -29,10 +29,6 @@ object Subsonic : Source {
         return r
     }
 
-    fun ping() {
-        call("ping", "")
-    }
-
     override fun search(query: String): List<Track> =
         call("search3", "query=${query.urlEncode()}&songCount=50&albumCount=0&artistCount=0")
             .optJSONObject("searchResult3")?.optJSONArray("song").objects().map { s ->

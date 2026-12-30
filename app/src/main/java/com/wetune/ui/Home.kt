@@ -45,28 +45,15 @@ object HomeFeed {
     var chip by mutableStateOf<YouTube.Chip?>(null); private set
     var error by mutableStateOf<String?>(null); private set
     var refreshing by mutableStateOf(false); private set
-    /** Bumped each time a feed is shown: its rows animate in once, keyed by it. */
-    var generation by mutableIntStateOf(0); private set
-    /** When the current feed was shown (ms): rows only animate in shortly after, never when scrolled back into view. */
-    var shownAt by mutableLongStateOf(0L); private set
-    /** One "deal" of Home (Top picks' ranking, the resume card, the scroll reset): new on each app open and each pull to refresh. */
+    /** One "deal" of Home (Top picks' ranking): new on each app open and each pull to refresh. */
     var seed by mutableLongStateOf(System.nanoTime()); private set
     fun reroll() { seed = System.nanoTime(); dealGenres() }
     /** The moods and genres played lately, best first; dealt when the app opens or Home is refreshed, never while the row is looked at. */
     var genres by mutableStateOf<List<YouTube.Chip>>(emptyList()); private set
     fun dealGenres() { genres = com.wetune.GenreLog.top(chips + com.wetune.ui2.SearchFeed.all) }
-    /** "Continue where you left off" as dealt with [seed]: held for the deal, so it only leaves when [Resume.left] (its song played). */
-    var resume by mutableStateOf<Resume?>(null)
-    class Resume(val seed: Long, val track: Track, val pos: Long, val from: String?) {
-        /** Its song was played: the card folds away and stays gone until the next deal. */
-        var left by mutableStateOf(false)
-    }
-    var toppedFor = 0L // the seed Home last scrolled to the top for
     /** How many Speed dial cells Home showed last, kept across launches: the loading grid reserves exactly its rows, so nothing shrinks. */
     var dialCells by mutableIntStateOf(homePrefs.getInt("dialCells", 6)); private set
     fun shownDial(n: Int) { if (n != dialCells) { dialCells = n; homePrefs.edit().putInt("dialCells", n).apply() } }
-    /** Home's scroll, for the session. */
-    val list = androidx.compose.foundation.lazy.LazyListState()
     // by chip params ("" = All); state, so a mood's scene shows its art once its feed is in
     private val cache = androidx.compose.runtime.mutableStateMapOf<String, Feed>()
     private var cacheFor: String? = null // the account the cache belongs to
@@ -75,7 +62,7 @@ object HomeFeed {
 
     private fun key(c: YouTube.Chip?) = c?.params ?: ""
 
-    private fun show(f: Feed) { sections = f.sections; done = f.token == null; generation++; shownAt = System.currentTimeMillis() }
+    private fun show(f: Feed) { sections = f.sections; done = f.token == null }
 
     /** The shown feed: from memory unless [force] (or another account signed in), else fetched; placeholders meanwhile. */
     fun load(force: Boolean = false): Job {
@@ -132,12 +119,6 @@ object HomeFeed {
         if (chip == c) done = true // all in (or enough pages): show the shelves held back
     }
 
-    /** A mood's picture: the first cover in its feed (null until fetched). */
-    fun moodArt(c: YouTube.Chip): String? = chips.indexOf(c).let { i ->
-        // the moods' feeds open on the same shelves (the account's own picks), so their first covers are all alike
-        if (i >= 0) distinctCovers(chips.map(::covers))[i] else covers(c).firstOrNull()
-    }
-
     private val fetching = HashSet<String>()
 
     /** [c]'s first page into the cache without showing it (the Moods card's suggestion, then the row's dots), so its tap is instant. */
@@ -163,14 +144,6 @@ object HomeFeed {
     /** The first few artists a mood's feed plays. */
     fun moodArtists(c: YouTube.Chip): String = cache[key(c)]?.sections.orEmpty().asSequence().flatMap { it.tracks }
         .flatMap { it.artist.split(", ") }.filter { it.isNotBlank() }.distinct().take(3).joinToString(" · ")
-
-    /** Show [c]'s feed (null = All): at once if it was opened before, else placeholders until it arrives. */
-    fun pick(c: YouTube.Chip?) {
-        if (c == chip) return
-        chip = c; error = null
-        if (cache[key(c)] == null) sections = emptyList() // placeholders while it loads, never the previous mood's rows
-        load()
-    }
 
     /** Pull to refresh: the shown feed, fresh; the spinner shows at least briefly so the gesture always feels answered. */
     fun refresh() = appScope.launch {
@@ -200,20 +173,6 @@ object HomeFeed {
     }
 
     fun retry() { error = null; load(force = true) }
-}
-
-/**
- * One picture per mood from each mood's own covers ([candidates], in mood order): the first that no other mood's feed
- * has, else the first no earlier mood took, else its first; null while a mood's feed isn't in.
- */
-internal fun distinctCovers(candidates: List<List<String>>): List<String?> {
-    // the same picture comes at different sizes ("=w120-h120" / "=w544-h544", hqdefault / sddefault): compare the picture, not the link
-    fun pic(url: String) = if ("/vi/" in url) url.substringBeforeLast('/') else url.substringBefore('=')
-    val seen = candidates.flatMap { own -> own.map(::pic).distinct() }.groupingBy { it }.eachCount()
-    val used = HashSet<String>()
-    return candidates.map { own ->
-        (own.firstOrNull { seen[pic(it)] == 1 } ?: own.firstOrNull { pic(it) !in used } ?: own.firstOrNull())?.also { used += pic(it) }
-    }
 }
 
 /**

@@ -176,15 +176,6 @@ object Resolver {
         return ids.take(r) + "saavn" + ids.drop(r)
     }
 
-    /** Moves one source up (-1) or down (+1) in [fullOrder]. */
-    fun move(key: String, by: Int) {
-        val l = fullOrder().toMutableList(); val i = l.indexOf(key); val j = i + by
-        if (i < 0 || j !in l.indices) return
-        l[i] = l[j].also { l[j] = l[i] }
-        Settings.saavnRank = l.indexOf("saavn")
-        Addons.reorder(l.filter { it != "saavn" })
-    }
-
     // ---- versions the user picks (Audio options) ----
 
     /** The exact ref each YouTube song is playing from ("addonId|trackId" or a JioSaavn ref). */
@@ -209,7 +200,7 @@ object Resolver {
     }
 
     /** One version of a song the user can switch to. */
-    data class Version(val choice: String, val source: String, val title: String, val detail: String, val quality: String, val durationMs: Long)
+    data class Version(val choice: String, val source: String, val title: String, val quality: String, val durationMs: Long)
 
     /** One source's versions of a song, arriving on its own. */
     class SourceVersions(val key: String, val name: String, val future: Future<List<Version>>)
@@ -238,14 +229,14 @@ object Resolver {
             if (s == "saavn") keep("saavn", "JioSaavn") {
                 // only real matches (title, artist, length within seconds; never a remix / live / cover): see SourceMatch.same
                 runCatching { JioSaavn.search(q) }.getOrDefault(emptyList()).filter { SourceMatch.same(t.title, t.artist, t.durationMs, it) }.take(5).map {
-                    Version("saavn|" + it.ref, "JioSaavn", it.title, listOf(it.artist, it.album).filter(String::isNotBlank).joinToString(" · "),
+                    Version("saavn|" + it.ref, "JioSaavn", it.title,
                         if (JioSaavn.has320(it.ref)) "AAC · 320 kbps" else "AAC · 160 kbps", it.durationMs)
                 }
             }
             else Addons.enabled.firstOrNull { it.id == s }?.let { a ->
                 keep(a.id, a.name) {
                     runCatching { Addons.search(a, q) }.getOrDefault(emptyList()).filter { SourceMatch.same(t.title, t.artist, t.durationMs, it) }.take(5).map {
-                        Version("addon|" + it.ref, a.name, it.title, listOf(it.artist, it.album).filter(String::isNotBlank).joinToString(" · "),
+                        Version("addon|" + it.ref, a.name, it.title,
                             Addons.qualityOf(it.ref) ?: "Lossless", it.durationMs)
                     }
                 }
@@ -254,7 +245,7 @@ object Resolver {
     }
 
     /** The YouTube original of a song, as a version. */
-    fun original(t: com.wetune.sources.Track) = Version("yt", "YouTube", t.title, t.artist, "Opus · up to 160 kbps", t.durationMs)
+    fun original(t: com.wetune.sources.Track) = Version("yt", "YouTube", t.title, "Opus · up to 160 kbps", t.durationMs)
 
     /** Called with a YouTube id once a better copy is found in the background (the player may switch to it). */
     var onUpgrade: ((ytRef: String) -> Unit)? = null

@@ -1,137 +1,40 @@
 package com.wetune.ui.player
 
 import android.graphics.Bitmap
-import android.os.Build
-import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.launch
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.ui.Alignment
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.requiredSize
-import androidx.compose.foundation.layout.BoxWithConstraints
-import androidx.compose.animation.core.Easing
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.layout
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.runtime.State
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.produceState
-import androidx.compose.runtime.remember
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.BlurredEdgeTreatment
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.toArgb
 import androidx.compose.runtime.getValue
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
-import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.scale
-import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.compositeOver
-import com.wetune.ui.contrast
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
-import coil3.SingletonImageLoader
-import coil3.compose.AsyncImage
-import coil3.request.ImageRequest
-import coil3.request.SuccessResult
-import coil3.request.allowHardware
-import coil3.toBitmap
 import com.wetune.Playback
 import com.wetune.Settings
 import com.wetune.sources.Track
 import com.wetune.ui.Motion
-import com.wetune.ui.WT
-import com.wetune.ui.LocalColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import java.util.concurrent.ConcurrentHashMap
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.sin
 
-/** Backdrop styles, in the order the picker lists them: value to label. Three, each clearly its own kind of picture. */
-val Backdrops = listOf("gradient" to "Gradient", "blur" to "Blurred art", "flow" to "Colour flow")
-
-/** Loads what a backdrop needs before it shows: the cover's colours and the small image the blurred styles draw. */
-private suspend fun prepare(ctx: android.content.Context, art: String?) {
-    if (art == null) return
-    kotlinx.coroutines.coroutineScope {
-        launch { loadColors(ctx, art) }
-        launch(Dispatchers.IO) { runCatching { SingletonImageLoader.get(ctx).execute(ImageRequest.Builder(ctx).data(art).size(BLUR_PX).build()) } }
-    }
-}
-
-/** The cover's sampled colours (cached), and its own width / height into [ratios]. */
-internal suspend fun loadColors(ctx: android.content.Context, art: String, on: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO): List<Color>? = colorCache[art] ?: withContext(on) {
-    runCatching {
-        val r = SingletonImageLoader.get(ctx).execute(ImageRequest.Builder(ctx).data(art).decoderCoroutineContext(on).size(12).allowHardware(false).build())
-        (r as? SuccessResult)?.image?.toBitmap()?.also { ratios[art] = it.width.toFloat() / it.height.coerceAtLeast(1) }?.let(::sample)
-    }.getOrNull()
-}?.also { colorCache[art] = it }
-
-/** Four corners (top-left, top-right, bottom-left, bottom-right) and the bottom edge, averaged from a 12px copy. */
-private val colorCache = ConcurrentHashMap<String, List<Color>>()
-
-/** Width / height of each artwork seen, for the "original" cover shape (filled in by the same tiny fetch). */
-private val ratios = androidx.compose.runtime.mutableStateMapOf<String, Float>()
-
-/** [art]'s colours, at once when cached; until they're known the last picture's stay (2026-12-17, the user: the title flashed white). Null: it has none. */
-@Composable
-fun coverColors(art: String?): List<Color>? {
-    val ctx = LocalContext.current
-    val v by produceState(art?.let { colorCache[it] }, art) { value = if (art == null) null else loadColors(ctx, art) }
-    return if (art == null) null else colorCache[art] ?: v
-}
-
-private fun sample(b: Bitmap): List<Color> {
-    val w = b.width; val h = b.height
-    fun avg(x0: Int, y0: Int, x1: Int, y1: Int): Color {
-        var r = 0L; var g = 0L; var bl = 0L; var n = 0
-        for (y in y0 until y1) for (x in x0 until x1) { val p = b.getPixel(x, y); r += (p shr 16) and 0xFF; g += (p shr 8) and 0xFF; bl += p and 0xFF; n++ }
-        n = n.coerceAtLeast(1)
-        return Color((r / n).toInt(), (g / n).toInt(), (bl / n).toInt())
-    }
-    return listOf(avg(0, 0, w / 2, h / 2), avg(w / 2, 0, w, h / 2), avg(0, h / 2, w / 2, h), avg(w / 2, h / 2, w, h), avg(0, h - 1, w, h))
-}
-
-// ---- styles -------------------------------------------------------------------------------------------------------
-
-/** Size (px) of the cover copy the blurred backgrounds draw; [prepare] loads this same size so it's ready on the first frame. */
-private const val BLUR_PX = 128
+/** Backdrop styles, in the order the picker lists them: value to label. Each clearly its own kind of picture. */
+val Backdrops = listOf("colour" to "Cover colour", "shade" to "Gradient", "melt" to "Melt", "flow" to "Colour flow")
 
 /**
  * The moving cover's player, kept while Now Playing is closed so reopening shows the video at once (no new lookup, no
  * new buffering). Let go when the song changes or is cleared ([keepVideoCoverFor]).
  */
 internal object HeldVideo {
-    var id: String? = null; private var url: String? = null
+    var id: String? = null; private set
+    var url: String? = null; private set
     var covers: Pair<String?, String?>? = null // the held song's (Spotify, Apple) lookup, so reopening keeps the source option
     var player: androidx.media3.exoplayer.ExoPlayer? = null; private set
     var aspect by mutableFloatStateOf(0f) // width / height, once the video says
@@ -158,11 +61,18 @@ internal object HeldVideo {
         }
     }
 
+    /** The video's length in ms; 0 while it isn't known. */
+    val length: Long get() = player?.duration?.coerceAtLeast(0) ?: 0
+    /** Where in the video the frame on screen is, ms: it lags the player a little, so below 0 it's still the last round's last one. */
+    fun at(): Long = (player?.currentPosition ?: 0) - FRAME_LAG_MS
+
     /** The held song's moving covers for song [id], when it's the one held. */
     fun coversFor(id: String): Pair<String?, String?>? = covers.takeIf { this.id == id && player != null }
 
     fun release() { player?.release(); player = null; id = null; url = null; covers = null; aspect = 0f; shown = false; view = null }
 }
+
+private const val FRAME_LAG_MS = 40 // one frame at 30 a second, and the screen's own
 
 /**
  * The song whose moving-cover lookup has answered (with a video or without). Until it's the current song, whether that
@@ -172,26 +82,26 @@ var videoCheckedFor by androidx.compose.runtime.mutableStateOf<String?>(null)
     private set
 
 /**
- * The moving cover's frame on screen now, [w] px wide, as [VideoCover] shows it in a frame of [ratio] (width / height); null until
+ * The moving cover's frame on screen now, all of it, big enough for a frame [w] px wide of [ratio] (width / height) cut from its middle; null until
  * there is one. A small copy the GPU makes, a few ms: on the main thread, as the view is asked.
  */
 fun canvasFrame(w: Int, ratio: Float): android.graphics.Bitmap? {
     val v = HeldVideo.view?.takeIf { HeldVideo.shown && it.isAvailable && it.width > 0 && it.height > 0 } ?: return null
     val h = (w / ratio).toInt().coerceAtLeast(1)
-    val a = v.width.toFloat() / v.height // the view is the whole video; what its frame crops goes here too
+    val a = v.width.toFloat() / v.height // the view is the whole video
     val (bw, bh) = if (a > ratio) (h * a).toInt().coerceAtLeast(w) to h else w to (w / a).toInt().coerceAtLeast(h)
-    val all = runCatching { v.getBitmap(bw, bh) }.getOrNull() ?: return null
-    return android.graphics.Bitmap.createBitmap(all, (bw - w) / 2, (bh - h) / 2, w, h)
+    return runCatching { v.getBitmap(bw, bh) }.getOrNull()?.takeIf { it.getPixel(bw / 2, bh / 2) ushr 24 != 0 } // see-through: the copy failed
 }
 
 /**
  * A moving cover in place of the artwork (source: [animatedCoverUrl]): muted, looping,
  * cropped to the cover's own frame and shape (the caller clips), fading in over the artwork at its first frame. Nothing
  * on mobile data when Settings.npVideoWifiOnly, nor when the song has no video: the artwork simply stays. Follows the
- * music (paused with it); kept, paused, while Now Playing is closed ([HeldVideo]).
+ * music (paused with it); kept, paused, while Now Playing is closed ([HeldVideo]). [place]: where the whole video lies instead, read as it's
+ * drawn, so nothing composes as it moves. [fades]: false where the caller fades it, with what lies on it ([HeldVideo.level]).
  */
 @Composable
-fun VideoCover(t: Track, modifier: Modifier = Modifier, active: Boolean = true) {
+fun VideoCover(t: Track, modifier: Modifier = Modifier, active: Boolean = true, fades: Boolean = true, place: (() -> androidx.compose.ui.geometry.Rect)? = null) {
     val ctx = LocalContext.current
     val wifiOnly = Settings.npVideoWifiOnly
     // per song: (song id, its (Spotify, Apple) videos). Keyed by the id, so a song change never shows (or offers the switch
@@ -209,10 +119,7 @@ fun VideoCover(t: Track, modifier: Modifier = Modifier, active: Boolean = true) 
     }
     val covers = found?.takeIf { it.first == t.id }?.second
     val (spotify, apple) = covers ?: (null to null)
-    if (covers != null) androidx.compose.runtime.SideEffect {
-        videoCheckedFor = t.id
-        NowPlaying.videoKinds = t.id to ((spotify != null) to (apple != null))
-    }
+    if (covers != null) androidx.compose.runtime.SideEffect { videoCheckedFor = t.id }
     // the user's source when the song has both, else whichever it has
     val target = when (canvasPick(Settings.canvasSource, spotify != null, apple != null)) { "apple" -> apple; "spotify" -> spotify; else -> null } ?: return
     androidx.compose.runtime.SideEffect { NowPlaying.videoFor = t.id } // offers the Cover / Video switch for this song
@@ -256,9 +163,10 @@ fun VideoCover(t: Track, modifier: Modifier = Modifier, active: Boolean = true) 
                     // TextureView reallocates its buffers, and the frame changes size every frame of Immersive Canvas
                     val (bw, bh) = fit(maxOf(w, screen.width), maxOf(h, screen.height)).let { (x, y) -> x.coerceAtLeast(1) to y.coerceAtLeast(1) }
                     val pl = m.measure(androidx.compose.ui.unit.Constraints.fixed(bw, bh))
+                    if (place != null) return@layout layout(w, h) { pl.placeWithLayer(0, 0) { val r = place(); translationX = r.center.x - bw / 2f; translationY = r.center.y - bh / 2f; scaleX = r.width / bw; scaleY = r.height / bh } }
                     layout(w, h) { pl.placeWithLayer((w - bw) / 2, (h - bh) / 2) { scaleX = vw.toFloat() / bw; scaleY = vh.toFloat() / bh } }
                 }
-                .graphicsLayer { alpha = fade.value },
+                .graphicsLayer { alpha = if (fades) fade.value else 1f },
         )
     } }
 }
@@ -274,7 +182,7 @@ fun canvasPick(source: String, spotify: Boolean, apple: Boolean): String? = when
 }
 
 /** Whether the phone is on Wi-Fi (or Ethernet) right now. */
-private fun onWifi(ctx: android.content.Context): Boolean {
+internal fun onWifi(ctx: android.content.Context): Boolean {
     val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java) ?: return false
     val caps = cm.getNetworkCapabilities(cm.activeNetwork) ?: return false
     return caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)

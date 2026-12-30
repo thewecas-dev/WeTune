@@ -1,6 +1,9 @@
 package com.wetune.ui2.moments
 
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
@@ -14,9 +17,14 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Layout
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -40,15 +48,15 @@ import com.wetune.ui2.np.englishBrush
 import com.wetune.ui2.np.lyricLayer
 import com.wetune.ui2.np.softLine
 
-/** A moment's colours from its cover: [tint] the frost's and Play's, [accent] the sung words and the seek line, [field] the lyric's ground. */
+/** A moment's colours from its cover: [tint] the frost's and Play's, [accent] the sung words and the seek line, [field] the lyric's ground: deeper than a page, the lines lie on a blurred cover as well. */
 class MomentTone(val tint: Color, val accent: Color, val field: Color)
 
 @Composable
 internal fun rememberMomentTone(art: String?): MomentTone {
     val ctx = LocalContext.current
-    val tone by produceState(com.wetune.ui.CoverTone.cached(art), art) { value = com.wetune.ui.CoverTone.of(ctx, art) }
+    val tone by produceState(com.wetune.ui.CoverTone.cachedFoot(art), art) { value = com.wetune.ui.CoverTone.foot(ctx, art) }
     return remember(tone) {
-        tone?.let { MomentTone(Accent2.pageOf(it, dark = true), Accent2.ofCover(it, dark = true) ?: Dark2.text, Accent2.field(it, dark = true)) }
+        tone?.let { Accent2.field(it, dark = true, reads = 11f) }?.let { MomentTone(Accent2.pageOn(it, dark = true), Accent2.ofTint(it.toArgb(), dark = true) ?: Dark2.text, it) }
             ?: MomentTone(Dark2.bg, Dark2.text, Dark2.surface)
     }
 }
@@ -127,13 +135,29 @@ internal val LYRIC_COVER_BIG = 120.dp
 
 internal val Shade = Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.28f), 0.18f to Color.Transparent, 0.6f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.3f))
 
-/** The cover blurred, under the cover's colour: the ground of the lyric and the video. Drawn once, never per frame. */
+/**
+ * The cover blurred, under the cover's colour: the ground of the lyric and the video; none of it is brighter than a page may be ([Accent2.held];
+ * 2026-12-30, the user). Till it's made the colour alone. Drawn once, never per frame.
+ */
 @Composable
-internal fun BlurField(art: String?, field: Color) = Box(Modifier.fillMaxSize()) {
-    if (Glass2.FROST) BareArt(art, Modifier.matchParentSize().lowBlur(48.dp))
-    val a = if (Glass2.FROST) 0.45f else 0.9f
-    Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(field.copy(alpha = a), Dark2.bg.copy(alpha = 0.8f)))))
+internal fun BlurField(art: String?, field: Color) = Box(Modifier.fillMaxSize().background(field)) {
+    val ctx = LocalContext.current
+    val made by produceState(art?.let(grounds::get), art) { value = art?.let { grounds[it] ?: ground(ctx, it) } }
+    val pic = art?.let(grounds::get) ?: made
+    val seen by key(art) { animateFloatAsState(if (pic == null) 0f else 1f, if (ctx is StillContext) snap() else Motion2.fade(), label = "ground") } // known: there from the start
+    pic?.let { Image(it, null, Modifier.matchParentSize().graphicsLayer { alpha = seen }.then(if (Glass2.FROST) Modifier.lowBlur(NpBackdropStyle.SMOOTH_DP.dp) else Modifier), contentScale = ContentScale.Crop) }
+    Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(field.copy(alpha = 0.45f), Dark2.bg.copy(alpha = 0.8f)))))
 }
+
+/** [art]'s blurred copy with its bright parts held down, at half the size: it's that soft. */
+private suspend fun ground(ctx: android.content.Context, art: String): ImageBitmap? = loadHaze(ctx, art)?.image?.let { b ->
+    withContext(Dispatchers.Default) {
+        val w = b.width; val px = IntArray(w * b.height).also { b.readPixels(it) }
+        val out = IntArray((w / 2) * (b.height / 2)) { Accent2.held(px[it / (w / 2) * 2 * w + it % (w / 2) * 2]) }
+        android.graphics.Bitmap.createBitmap(out, w / 2, b.height / 2, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+    }
+}?.also { grounds.put(art, it) }
+private val grounds = android.util.LruCache<String, ImageBitmap>(24)
 
 /**
  * A moment's Canvas loop, over its stage: a SurfaceView ([VideoView]) with the stage's still cover over it till the
@@ -312,7 +336,7 @@ internal fun MomentFoot(m: Moment, modifier: Modifier = Modifier, onPlay: () -> 
         ArtImage(t.art, Modifier.size(thumb), Shape2.rounded(Shape2.concentric(Shape2.card(LocalScreenCorner.current), MomentsGeo.PAD.dp)), size = thumb)
         Column(Modifier.weight(1f).padding(horizontal = MomentsGeo.GAP.dp)) {
             BasicText(t.title, style = MiniSizes.TITLE.copy(color = c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            BasicText(t.artist, style = MiniSizes.ARTIST.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(t.artist, style = MiniSizes.ARTIST.copy(color = subInk()), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         // Play is Like's twin (2026-12-24, the user: the solid disc read bigger): same circle, same fill, same icon size
         Box(Modifier.size(Space2.touch), contentAlignment = Alignment.Center) {

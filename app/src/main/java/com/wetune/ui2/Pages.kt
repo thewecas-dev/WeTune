@@ -1,16 +1,13 @@
 package com.wetune.ui2
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.style.TextOverflow
 import com.wetune.Library
 import com.wetune.Playback
 import com.wetune.Settings
@@ -20,8 +17,7 @@ import com.wetune.sources.Track
 import com.wetune.ui2.kit.*
 
 /*
- * The You sheet's and Library's song lists (Liked songs, Downloads, History), and the Now Playing room placeholder
- * (the real room is phase 7, ui2/np/).
+ * The You sheet's and Library's song lists (Liked songs, Downloads, History).
  */
 
 private fun LazyListScope.songs(list: List<Track>, key: String, from: Pair<String, String>?) =
@@ -43,17 +39,17 @@ fun GroupPage(r: Route2.Group, list: LazyListState, pad: PaddingValues, onOpen: 
         CoverWall.arts(if (history) recents.map(::artOf) else songs.take(WALL_SONGS).map { it.art })
     }
     val open = opener(onOpen)
-    val tint = rememberPageTint(covers.firstOrNull())
+    val tint = rememberFootTint(covers.firstOrNull())
     val frost = androidx.compose.animation.animateColorAsState(tint ?: T2.c.frost.copy(alpha = 1f), Motion2.fade(), label = "pageFrost")
-    CompositionLocalProvider(LocalFrostTint provides remember(frost) { { frost.value } }) { LazyColumn(Modifier.fillMaxSize().pageTint(r.key, tint), list, pad) {
+    CompositionLocalProvider(LocalFrostTint provides remember(frost) { { frost.value } }, LocalColors2 provides T2.c.onField(tint)) { LazyColumn(Modifier.fillMaxSize().pageTint(r.key, tint), list, pad) {
         item(BROWSE_HEAD) {
             BrowseHero(
                 list, pad.calculateTopPadding(), r.title, if (liked) Icons2.HeartOn else if (history) Icons2.History else Icons2.Downloaded, tint, covers.size,
                 if (liked) LibraryGrid.likedLine(songs.size) else if (history) LibraryGrid.historyLine(songs.size, recents.size - songs.size) else LibraryGrid.downloadsLine(songs.size, com.wetune.Downloads.usedBytes()),
-                actions = songs.isNotEmpty(),
                 onShuffle = if (songs.size > 1) ({ Playback.play(songs.shuffled(), 0, from) }) else null,
-                onPlay = { Playback.play(songs, 0, from) },
+                onPlay = if (songs.isNotEmpty()) ({ Playback.play(songs, 0, from) }) else null,
             ) { i, size -> ArtImage(i?.let(covers::getOrNull), Modifier.matchParentSize(), Shape2.cover(size), size = size, note = false) }
+            Spacer(Modifier.height(Space2.l))
         }
         if (liked) {
             if (songs.isEmpty()) item("empty") { Note("No liked songs yet", "Swipe a song left, or tap the heart, to like it.") }
@@ -93,26 +89,3 @@ private const val WALL_SONGS = 40 // the wall loads 25 covers at most; a few spa
 object DownloadText {
     fun status(progress: Float?): String = if (progress == null) "Waiting" else "${(progress.coerceIn(0f, 1f) * 100).toInt()}%"
 }
-
-/** Phase 4's Now Playing room: the cover, the song and Play/Pause. The real room is phase 7. */
-@Composable
-fun NowPlayingRoom(modifier: Modifier, onClose: () -> Unit) {
-    val c = T2.c
-    val t = Playback.current ?: return
-    val screen = LocalScreenCorner.current
-    Column(modifier.fillMaxSize().background(c.bg, androidx.compose.foundation.shape.RoundedCornerShape(topStart = screen, topEnd = screen)).statusBarsPadding().navigationBarsPadding()) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = Space2.xs), verticalAlignment = Alignment.CenterVertically) {
-            IconButton2(Icons2.Down, "Close", onClick = onClose)
-        }
-        Column(Modifier.weight(1f).padding(horizontal = Space2.l), verticalArrangement = Arrangement.Center) {
-            val framed = Shape2.concentric(screen, Space2.l)
-            ArtImage(t.art, Modifier.fillMaxWidth().aspectRatio(1f), framed)
-            Spacer(Modifier.height(Space2.l))
-            BasicText(t.title, style = Type2.largeTitle.copy(color = c.text), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            BasicText(t.artist, style = Type2.secondary.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(Space2.l))
-            PlayButton(Playback.wanted) { Playback.toggle() }
-        }
-    }
-}
-

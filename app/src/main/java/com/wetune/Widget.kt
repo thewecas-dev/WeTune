@@ -325,13 +325,13 @@ internal class WidgetArt(private val ctx: Context, val cover: Bitmap?) {
         private val SMOOTH = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
 
         fun ink(dark: Boolean) = if (dark) Color(0xFFF5F5F7) else Color(0xFF111113)
-        fun ink2(dark: Boolean) = if (dark) Color(0xC2F0F0F6) else Color(0xB8111113)
+        fun ink2(dark: Boolean) = com.wetune.ui2.Accent2.softer(ink(dark))
         private fun veilInk(dark: Boolean) = if (dark) Color(0xFF0A0A0C) else Color(0xFFF8F6F4)
 
-        /** The least veil (dark 52 %, light 66 % at least) under which the artist line, the fainter ink, keeps 4.5 : 1 on every one of [px]. Tested. */
+        /** The least veil (dark 52 %, light 66 % at least) under which the artist line, the fainter ink, keeps 4.5 : 1 on every one of [px]; dark, none of them is brighter than a page of the app either. Tested. */
         fun veil(px: IntArray, dark: Boolean): Float {
             val colors = px.distinct().map { Color(it) }
-            fun reads(a: Float) = colors.all { c -> veiled(c, a, dark).let { contrast(ink2(dark).compositeOver(it), it) >= HazeMath.CONTRAST } }
+            fun reads(a: Float) = colors.all { c -> veiled(c, a, dark).let { contrast(ink2(dark).compositeOver(it), it) >= HazeMath.CONTRAST && !(dark && com.wetune.ui2.Accent2.tooBright(it)) } }
             var lo = if (dark) 0.52f else 0.66f; var hi = 1f
             if (reads(lo)) return lo
             repeat(8) { val m = (lo + hi) / 2; if (reads(m)) hi = m else lo = m }

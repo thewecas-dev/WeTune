@@ -1,15 +1,11 @@
 package com.wetune
 
-import androidx.compose.ui.geometry.Rect
 import com.wetune.ui2.SideSwipe
 import com.wetune.ui2.kit.Swipe
-import com.wetune.ui2.np.Bleed
-import com.wetune.ui2.np.CanvasStill
 import com.wetune.ui2.np.NpBits
 import com.wetune.ui2.np.queueSwipe
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -64,27 +60,6 @@ class Ui2NowPlayingExtrasTest {
         assertNull(NpBits.bestSpan(60_000, 120_000, 0)) // length unknown
         assertNull(NpBits.bestSpan(120_000, 120_000, 240_000)) // empty
     }
-
-    // ---- the field colour, per song ----
-
-    @Test fun eachPictureGetsItsOwnFieldColour() {
-        val red = IntArray(16) { 0xFFCC2020.toInt() }
-        val green = IntArray(16) { 0xFF20CC20.toInt() }
-        val a = Bleed.field(Bleed.edge(red, 4, 4, false))
-        val b = Bleed.field(Bleed.edge(green, 4, 4, false))
-        assertNotEquals(a, b)
-    }
-
-    // ---- the Canvas still ----
-
-    @Test fun stillColoursComeFromAboveTheFade() {
-        val (cw, ch) = CanvasStill.cleanSize(100, 200)
-        assertEquals((100 * (1 - Bleed.FADE)).toInt(), cw, 1)
-        assertEquals((200 * (1 - Bleed.FADE)).toInt(), ch, 1)
-        val px = IntArray(12) { it } // 4 × 3
-        assertEquals(listOf(0, 1, 4, 5), CanvasStill.crop(px, 4, 2, 2).toList())
-    }
-
 
     private fun assertEquals(expected: Int, actual: Int, delta: Int) = assertTrue("$actual vs $expected", kotlin.math.abs(expected - actual) <= delta)
 }

@@ -82,8 +82,8 @@ internal fun Modifier.pageTint(key: String, tint: androidx.compose.ui.graphics.C
 
 /** Opened pages kept for the session: Back and reopening are instant. */
 private object Pages2 {
-    /** [next]: a mix page's radio continuation, so automix carries on where the shown songs end. */
-    class Loaded(val page: YouTube.Page, val extra: List<Section>, val next: String? = null)
+    /** [next]: a mix page's radio continuation, so automix carries on where the shown songs end. [at]: when YouTube was asked. */
+    class Loaded(val page: YouTube.Page, val extra: List<Section>, val next: String? = null, val at: Long = System.currentTimeMillis())
 
     private val kept = object : LinkedHashMap<String, Loaded>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Loaded>) = size > 30
@@ -104,7 +104,8 @@ private object Pages2 {
     } ?: kotlinx.coroutines.runBlocking {
         coroutineScope {
             val extra = async { if (card.browseId.startsWith("UC")) runCatching { com.wetune.youtube.sections(InnerTube.post("browse", JSONObject().put("browseId", card.browseId))) }.getOrDefault(emptyList()) else emptyList() }
-            Loaded(YouTube.page(card), extra.await())
+            val at = System.currentTimeMillis()
+            Loaded(YouTube.page(card), extra.await(), at = at)
         }
     }).also { put(card.browseId, it) }
 }
@@ -148,6 +149,13 @@ private fun localTracks(card: Card): List<Track>? = when {
     else -> null
 }
 
+/** The only pages with play counts (2026-12-29, the user), besides search's results: album, artist and playlist pages, and an artist's full songs or videos; not your liked music. */
+internal fun showsPlays(r: Route2): Boolean = when (r) {
+    is Route2.Collection -> r.card.browseId.removePrefix("VL") != "LM"
+    is Route2.Shelf -> r.artist
+    else -> false
+}
+
 /** Album, playlist or artist: the artist page has its own layout. */
 @Composable
 fun CollectionPage(r: Route2.Collection, list: LazyListState, pad: PaddingValues, onOpen: (Card, Origin?) -> Unit, onPush: (Route2) -> Unit, onBack: () -> Unit) {
@@ -159,6 +167,8 @@ fun CollectionPage(r: Route2.Collection, list: LazyListState, pad: PaddingValues
         if (localTracks(card) != null) return@produceState
         error = null
         runCatching { withContext(Dispatchers.IO) { Pages2.load(card) } }.onSuccess { l -> value = l; if (card.art == null) l.page.art?.let { Settings.fillArt(card.copy(art = it)) } }.onFailure { if (value == null) error = it.message ?: "Couldn't load this page" }
+        // read just after a change made here: once more when that has settled, so one made elsewhere since shows
+        if (value?.let { Sync.settling(card.browseId, it.at) } == true) { kotlinx.coroutines.delay(Sync.SETTLE); runCatching { withContext(Dispatchers.IO) { Pages2.load(card) } }.onSuccess { value = it } }
     }
     if (Kinds.artist(card) && !card.browseId.startsWith(LIB)) ArtistPage(card, r.origin, loaded, error, list, pad, onOpen, onPush) { attempt++ }
     else AlbumOrPlaylist(r, loaded, error, list, pad, onOpen, onPush, onBack) { attempt++ }
@@ -180,15 +190,15 @@ private fun AlbumOrPlaylist(
     val album = Kinds.album(card) && !id.startsWith(LIB)
     val lib = id.startsWith(LIB)
     var libName by remember { mutableStateOf(id.removePrefix(LIB)) } // a renamed device playlist keeps its page
-    var ytTitle by remember { mutableStateOf(card.title) } // your YouTube playlist, renamed in edit mode
+    val ytTitle = Sync.title(id) ?: card.title // your YouTube playlist, renamed in edit mode
     val p = loaded?.page
-    // the user's own playlist (on this device, or theirs on YouTube) shows this device's unsent adds and removes
+    // the user's own playlist (on this device, or theirs on YouTube) shows the changes made here that its copy may not have
     val owned = lib || id.startsWith("local-") || (p != null && p.saveId == null && Sync.playlists.any { it.browseId == id })
     val pending = Sync.pending
-    val overlaid = remember(p, pending, owned) { p?.tracks?.let { if (owned) Sync.overlay(id, it) else it } }
+    val overlaid = remember(p, pending, owned) { p?.tracks?.let { if (owned) Sync.overlay(id, it, loaded.at) else it } }
     val tracks: List<Track>? = when {
         lib -> Library.playlists.firstOrNull { it.name == libName }?.tracks.orEmpty()
-        id.startsWith("local-") -> remember(pending) { Sync.overlay(id, emptyList()) }
+        id.startsWith("local-") -> remember(pending) { Sync.overlay(id, emptyList(), 0) }
         else -> overlaid
     }
     val songs = tracks.orEmpty()
@@ -198,11 +208,10 @@ private fun AlbumOrPlaylist(
     val mine = Playback.current?.id in ids
     val accent = rememberAccent(Playback.current?.art?.takeIf { mine } ?: card.art) ?: c.text
     val header = remember { arrayOfNulls<LayoutCoordinates>(1) }
-    val framed = Shape2.concentric(LocalScreenCorner.current, Space2.l)
     val covers = PlaylistCovers.parse(Settings.playlistCovers)
     val front = covers[id] ?: card.art
-    // a playlist reads apart from an album: its own cover in front, two of its songs' covers behind
-    val arts = if (album) listOf(front) else (listOf(front) + songs.mapNotNull { it.art }.filter { it != front }.distinct().take(2))
+    // edit mode's small stack: its own cover in front, two of its songs' covers behind
+    val arts = (listOf(front) + songs.mapNotNull { it.art }.filter { it != front }.distinct().take(2))
 
     // a mix page keeps its radio after play() (which clears it): automix continues the mix, as Playback.playMix does
     fun keepMix() { Kinds.radio(card)?.let { rd -> Settings.radioSeed = rd; Playback.radioNext = loaded?.next?.let { rd to it } } }
@@ -211,7 +220,7 @@ private fun AlbumOrPlaylist(
         if (list.isEmpty()) return
         Playback.play(list, 0, from)
         keepMix()
-        thread?.fly(header[0], if (album) 0.dp else framed, front, list.take(1).mapTo(HashSet()) { it.id }) // the page stays; the cover flies
+        thread?.fly(header[0], 0.dp, front, list.take(1).mapTo(HashSet()) { it.id }) // the page stays; the cover flies
     }
 
     // edit mode (your playlist): a working copy, applied on Done
@@ -233,7 +242,7 @@ private fun AlbumOrPlaylist(
         } else {
             removed.forEach { Sync.removeFromPlaylist(id, it) }
             if (movable) Sync.reorderPlaylist(id, songs.filter { s -> removed.none { it == s } }, work.toList())
-            if (name.isNotBlank() && name != ytTitle) { Sync.renamePlaylist(id, name); ytTitle = name }
+            if (name.isNotBlank() && name != ytTitle) Sync.renamePlaylist(id, name)
         }
         editing = false
     }
@@ -250,7 +259,7 @@ private fun AlbumOrPlaylist(
     }
     val menu = {
         sheets?.show {
-            PageMenu(card, p, songs, owned, from, canEdit = lib || (owned && InnerTube.signedIn), onEdit = ::startEdit, onDeleted = onBack)
+            PageMenu(card.copy(title = if (lib) libName else ytTitle), p, songs, owned, from, canEdit = lib || (owned && InnerTube.signedIn), onEdit = ::startEdit, onDeleted = onBack)
         }
         Unit
     }
@@ -264,14 +273,15 @@ private fun AlbumOrPlaylist(
     val albumArtist by produceState<Card?>(null, album, firstYt?.ref) {
         if (album && firstYt != null) value = withContext(Dispatchers.IO) { runCatching { YouTube.links(firstYt.ref) }.getOrDefault(emptyList()) }.firstOrNull { it.subtitle == "Artist" }
     }
-    // an album's cover runs edge to edge under the status bar (refs 21, 23): no top padding for it
-    LazyColumn(Modifier.fillMaxSize().pageTint(key, tint), list, if (editing || album) PaddingValues(bottom = pad.calculateBottomPadding()) else pad) {
+    // the hero starts at the screen's top, under the status bar: no top padding for it
+    LazyColumn(Modifier.fillMaxSize().pageTint(key, tint), list, PaddingValues(bottom = pad.calculateBottomPadding())) {
         if (editing) {
             item("edit") {
                 PlaylistEditHeader(
                     arts, name, { name = it }, onCancel = { editing = false }, onDone = ::done,
                     onChangeCover = {
                         sheets?.show {
+                            tintFrom(front)
                             SheetHeading("Change cover", Icons2.Cover, Modifier.padding(start = Space2.l, end = Space2.l, bottom = Space2.s))
                             MenuRow2(Icons2.Cover, "Choose from your photos") { close(); pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
                             if (covers[id] != null) MenuRow2(Icons2.Reset, "Use the first song's cover") { Settings.playlistCovers = PlaylistCovers.put(Settings.playlistCovers, id, null); close() }
@@ -312,7 +322,7 @@ private fun AlbumOrPlaylist(
                     else IconButton2(if (saved) Icons2.InLibrary else Icons2.SaveToLibrary, label, tint = c.text, onClick = flip)
                 }
             }
-            val headerCover: @Composable (androidx.compose.ui.unit.Dp, androidx.compose.ui.unit.Dp) -> Unit = { size, corner -> HeaderArt(front, id, r.origin, size, corner, Modifier.onGloballyPositioned { header[0] = it }, fade = album) }
+            val headerCover: HeroCover = { size, corner, foot, onShape -> HeaderArt(front, id, r.origin, size, corner, Modifier.onGloballyPositioned { header[0] = it }, foot, onShape) }
             val title = if (lib) libName else ytTitle
             val year = card.subtitle.takeIf { album }?.let { YEAR.find(it)?.value }
             if (album) AlbumHeader(
@@ -339,10 +349,9 @@ private fun AlbumOrPlaylist(
                 cover = headerCover,
             )
             else CollectionHeader(
-                arts, title, owner, totals(songs).replace(" · ", ", "), base = tint ?: c.bg, glowAbove = pad.calculateTopPadding() + Space2.s, playing = mine && Playback.wanted,
+                front, title, owner, totals(songs).replace(" · ", ", "), base = tint ?: c.bg, playing = mine && Playback.wanted,
                 onPlay = { if (mine) Playback.toggle() else play(songs) }, onShuffle = { play(songs.shuffled()) },
                 extra = heart, cover = headerCover,
-                modifier = Modifier.padding(top = Space2.s),
             )
             // the Download card, the same on album and playlist pages (2026-12-11, the user): always shown, under the header
             // (the album's shares the artist card's row, in its header)
@@ -355,9 +364,9 @@ private fun AlbumOrPlaylist(
             songs.isEmpty() -> item("empty") { Note("No songs yet", "Add songs from any song's menu: Add to playlist.") }
             else -> itemsIndexed(songs, key = { i, t -> "s:$i:${t.id}" }, contentType = { _, _ -> "song" }) { i, t ->
                 SongRow(
-                    t, skeletonIn(), accent = accent, number = if (album) i + 1 else null, divider = album,
+                    t, skeletonIn(), accent = accent, number = if (album) i + 1 else null, divider = album, plays = showsPlays(r),
                     onRemove = if (owned) ({ removeNow(card, lib, libName, t, toasts) }) else null,
-                    there = { !owned || (if (lib) Library.playlists.firstOrNull { it.name == libName }?.tracks.orEmpty() else Sync.overlay(id, p?.tracks.orEmpty())).any { it.id == t.id } },
+                    there = { !owned || (if (lib) Library.playlists.firstOrNull { it.name == libName }?.tracks.orEmpty() else Sync.overlay(id, p?.tracks.orEmpty(), loaded?.at ?: 0)).any { it.id == t.id } },
                 ) { Playback.play(songs, i, from); keepMix() }
             }
         }
@@ -411,7 +420,7 @@ private fun LazyListScope.editRows(work: SnapshotStateList<Track>, reorder: Bool
                     toasts.show("Removed “${t.title}”") { if (work.none { it.id == t.id }) { work.add(at.coerceAtMost(work.size), t); removed -= t } }
                 }
             },
-            onMore = {},
+            onMore = {}, plays = true,
         ) {}
     }
 }
@@ -489,7 +498,7 @@ private fun SheetScope.PageMenu(card: Card, p: YouTube.Page?, tracks: List<Track
         }
         if (canEdit) MenuRow2(Icons2.Edit, "Edit playlist", onClick = act(onEdit))
     }
-    if (owned) SheetGroup { MenuRow2(Icons2.Trash, "Delete playlist", destructive = true) {
+    if (owned) SheetGroup(destructive = true) { MenuRow2(Icons2.Trash, "Delete playlist", destructive = true) {
         push {
             ConfirmSheet("Delete “${card.title}”?", "It goes from your library${if (card.browseId.startsWith(LIB)) "" else " and YouTube Music"}. This can't be undone.", "Delete playlist") {
                 if (card.browseId.startsWith(LIB)) Library.deletePlaylist(card.browseId.removePrefix(LIB)) else Sync.deletePlaylist(card.browseId)
@@ -544,7 +553,7 @@ internal fun CardTile(x: Card, open: (Card, Float, Float) -> Unit, size: android
         TileArt(x.art, x.browseId, size, Shape2.cover(size))
         Column {
                     androidx.compose.foundation.text.BasicText(x.title, style = Type2.row.copy(color = T2.c.text), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
-                    androidx.compose.foundation.text.BasicText(Kinds.line(x.subtitle), style = Type2.secondary.copy(color = T2.c.text2), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    androidx.compose.foundation.text.BasicText(Kinds.line(x.subtitle), style = Type2.secondary.copy(color = subInk()), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
     }
 }
@@ -586,21 +595,20 @@ private fun ArtistPage(card: Card, origin: Origin?, loaded: Pages2.Loaded?, erro
     var following by remember(p) { mutableStateOf(p?.let { if (it.channel != null) it.subscribed else null }) }
     val accent = rememberAccent(Playback.current?.art?.takeIf { mine } ?: songs.firstOrNull()?.art) ?: c.text
     val photo = p?.art ?: card.art
-    val tint = rememberFootTint(photo)
+    val face = card.art ?: photo // the picture on the tile it was opened from: the page has that tile's colour, and keeps it once its own photo is in
+    val tint = rememberFootTint(face)
     // the top-right Info circle: the artist's photo, audience, other stats and the full bio in a sheet
     val sheets = LocalSheets.current
     val pageKey = Route2.Collection(card).key
     val info = ChromeAction(Icons2.Info, "About ${card.title}") { sheets?.show { ArtistInfoSheet(photo, card, p?.about) } }
     val latestInfo by rememberUpdatedState(info)
     DisposableEffect(pageKey) { Chrome2.more[pageKey] = ChromeAction(Icons2.Info, "About ${card.title}") { latestInfo() }; onDispose { Chrome2.more.remove(pageKey) } }
-    LazyColumn(Modifier.fillMaxSize().pageTint(pageKey, tint), list, pad) {
+    LazyColumn(Modifier.fillMaxSize().pageTint(pageKey, tint), list, PaddingValues(bottom = pad.calculateBottomPadding())) {
         item("photo") {
             ArtistHeader(
                 photo, card.title, p?.about?.stat?.ifBlank { null } ?: Kinds.line(card.subtitle).removePrefix("Artist").removePrefix(" · ").ifBlank { "Artist" },
-                following = following == true, base = tint ?: c.bg, glowAbove = Space2.s + pad.calculateTopPadding(),
-                cover = { s, corner -> HeaderArt(photo, card.browseId, origin, s, corner) },
-                // level with the floating Back and Info circles (it sits between them), so less space above it
-                modifier = Modifier.padding(top = Space2.s),
+                following = following == true, base = tint ?: c.bg, top = pad.calculateTopPadding(),
+                cover = { size, corner, foot, onShape -> HeaderArt(photo, card.browseId, origin, size, corner, foot = foot, onShape = onShape) },
                 onFollow = {
                     val was = following
                     val channel = p?.channel
@@ -644,8 +652,8 @@ private fun ArtistPage(card: Card, origin: Origin?, loaded: Pages2.Loaded?, erro
             PlayCircle(mine && Playback.wanted, size = Ctl.CIRCLE, onClick = play)
         }
         if (songs.isNotEmpty()) {
-            item("top") { SectionHeader("Top songs", skeletonIn().padding(top = Space2.l), onAction = if (songs.size > 5) ({ onPush(Route2.Shelf("${card.title} · Songs", songs, emptyList())) }) else null, trailing = buttons) }
-            itemsIndexed(songs.take(5), key = { _, t -> "t:${t.id}" }, contentType = { _, _ -> "song" }) { i, t -> SongRow(t, skeletonIn(), accent = accent, divider = i < 4 && i < songs.size - 1) { Playback.playSong(t) } }
+            item("top") { SectionHeader("Top songs", skeletonIn().padding(top = Space2.l), onAction = if (songs.size > 5) ({ onPush(Route2.Shelf("${card.title} · Songs", songs, emptyList(), artist = true)) }) else null, trailing = buttons) }
+            itemsIndexed(songs.take(5), key = { _, t -> "t:${t.id}" }, contentType = { _, _ -> "song" }) { i, t -> SongRow(t, skeletonIn(), accent = accent, divider = i < 4 && i < songs.size - 1, plays = true) { Playback.playSong(t) } }
         } else if (p?.radio != null) item("radio") { SectionHeader("${card.title} radio", Modifier.padding(top = Space2.l), action = null, trailing = buttons) }
         val discs = listOf("Albums" to sorted.albums, "Singles" to sorted.singles).filter { it.second.isNotEmpty() }
         if (discs.isNotEmpty()) item("discs") {
@@ -658,9 +666,9 @@ private fun ArtistPage(card: Card, origin: Origin?, loaded: Pages2.Loaded?, erro
         }
         if (sorted.videos.isNotEmpty()) item("videos") {
             Column(Modifier.padding(top = Space2.l)) {
-                SectionHeader("Videos", onAction = { onPush(Route2.Shelf("${card.title} · Videos", sorted.videos, emptyList())) })
+                SectionHeader("Videos", onAction = { onPush(Route2.Shelf("${card.title} · Videos", sorted.videos, emptyList(), artist = true)) })
                 LazyRow(contentPadding = PaddingValues(horizontal = Space2.gutter), horizontalArrangement = Arrangement.spacedBy(Space2.m)) {
-                    items(sorted.videos, key = { it.id }) { v -> VideoTile(v.art, v.title, listOf(v.album, v.artist, if (v.durationMs > 0) clock(v.durationMs) else "").filter { it.isNotBlank() }.take(2).joinToString(" · ")) { Playback.playSong(v) } }
+                    items(sorted.videos, key = { it.id }) { v -> VideoTile(v.art, v.title, listOf(v.album, v.artist, com.wetune.playCount(v), if (v.durationMs > 0) clock(v.durationMs) else "").filter { it.isNotBlank() }.take(2).joinToString(" · ")) { Playback.playSong(v) } }
                 }
             }
         }
@@ -676,7 +684,7 @@ private fun ArtistPage(card: Card, origin: Origin?, loaded: Pages2.Loaded?, erro
     }
 }
 
-/** A Home shelf's "See all" (and an artist's songs or videos): stacked covers, Play · Shuffle · Download, the list. */
+/** A Home shelf's "See all" (and an artist's songs or videos): its first cover, Play · Shuffle · Download, the list. */
 @Composable
 fun ShelfPage(r: Route2.Shelf, list: LazyListState, pad: PaddingValues, onOpen: (Card, Origin?) -> Unit) {
     val open = opener(onOpen)
@@ -686,21 +694,19 @@ fun ShelfPage(r: Route2.Shelf, list: LazyListState, pad: PaddingValues, onOpen: 
     val from = "Playlist" to r.title
     val accent = rememberAccent(Playback.current?.art?.takeIf { mine }) ?: T2.c.text
     val tint = rememberFootTint(songs.firstOrNull()?.art ?: r.cards.firstOrNull()?.art)
-    LazyColumn(Modifier.fillMaxSize().pageTint(r.key, tint), list, pad) {
+    LazyColumn(Modifier.fillMaxSize().pageTint(r.key, tint), list, PaddingValues(bottom = pad.calculateBottomPadding())) {
         item("header") {
-            val arts = (songs.mapNotNull { it.art } + r.cards.mapNotNull { it.art }).distinct().take(3)
             CollectionHeader(
-                arts.ifEmpty { listOf(null) }, r.title, if (songs.isNotEmpty()) "Songs" else "${r.cards.size} items", totals(songs).replace(" · ", ", "),
-                base = tint ?: T2.c.bg, glowAbove = pad.calculateTopPadding() + Space2.s,
+                songs.firstNotNullOfOrNull { it.art } ?: r.cards.firstNotNullOfOrNull { it.art }, r.title, if (songs.isNotEmpty()) "Songs" else "${r.cards.size} items", totals(songs).replace(" · ", ", "),
+                base = tint ?: T2.c.bg,
                 playing = mine && Playback.wanted,
                 onPlay = { if (mine) Playback.toggle() else if (songs.isNotEmpty()) Playback.play(songs, 0, from) },
                 onShuffle = { if (songs.isNotEmpty()) Playback.play(songs.shuffled(), 0, from) },
                 download = { if (songs.isNotEmpty()) DownloadAll(songs) },
-                modifier = Modifier.padding(top = Space2.s),
             )
             Spacer(Modifier.height(Space2.l))
         }
-        itemsIndexed(songs, key = { i, t -> "t:$i:${t.id}" }, contentType = { _, _ -> "song" }) { i, t -> SongRow(t, accent = accent) { Playback.play(songs, i, from) } }
+        itemsIndexed(songs, key = { i, t -> "t:$i:${t.id}" }, contentType = { _, _ -> "song" }) { i, t -> SongRow(t, accent = accent, plays = showsPlays(r)) { Playback.play(songs, i, from) } }
         itemsIndexed(r.cards, key = { i, x -> "c:$i:${x.browseId}" }) { _, x ->
             CollectionRow(x.art, x.title, Kinds.line(x.subtitle), round = Kinds.artist(x), thread = x.browseId) { open.row(x) }
         }
@@ -733,16 +739,16 @@ internal object ArtistInfoDims {
 private fun SheetScope.ArtistInfoSheet(photo: String?, card: Card, about: YouTube.About?) {
     val c = T2.c
     val s = ArtistInfoDims.PHOTO
-    tintFrom(photo)
+    tintFrom(card.art ?: photo)
     Column(Modifier.fillMaxWidth().padding(horizontal = SheetDims.INSET), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.border(HeaderDims.PHOTO_RING, c.text.copy(alpha = 0.3f), CircleShape).padding(HeaderDims.PHOTO_RING)) { ArtImage(photo, Modifier.size(s), s / 2, size = s) }
         Spacer(Modifier.height(SheetDims.GAP))
-        BasicText(card.title, style = Type2.hero.copy(fontSize = ArtistInfoDims.NAME, lineHeight = 32.sp, color = c.text, textAlign = TextAlign.Center), maxLines = 2)
+        BasicText(card.title, style = Type2.hero.copy(fontSize = ArtistInfoDims.NAME, lineHeight = 32.sp, color = sheetInk(), textAlign = TextAlign.Center), maxLines = 2)
         // the audience is the hero stat: a big number in the primary tint over a small label; the rest stay capsules
         val hero = ArtistInfoDims.audience(about?.stat)
         if (hero != null) Column(Modifier.padding(top = Space2.m), horizontalAlignment = Alignment.CenterHorizontally) {
             BasicText(hero.first, style = Type2.display.copy(color = primaryFill(), textAlign = TextAlign.Center), maxLines = 1)
-            if (hero.second.isNotBlank()) BasicText(hero.second, style = Type2.label.copy(color = c.text2, textAlign = TextAlign.Center), maxLines = 1)
+            if (hero.second.isNotBlank()) BasicText(hero.second, style = Type2.label.copy(color = subInk(primaryFill()), textAlign = TextAlign.Center), maxLines = 1)
         }
         val stats = ArtistInfoDims.stats(if (hero != null) null else about?.stat, card.subtitle)
         if (stats.isNotEmpty()) Row(Modifier.padding(top = Space2.s), horizontalArrangement = Arrangement.spacedBy(Space2.s)) { stats.forEach { PillTag(it, ink = c.text) } }

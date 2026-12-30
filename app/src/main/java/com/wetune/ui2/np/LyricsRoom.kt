@@ -86,11 +86,14 @@ internal fun lyricLinesOf(t: Track, reload: Int = 0): List<Lyrics.Line>? {
  */
 @OptIn(androidx.compose.animation.ExperimentalAnimationApi::class)
 @Composable
-internal fun LyricsRoom(t: Track, sung: List<Color>?, anchor: ((() -> Dp)?) -> Dp, covered: Boolean, modifier: Modifier = Modifier) {
+internal fun LyricsRoom(t: Track, sung: List<Color>?, anchor: ((() -> Dp)?) -> Dp, covered: Boolean, modifier: Modifier = Modifier, turned: Boolean = true) {
     var reload by remember { mutableIntStateOf(0) }
     val lines = lyricLinesOf(t, reload)
+    // the cover holds the old song a moment till its own picture is ready ([CoverStack.HOLD_MS] at most): the words change with it, not before ([turned])
+    val held = remember { arrayOf(Words(t, lines)) }
+    if (turned) held[0] = Words(t, lines)
     // each state carries its own song and lines: what fades out stays as it was, not emptied at once
-    updateTransition(Words(t, lines), label = "lyrics").Crossfade(modifier.fillMaxSize(), Motion2.fade(), contentKey = { Triple(it.t.id, it.lines == null, it.lines?.isEmpty()) }) { (t, lines) ->
+    updateTransition(held[0], label = "lyrics").Crossfade(modifier.fillMaxSize(), Motion2.fade(), contentKey = { Triple(it.t.id, it.lines == null, it.lines?.isEmpty()) }) { (t, lines) ->
         when {
             lines == null -> LyricsSkeleton(anchor, covered)
             lines.isEmpty() -> Note(anchor, covered) { NoLyrics(t, covered) { Lyrics.clearCache(); reload++ } }
@@ -120,7 +123,7 @@ private fun NoLyrics(t: Track, centred: Boolean, onSearch: () -> Unit) {
         Icon2(Icons2.Lyrics, c.text2, Ctl.ICON)
         Spacer(Modifier.height(Space2.xs))
         BasicText("No lyrics for this song", style = Type2.title.copy(color = c.text))
-        BasicText("None of the sources has words for it yet.", style = Type2.secondary.copy(color = c.text2))
+        BasicText("None of the sources has words for it yet.", style = Type2.secondary.copy(color = subInk()))
         FlowRow(Modifier.padding(top = Space2.s).offset(x = if (centred) 0.dp else -Space2.s), horizontalArrangement = Arrangement.spacedBy(Space2.xs)) {
             TextButton2("Try another source") { sheets?.show { SourceSheet(t) } }
             TextButton2("Search lyrics", color = c.text2, onClick = onSearch)
@@ -276,7 +279,7 @@ private fun Lines(t: Track, lines: List<Lyrics.Line>, sung: List<Color>?, anchor
                     Modifier.fillMaxWidth()
                         // its own layer: the word fill redraws only the sung line, a scroll only moves layers
                         .graphicsLayer().lyricLayer(centred, blurs, if (blurred) softLine(lines, i, current, together, step) { soft.value } else null) { dist }
-                        .tap(source, "Play from this line", synced, onClick = if (synced) ({ Playback.seek(LyricPick.seekMs(line, Lyrics.offset(t.id))) }) else null)
+                        .tap(source, "Play from this line", synced, onClick = if (synced) ({ if (Playback.current?.id == t.id) Playback.seek(LyricPick.seekMs(line, Lyrics.offset(t.id))) }) else null)
                         .padding(horizontal = Space2.l, vertical = Space2.m),
                 ) {
                     val r = if (!roman) null else romans.let { if (it != null) it[i] else remember(line, keep) { romanLine(line, japanese) } }
@@ -286,7 +289,7 @@ private fun Lines(t: Track, lines: List<Lyrics.Line>, sung: List<Color>?, anchor
                         transitionSpec = { fadeIn(tween(GROW_MS)) togetherWith fadeOut(tween(GROW_MS)) using SizeTransform(clip = false) { _, _ -> tween(GROW_MS) } },
                     ) { SungText(it, lines.getOrNull(i + 1)?.ms ?: (line.ms + 4000L), look, style, sung, pos, t.id, Modifier.fillMaxWidth(), ink = ink, playing = Playback.playing, unsung = leastUnsung()) }
                     val under = englishBrush(look, sung, ink)
-                    val faint = englishBrush(look, sung, ink, SCRIPT)
+                    val faint = englishBrush(look, sung, ink, least = true) // the least of the three (2026-12-28, the user)
                     UnderLine(line.text.takeIf { r != null }) { BasicText(it, Modifier.fillMaxWidth(), style = Type2.secondary.copy(brush = faint, textAlign = align), maxLines = 3, overflow = TextOverflow.Ellipsis) }
                     val awaits = !LyricPick.wordless(line.text) && (tr == Translate.State.Loading || (tr as? Translate.State.Done)?.awaits(i) == true)
                     // its place is kept from the start, and once kept it stays, needed or not, till the lines move anyway: at the next one sung
@@ -360,7 +363,6 @@ private fun EnglishBar(w: Float, centred: Boolean) {
     Spacer(Modifier.fillMaxWidth().height(h).sweepBars(listOf(listOf((if (centred) (1f - w) / 2 else 0f) to w)), h, h * 0.75f))
 }
 
-private const val SCRIPT = 0.6f // the original under its romanized line: the least of the three (2026-12-28, the user)
 private const val SHARP_MS = 100 // Blurred: a touch clears them at once
 private const val GROW_MS = LINE_MS // rows under the lines open and close
 private const val SOON_MS = 120L

@@ -44,6 +44,8 @@ object ArtDims {
     val SHELF = 144.dp // Library grid and "More by" shelves
     val ARTIST = 120.dp
     val VIDEO_W = 288.dp
+    /** A video's 16:9 picture in a list row (Search's Videos filter): 72 tall, or 54 on a narrow screen. */
+    val videoRow @Composable get() = if (narrowScreen()) 96.dp else 128.dp
     val MIX_W = 172.dp
     val MIX_H = 224.dp
     val ENTRY_H = 96.dp // Library's Liked songs and Downloads cards
@@ -123,7 +125,7 @@ private fun TileText(title: String, sub: String?, ink: Color = T2.c.text, center
             if (marker != null) Icon2(Icons2.Playing, marker, Ctl.TINY)
             BasicText(title, style = Type2.row.copy(color = ink, textAlign = if (center) TextAlign.Center else TextAlign.Start), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (sub != null) BasicText(sub, style = Type2.secondary.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        if (sub != null) BasicText(sub, style = Type2.secondary.copy(color = subInk(ink)), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -217,7 +219,7 @@ fun MixCard(url: String?, title: String, sub: String, modifier: Modifier = Modif
         Box(Modifier.matchParentSize().background(scrim(0.3f, 0.7f)))
         Column(Modifier.align(Alignment.BottomStart).padding(Space2.gutter)) {
             BasicText(title, style = Type2.title.copy(color = Dark2.text), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            BasicText(sub, style = Type2.secondary.copy(color = Dark2.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(sub, style = Type2.secondary.copy(color = Accent2.softer(Dark2.text)), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -253,7 +255,7 @@ fun SpeedDialCell(url: String?, title: String, modifier: Modifier = Modifier, su
         } else TileArt(url, thread, RowDims.ART, Shape2.cover(RowDims.ART))
         Column(Modifier.weight(1f)) {
             BasicText(title, style = Type2.row.copy(color = playing ?: c.text), maxLines = if (sub.isBlank()) 2 else 1, overflow = TextOverflow.Ellipsis)
-            if (sub.isNotBlank()) BasicText(sub, style = Type2.secondary.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (sub.isNotBlank()) BasicText(sub, style = Type2.secondary.copy(color = subInk(playing ?: c.text)), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -293,7 +295,7 @@ fun EntryTile(glyph: Ic2, glyphTint: Color, title: String, sub: String, modifier
                 Icon2(glyph, glyphTint, Ctl.TINY)
                 BasicText(title, style = Type2.title.copy(color = c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            BasicText(sub, Modifier.padding(top = 2.dp), style = Type2.secondary.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(sub, Modifier.padding(top = 2.dp), style = Type2.secondary.copy(color = subInk()), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
@@ -334,21 +336,17 @@ object EntryLook {
 
 /**
  * Search's top result, the hero of the results (2026-12-11, the user): a card at the 16 gutter, the screen's concentric
- * corner, on its cover's colour (the art blurred under a tint gradient); the [art] big at card − 16, then [content]
- * (the kind, the name, a line, and a primary Play). The card's own tint drives its buttons. [onClick]: the whole card.
+ * corner, on its cover's colour, the very one of the page it opens ([rememberFootTint]; neutral till it's known); the [art] big at card − 16,
+ * then [content] (the kind, the name, a line, and a primary Play). The card's own tint drives its buttons. [onClick]: the whole card.
  */
 @Composable
 fun TopResultFrame(art: String?, modifier: Modifier = Modifier, round: Boolean = false, thread: String? = null, label: String = "Open top result", onClick: (() -> Unit)? = null, head: @Composable ColumnScope.() -> Unit, actions: @Composable RowScope.() -> Unit) {
     val r = Shape2.card(LocalScreenCorner.current)
     val shape = Shape2.rounded(r)
-    val tint = rememberPageTint(art)
-    val field by androidx.compose.animation.animateColorAsState(tint ?: LocalFrostTint.current() ?: T2.c.surface, Motion2.fade(), label = "topTint")
-    val ctx = coil3.compose.LocalPlatformContext.current
-    val small = remember(art) { coil3.request.ImageRequest.Builder(ctx).data(art).size(96).build() }
-    CompositionLocalProvider(LocalFrostTint provides { tint }) {
+    val tint = rememberFootTint(art, keep = false) // never the last result's
+    val field by androidx.compose.animation.animateColorAsState(tint ?: T2.c.surface, Motion2.fade(), label = "topTint")
+    CompositionLocalProvider(LocalFrostTint provides { tint }, LocalPageField provides tint, LocalColors2 provides T2.c.onField(tint)) {
         Box(modifier.fillMaxWidth().clip(shape).background(field).then(if (onClick != null) Modifier.press2(label, onClick) else Modifier)) {
-            if (Glass2.FROST && art != null) AsyncImage(small, null, Modifier.matchParentSize().lowBlur(HeaderDims.GLOW_BLUR).graphicsLayer { alpha = 0.7f }, contentScale = ContentScale.Crop)
-            Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to field.copy(alpha = 0.25f), 1f to field.copy(alpha = 0.8f))))
             Column(Modifier.padding(Space2.gutter), verticalArrangement = Arrangement.spacedBy(Space2.gutter)) {
                 // the cover pinned at the card's 16 inset, top and left alike (concentric), whatever the text's length or the
                 // kind (2026-12-11, the user): the row aligns to the top; the text centres beside the cover only while it's shorter
@@ -363,20 +361,26 @@ fun TopResultFrame(art: String?, modifier: Modifier = Modifier, round: Boolean =
     }
 }
 
-/** The top result's kind, name and line. */
+/** The top result's kind, name and line ([plays] and [tail]: see [PlaysLine]). */
 @Composable
-fun ColumnScope.TopResultText(kind: String, title: String, sub: String) {
+fun ColumnScope.TopResultText(kind: String, title: String, sub: String, plays: String = "", tail: String = "", lines: Int = 2) {
     val c = T2.c
     PillTag("Top result · $kind", ink = c.text)
     BasicText(title, style = Type2.largeTitle.copy(color = c.text).let { if (narrowScreen()) it.copy(fontSize = HeaderDims.TITLE, lineHeight = Type2.title.lineHeight * 1.15f) else it }, maxLines = 2, overflow = TextOverflow.Ellipsis)
-    if (sub.isNotBlank()) BasicText(sub, style = Type2.secondary.copy(color = c.text2), maxLines = 2, overflow = TextOverflow.Ellipsis)
+    if (sub.isNotBlank() || tail.isNotBlank()) PlaysLine(sub, plays, tail, Type2.secondary.copy(color = subInk()), lines)
 }
 
 /** Search's top result when it's a song: the hero card, Play (primary), Like, Download, ⋯ at the end. */
 @Composable
 fun TopResultCard(t: Track, modifier: Modifier = Modifier, playing: Boolean = false, onPlay: () -> Unit, onMore: () -> Unit) = TopResultFrame(
     t.art, modifier,
-    head = { TopResultText(if (com.wetune.youtube.isVideoArt(t.art)) "Video" else "Song", t.title, listOf(t.artist, t.album, if (t.durationMs > 0) clock(t.durationMs) else "").filter { it.isNotBlank() }.joinToString(" · ")) },
+    head = {
+        TopResultText(
+            if (com.wetune.youtube.isVideoArt(t.art)) "Video" else "Song", t.title, t.artist, com.wetune.playCount(t),
+            listOf(t.album, if (t.durationMs > 0) clock(t.durationMs) else "").filter { it.isNotBlank() }.joinToString(" · "),
+            lines = if (com.wetune.Settings.playCounts && t.source == "yt") 1 else 2, // one from the start, so the count's arrival never moves the text
+        )
+    },
 ) {
     PlayButton(playing, onClick = onPlay)
     LikeButton(t)

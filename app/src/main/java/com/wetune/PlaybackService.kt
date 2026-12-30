@@ -1,5 +1,6 @@
 package com.wetune
 
+import androidx.compose.ui.graphics.toArgb
 import android.app.PendingIntent
 import coil3.request.allowHardware
 import coil3.toBitmap
@@ -948,8 +949,8 @@ internal fun coverPlaceholder(ctx: android.content.Context, art: String?): andro
     val px = 512
     val b = android.graphics.Bitmap.createBitmap(px, px, android.graphics.Bitmap.Config.ARGB_8888)
     val c = android.graphics.Canvas(b)
-    val tone = com.wetune.ui.CoverTone.cached(art)
-    if (tone != null) c.drawColor(tone or 0xFF000000.toInt())
+    val tone = com.wetune.ui.CoverTone.cachedFoot(art)
+    if (tone != null) c.drawColor(com.wetune.ui2.Accent2.field(tone, dark = true).toArgb()) // its album page's colour
     else listOf(R.drawable.ic_launcher_background, R.drawable.ic_launcher_foreground).forEach { androidx.core.content.ContextCompat.getDrawable(ctx, it)?.apply { setBounds(0, 0, px, px) }?.draw(c) }
     return b
 }

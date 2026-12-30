@@ -9,7 +9,6 @@ import com.wetune.ui.contrast
 import com.wetune.ui2.Accent2
 import com.wetune.ui2.BarGeometry
 import com.wetune.ui2.Dark2
-import com.wetune.ui2.np.Bleed
 import com.wetune.ui2.moments.MomentsGeo
 import com.wetune.ui2.np.NpControls
 import com.wetune.ui2.np.NpControls.Style
@@ -92,7 +91,7 @@ class Ui2NarrowTest {
     /** Thick: the words read on both parts, for plain and cover inks on every ground the room can have; always light on the unplayed one (2026-12-17, the user). */
     @Test fun thickFillReads() {
         val steps = listOf(0, 64, 128, 192, 255)
-        val room = steps.flatMap { r -> steps.flatMap { g -> steps.map { b -> Bleed.field((0xFF shl 24) or (r shl 16) or (g shl 8) or b) } } } + Color.Black + Dark2.bg
+        val room = steps.flatMap { r -> steps.flatMap { g -> steps.map { b -> Accent2.field((0xFF shl 24) or (r shl 16) or (g shl 8) or b, dark = true) } } } + Color.Black + Dark2.bg
         for (ground in room) for (ink in listOf(listOf(Dark2.text)) + (0 until 360 step 30).flatMap { h -> NpLook.INKS.mapNotNull { (k, _) -> NpLook.sung(k, CoverTone.Hues(listOf(Color.hsl(h.toFloat(), 0.7f, 0.5f)))) } }) {
             val t = NpStyleLook.thick(ink, ground, Dark2)
             val off = t.rest.compositeOver(ground)
@@ -166,8 +165,16 @@ class Ui2NarrowTest {
         val steps = listOf(0, 64, 128, 192, 255)
         for (r in steps) for (g in steps) for (b in steps) {
             val px = IntArray(64) { (0xFF shl 24) or (r shl 16) or (g shl 8) or b }
-            val h = com.wetune.ui2.kit.Haze(stub, Color(px[0]), com.wetune.ui2.kit.HazeMath.veil(px, 8, 8, 0.55f, 0.55f), com.wetune.ui2.kit.Mesh.palette(px, 8, 8))
+            val page = Accent2.field(CoverTone.foot(px, 8, 8), dark = true)
+            val h = com.wetune.ui2.kit.Haze(stub, Color(px[0]), com.wetune.ui2.kit.Mesh.palette(px, 8, 8), field = page)
             for (bg in NpLook.Background.entries) assertTrue("$r $g $b $bg", contrast(Color.White, NpStyleLook.pillGround(bg, h, Dark2.bg)) >= 4.5f)
+            for (bg in NpLook.Background.entries) { // the words and a coloured title on it
+                val on = NpStyleLook.pillGround(bg, h, Dark2.bg); val c = NpLook.inks(Dark2, on)
+                assertTrue("$r $g $b $bg", contrast(c.text2.compositeOver(on), on) >= 4.5f)
+                for (ink in listOf(0xFFF7A3A5, 0xFFE0B771, 0xFF87C4FB, 0xFFCAC072).map { Color(it) }) assertTrue("$r $g $b $bg", contrast(NpLook.reads(ink, on), on) >= 4.5f)
+            }
+            for (bg in listOf(NpLook.Background.Colour, NpLook.Background.Gradient)) assertEquals(page, NpStyleLook.pillGround(bg, h, Dark2.bg)) // the album page's colour, exactly
+            assertEquals(Color.Black, NpStyleLook.pillGround(NpLook.Background.Black, h, Dark2.bg))
         }
     }
 

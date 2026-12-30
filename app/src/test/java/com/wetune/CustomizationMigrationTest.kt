@@ -32,11 +32,25 @@ class CustomizationMigrationTest {
         listOf("4:5", "16:9", "original").forEach { assertEquals("1:1", aspectMigration(it)) }
     }
 
-    @Test fun backgroundsCutToThree() {
-        listOf("gradient", "blur", "flow", "black").forEach { assertEquals(it, backgroundMigration(it)) }
+    @Test fun backgroundsCutToFive() {
+        val kept = (com.wetune.ui.player.Backdrops + ("black" to "Midnight")).map { it.first }
+        assertEquals(5, kept.map { com.wetune.ui2.np.NpLook.background(it) }.distinct().size) // each choice in Settings is its own background
         listOf("aurora", "sweep", "glow").forEach { assertEquals("flow", backgroundMigration(it)) }
-        assertEquals("blur", backgroundMigration("film"))
-        listOf("tone", "halo", "spotlight", "edge").forEach { assertEquals("gradient", backgroundMigration(it)) }
+        listOf("blur", "film", "frost", "blurdark", "stripes", "video").forEach { assertEquals("melt", backgroundMigration(it)) } // Blurred art went on 2026-12-30: its nearest
+        assertTrue("the default", Regex("npBackground by Str\\(\"np2_background\", \"melt\"\\)").containsMatchIn(java.io.File("src/main/java/com/wetune/Settings.kt").readText()))
+        listOf("tone", "halo", "spotlight", "edge").forEach { assertEquals("colour", backgroundMigration(it)) }
+    }
+
+    /** 2026-12-30: the old "Gradient" was one colour and is now Cover colour; the new Gradient has a key of its own, so neither a start, a backup nor a second run ever turns one into the other. */
+    @Test fun theOldGradientIsCoverColour() {
+        assertEquals("colour", backgroundMigration("gradient")) // saved by 1.6.0, or in its backup: at start and after a file is applied, the same function
+        assertEquals("Cover colour", com.wetune.ui.player.Backdrops.first { it.first == backgroundMigration("gradient") }.second)
+        for ((key, _) in com.wetune.ui.player.Backdrops + ("black" to "Midnight")) assertEquals(key, backgroundMigration(key)) // a later choice stays, however often it runs
+        assertFalse("no choice may be saved as the old one", com.wetune.ui.player.Backdrops.any { it.first == "gradient" })
+        assertEquals(listOf("Cover colour", "Gradient", "Melt", "Colour flow"), com.wetune.ui.player.Backdrops.map { it.second })
+        val backup = parseSettingsJson(settingsJson(mapOf("np2_background" to "gradient")), mapOf("np2_background" to 's'))
+        assertEquals("colour", backgroundMigration(backup["np2_background"] as String))
+        assertEquals("melt", backgroundMigration(parseSettingsJson(settingsJson(mapOf("np2_background" to "blur")), mapOf("np2_background" to 's'))["np2_background"] as String))
     }
 
     @Test fun controlsKeepFourAndBlackCardIsClassic() {
@@ -46,7 +60,7 @@ class CustomizationMigrationTest {
 
     @Test fun lyricsCuts() {
         assertEquals("center", alignMigration("center"))
-        assertEquals("start", alignMigration("end"))
+        assertEquals("start", alignMigration("end")); assertEquals("start", alignMigration("start"))
         assertEquals("accent", sungMigration("vibrant"))
         assertEquals("white", sungMigration("muted"))
         com.wetune.ui2.np.NpLook.INKS.forEach { (k, _) -> assertEquals(k, sungMigration(k)) }
@@ -75,16 +89,6 @@ class CustomizationMigrationTest {
         assertEquals("vinyl", lookMigration("record"))
         assertEquals("poster", lookMigration("edge"))
         assertEquals("studio", lookMigration("plain"))
-        // every Look's parts are ones the cuts keep
-        LOOKS.forEach { l ->
-            assertEquals(l.cover, coverCutMigration(l.cover))
-            assertEquals(l.aspect, aspectMigration(l.aspect))
-            assertEquals(l.background, backgroundMigration(l.background))
-            assertEquals(l.controls, controlsMigration(l.controls))
-            assertEquals(l.seek, seekStyleMigration(l.seek))
-            assertEquals(l.align, alignMigration(l.align))
-        }
-        assertEquals(5, LOOKS.size)
     }
 
     @Test fun cardOnFromTheOldMaterial() {

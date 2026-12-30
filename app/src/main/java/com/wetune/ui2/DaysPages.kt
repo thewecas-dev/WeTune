@@ -95,7 +95,7 @@ internal fun DaysCard(modifier: Modifier = Modifier, onClick: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 BasicText("Your days", style = Type2.row.copy(color = c.text, fontWeight = FontWeight.SemiBold))
-                BasicText("The song you played most, each day", style = Type2.secondary.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                BasicText("The song you played most, each day", style = Type2.secondary.copy(color = subInk()), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             Icon2(Icons2.Chevron, c.text3, Ctl.SMALL)
         }
@@ -136,12 +136,9 @@ internal fun MonthPage(r: Route2.Month, list: LazyListState, pad: PaddingValues,
     val sheets = LocalSheets.current
     val more = songMenu()
     DaysChrome(r.key, sum?.face?.track?.art, if (sum != null) ({ onPush(Route2.Share(r.at)) }) else null)
-    // the year's link sits in the title bar's row but belongs to the page, so it scrolls away with it
-    val bar = Ctl.BAR + Space2.s
-    LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(top = pad.calculateTopPadding() - bar, bottom = pad.calculateBottomPadding())) {
+    LazyColumn(Modifier.fillMaxSize(), list, pad) {
         item("head") {
-            Box(Modifier.fillMaxWidth().height(bar).padding(bottom = Space2.s, end = Space2.gutter + Ctl.CIRCLE), contentAlignment = Alignment.CenterEnd) { YearLink(m.year) { onPush(Route2.Year(Year.of(m.year))) } }
-            SpanHead(DayText.name(m), days?.line(m), "month", days?.counted(m.minusMonths(1)) == true, days?.counted(m.plusMonths(1)) == true) { r.at = m.plusMonths(it) }
+            SpanHead(days?.line(m), "month", days?.counted(m.minusMonths(1)) == true, days?.counted(m.plusMonths(1)) == true, { YearLink(m.year) { onPush(Route2.Year(Year.of(m.year))) } }) { r.at = m.plusMonths(it) }
         }
         item("days") { MonthGrid(m, days) { d, day -> sheets?.show { DaySheet(d, day) { onPush(Route2.Share(d)) } } } }
         if (sum != null) underCalendar(m, days, sum, onPush, more)
@@ -171,21 +168,18 @@ private fun LazyListScope.underCalendar(of: java.time.temporal.TemporalAccessor,
     val name = DayText.name(of)
     val songs = sum.songs.map { it.track }
     item("played") { SectionHeader("Played in $name", Modifier.padding(top = Space2.m), action = null) }
-    if (RecapPick.running(of, days.today)) item("missing") { BasicText(missing, Modifier.padding(horizontal = Space2.gutter).padding(bottom = Space2.s), style = Type2.secondary.copy(color = T2.c.text2)) }
+    if (RecapPick.running(of, days.today)) item("missing") { BasicText(missing, Modifier.padding(horizontal = Space2.gutter).padding(bottom = Space2.s), style = Type2.secondary.copy(color = subInk())) }
     itemsIndexed(sum.songs, key = { _, p -> "p:${p.track.id}" }) { i, p ->
         PlayedRow(p.track, DayText.plays(p.plays), { more(p.track) }) { Playback.play(songs, i, "Playlist" to "Played in $name") }
     }
 }
 
-/** A month's or year's name, what it adds up to, and the [unit]s beside it ([onStep]: -1 or 1). */
+/** What a month or year adds up to, and the [unit]s beside it ([onStep]: -1 or 1), after [lead]. Its name is the title bar's ([barTitle]). */
 @Composable
-private fun SpanHead(name: String, line: String?, unit: String, before: Boolean, after: Boolean, onStep: (Long) -> Unit) {
-    val c = T2.c
-    Row(Modifier.fillMaxWidth().padding(start = Space2.gutter, end = Space2.xs, bottom = Space2.m), verticalAlignment = Alignment.CenterVertically) {
-        Column(Modifier.weight(1f)) {
-            BasicText(name, Modifier.titleWatch().semantics { heading() }, style = Type2.hero.copy(color = c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            BasicText(line.orEmpty(), style = Type2.secondary.copy(color = c.text2), maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
+private fun SpanHead(line: String?, unit: String, before: Boolean, after: Boolean, lead: @Composable () -> Unit = { Spacer(Modifier.width(Space2.gutter)) }, onStep: (Long) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(end = Space2.xs, bottom = Space2.m), verticalAlignment = Alignment.CenterVertically) {
+        lead()
+        BasicText(line.orEmpty(), Modifier.weight(1f), style = Type2.secondary.copy(color = subInk()), maxLines = 2, overflow = TextOverflow.Ellipsis)
         IconButton2(Icons2.Back, "Previous $unit", enabled = before) { onStep(-1) }
         IconButton2(Icons2.Chevron, "Next $unit", enabled = after) { onStep(1) }
     }
@@ -247,7 +241,7 @@ internal fun PlayedRow(t: Track, note: String, onMore: (() -> Unit)? = null, ran
 /** A day: its song, what it adds up to, and everything played, in order. */
 @Composable
 private fun SheetScope.DaySheet(d: LocalDate, day: Listened, onShare: () -> Unit) {
-    val c = T2.c
+    val ink = sheetInk()
     val top = day.face
     val h24 = android.text.format.DateFormat.is24HourFormat(LocalContext.current)
     val songs = day.inOrder
@@ -256,9 +250,9 @@ private fun SheetScope.DaySheet(d: LocalDate, day: Listened, onShare: () -> Unit
     Row(Modifier.padding(horizontal = SheetDims.INSET), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.gutter)) {
         SquareArt(top.track.art, SheetDims.HEADER_ART, SheetDims.inner(LocalScreenCorner.current))
         Column(Modifier.weight(1f)) {
-            BasicText(DayText.day(d), Modifier.semantics { heading() }, style = Type2.title.copy(color = c.text), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            BasicText("${DayText.heard(day.ms)} · ${DayText.plays(day.listens.size)}", style = Type2.secondary.copy(color = c.text2))
-            BasicText("${DayText.title(top.track)}, ${DayText.times(top.plays)}", style = Type2.secondary.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(DayText.day(d), Modifier.semantics { heading() }, style = Type2.title.copy(color = ink), maxLines = 2, overflow = TextOverflow.Ellipsis)
+            BasicText("${DayText.heard(day.ms)} · ${DayText.plays(day.listens.size)}", style = Type2.secondary.copy(color = subInk(ink)))
+            BasicText("${DayText.title(top.track)}, ${DayText.times(top.plays)}", style = Type2.secondary.copy(color = subInk(ink)), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
     Row(Modifier.fillMaxWidth().padding(horizontal = SheetDims.INSET).padding(top = Space2.gutter, bottom = Space2.s), horizontalArrangement = Arrangement.spacedBy(Space2.m)) {
@@ -280,7 +274,7 @@ internal fun YearPage(r: Route2.Year, list: LazyListState, pad: PaddingValues, o
     val cell = (width - MINI_GAP * 6) / 7
     val covers = rememberMiniCovers(y, remember(days, y) { days?.arts(y).orEmpty() }, cell)
     LazyColumn(Modifier.fillMaxSize(), list, pad) {
-        item("head") { SpanHead("$y", days?.line(y), "year", days?.counted(y.minusYears(1)) == true, days?.counted(y.plusYears(1)) == true) { r.at = y.plusYears(it) } }
+        item("head") { SpanHead(days?.line(y), "year", days?.counted(y.minusYears(1)) == true, days?.counted(y.plusYears(1)) == true) { r.at = y.plusYears(it) } }
         items((1..12).chunked(4), key = { "q:${it.first()}" }) { row ->
             Row(Modifier.padding(horizontal = Space2.gutter).padding(bottom = Space2.m), horizontalArrangement = Arrangement.spacedBy(Space2.m)) {
                 row.forEach { n -> MiniMonth(y.atMonth(n), days, covers, width, cell) { onPush(Route2.Month(y.atMonth(n))) } }

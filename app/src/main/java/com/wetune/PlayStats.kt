@@ -49,9 +49,6 @@ object PlayStats {
     /** Where Continue resumes [t]: [resumeAt] of its saved spot. */
     fun resume(t: Track): Long = resumeAt(map[t.id]?.at ?: 0, t.durationMs)
 
-    /** How many times [id] has played on this phone (0 when never). */
-    fun count(id: String): Int = map[id]?.n ?: 0
-
     /** Every song counted here (Moments picks the ones you play a lot). */
     fun entries(): List<Entry> = map.values.toList()
 

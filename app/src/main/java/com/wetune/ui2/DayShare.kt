@@ -29,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.toArgb
@@ -78,15 +79,17 @@ internal fun SharePage(r: Route2.Share, top: Dp, onBack: () -> Unit) {
     val file = "WeTune $name${if (r.of is YearMonth) " ${r.of.year}" else if (r.of is LocalDate) " ${r.of.year}" else ""}.png"
     val pic by produceState<Bitmap?>(null, r.of, days != null) { if (days != null) value = dayPicture(ctx, days, r.of, start) }
     val art = days?.get(r.of)?.face?.track?.art
-    val tint = rememberPageTint(art)
+    val tint = rememberFootTint(art)
     DisposableEffect(r.key, tint) { if (tint != null) Chrome2.tint[r.key] = tint; onDispose { Chrome2.tint.remove(r.key) } }
     ShareView("Share $name", name, file, art, pic, top, onBack)
 }
 
-/** The page of a picture ([pic], null: being made) of [of], to share or save as [file], over [art]'s blur. */
+/** The page of a picture ([pic], null: being made) of [of], to share or save as [file], on [art]'s colour. */
 @Composable
 internal fun ShareView(title: String, of: String, file: String, art: String?, pic: Bitmap?, top: Dp, onBack: () -> Unit) {
-    val c = T2.c
+    val tint = rememberFootTint(art)
+    val c = T2.c.onField(tint)
+    val field by androidx.compose.animation.animateColorAsState(tint ?: c.bg, Motion2.fade(), label = "field")
     val ctx = LocalContext.current
     val toasts = LocalToasts.current
     fun saved() = toasts.show("Picture saved")
@@ -94,9 +97,7 @@ internal fun ShareView(title: String, of: String, file: String, art: String?, pi
         val b = pic
         if (u != null && b != null) io(then = ::saved) { ctx.contentResolver.openOutputStream(u).png(b) }
     }
-    Box(Modifier.fillMaxSize()) {
-        BlurBackdrop(art, Modifier.matchParentSize(), c.bg)
-        Box(Modifier.matchParentSize().background(c.bg.copy(alpha = 0.5f)))
+    CompositionLocalProvider(LocalFrostTint provides { tint }, LocalPageField provides tint) { Box(Modifier.fillMaxSize().background(field)) {
         Column(Modifier.fillMaxSize().padding(top = top + Space2.s).navigationBarsPadding().padding(bottom = Space2.xl)) {
             Row(Modifier.fillMaxWidth().height(Ctl.BAR).padding(horizontal = Space2.gutter), verticalAlignment = Alignment.CenterVertically) {
                 CircleButton(Icons2.Close, "Close", onClick = onBack)
@@ -120,7 +121,7 @@ internal fun ShareView(title: String, of: String, file: String, art: String?, pi
             }
             BasicText("Shared as a picture. Nothing else leaves your phone.", Modifier.fillMaxWidth().padding(horizontal = Space2.gutter).padding(top = Space2.m), style = Type2.secondary.copy(color = c.text2, textAlign = TextAlign.Center))
         }
-    }
+    } }
 }
 
 private fun OutputStream?.png(b: Bitmap) = checkNotNull(this) { "Couldn't write the picture" }.use { check(b.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Couldn't write the picture" } }
@@ -177,7 +178,19 @@ private object Pic {
 }
 
 private val Ink = Dark2.text.toArgb()
-private val Ink2 = Dark2.text2.toArgb()
+private val Ink2 = Accent2.softer(Dark2.text).toArgb()
+
+private val DAY_VEIL = Color(0xFF0A0A0B)
+
+/** How much of [DAY_VEIL] lies over the picture's blurred cover [px]: half, more only where a part of it would be brighter than a page may be. Pure, so it's tested. */
+internal fun dayShade(px: IntArray): Float {
+    val seen = px.distinct().map { Color(HazeMath.saturate(it, NpBackdropStyle.SATURATION)) }
+    fun ok(a: Float) = seen.none { Accent2.tooBright(DAY_VEIL.copy(alpha = a).compositeOver(it)) }
+    if (ok(0.5f)) return 0.5f
+    var lo = 0.5f; var hi = 1f
+    repeat(8) { val m = (lo + hi) / 2; if (ok(m)) hi = m else lo = m }
+    return hi
+}
 
 /** Draws [of]; null: no music in it. A cover that can't be loaded is left a plain square. */
 private suspend fun dayPicture(ctx: Context, days: Days, of: TemporalAccessor, start: DayOfWeek): Bitmap? = withContext(Dispatchers.Default) {
@@ -195,12 +208,14 @@ private suspend fun dayPicture(ctx: Context, days: Days, of: TemporalAccessor, s
     val height = Pic.PAD + Pic.HEAD + body + 49 + Pic.FOOT + Pic.PAD
     val out = Bitmap.createBitmap((Pic.W * Pic.SCALE).toInt(), (height * Pic.SCALE).toInt(), Bitmap.Config.ARGB_8888)
     val c = Canvas(out).apply { drawColor(0xFF101012.toInt()); scale(Pic.SCALE, Pic.SCALE) }
+    var shade = 0.5f
     sum.face.track.art?.let { loadHaze(ctx, it) }?.image?.asAndroidBitmap()?.let { b ->
+        shade = dayShade(IntArray(b.width * b.height).also { b.getPixels(it, 0, b.width, 0, 0, b.width, b.height) })
         val k = maxOf(Pic.W / b.width, height / b.height) * HazeMath.ZOOM
         val p = Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG).apply { colorFilter = ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(NpBackdropStyle.SATURATION) }) }
         c.drawBitmap(b, Matrix().apply { setScale(k, k); postTranslate((Pic.W - b.width * k) / 2, (height - b.height * k) / 2) }, p)
     }
-    c.drawColor(Color(0x800A0A0B).toArgb())
+    c.drawColor(DAY_VEIL.copy(alpha = shade).toArgb())
 
     val faces = HashMap<Int, Typeface>()
     fun text(s: String, x: Float, y: Float, line: Float, size: Float, weight: Int, color: Int, max: Float, right: Boolean = false, fit: Boolean = false) {

@@ -31,6 +31,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -195,7 +196,6 @@ fun DownloadButton(t: Track, modifier: Modifier = Modifier, state: DownloadState
 /** Library and Search result filters (redesign, refs 8 and 17): a scrolling row of pills, the chosen one solid; a sort button at the end. */
 @Composable
 fun FilterRow(options: List<String>, selected: Int, modifier: Modifier = Modifier, onSort: (() -> Unit)? = null, onSelect: (Int) -> Unit) {
-    val c = T2.c
     Row(modifier.fillMaxWidth().height(Space2.touch).padding(end = Space2.xs), verticalAlignment = Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f).then(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState())).padding(horizontal = Space2.gutter),
@@ -219,7 +219,6 @@ fun FilterRow(options: List<String>, selected: Int, modifier: Modifier = Modifie
 fun Segmented(
     options: List<String>, selected: Int, modifier: Modifier = Modifier,
     bd: com.wetune.ui2.Backdrop? = com.wetune.ui2.LocalGround.current, tint: (() -> Color?)? = null,
-    dim: Float = 0f, // black over the frost, where a very bright backdrop needs it for the labels to read
     onSelect: (Int) -> Unit,
 ) {
     val c = T2.c
@@ -235,7 +234,6 @@ fun Segmented(
                 val r = Rect(Offset.Zero, size)
                 listOf(Pane(r, corner.toPx(), seg = TabSlide.segment(r, inset.toPx(), glide.at.value, options.size), segCorner = Shape2.concentric(corner, inset).toPx()))
             }
-            .then(if (dim > 0f) Modifier.background(Color.Black.copy(alpha = dim), Shape2.rounded(corner)) else Modifier)
             .tabSlide(glide, selected, selected, options.size, { width[0] }, onSelect = onSelect)
             .padding(horizontal = inset), // only sideways: a tab takes touches over the whole height
     ) {
@@ -266,7 +264,7 @@ fun Chip(text: String, modifier: Modifier = Modifier, selected: Boolean = false,
     Box(
         modifier.height(Ctl.CHIP_H).graphicsLayer { scaleX = s; scaleY = s; alpha = if (enabled) 1f else Alpha2.DISABLED }
             .then(if (bd != null && !selected) Modifier.glass(bd, Ctl.CHIP_H / 2) else Modifier)
-            .background(bg, Shape2.capsule).then(if (selected || bd != null) Modifier else Modifier.border(Dp.Hairline, c.separator, Shape2.capsule))
+            .background(bg, Shape2.capsule).then(if (selected || bd != null || LocalPageField.current != null) Modifier else Modifier.border(Dp.Hairline, c.separator, Shape2.capsule))
             .tap(source, text, enabled, onClick = onClick).padding(horizontal = Space2.gutter),
         contentAlignment = Alignment.Center,
     ) { BasicText(text, style = Type2.label.copy(color = if (selected) c.bg else c.text)) }
@@ -586,6 +584,7 @@ fun Field2(
  * stands off the page, and the navbar's 1 px hairline. One rule for round buttons, pills, chips, tags, the sheets'
  * cards and quick actions. shortcut: no blur behind it: these sit inside the page, which is the glass's own backdrop
  * (blurring it there would record itself); the blurred frost stays on things beside the page (bars, title buttons, sheets).
+ * On a cover-coloured page ([LocalPageField]) it is a light see-through layer instead, with no hairline ([lighter]).
  */
 @Composable
 fun frostFill(pressed: Boolean = false): Color = animateColorAsState(frostTarget(pressed), Motion2.fade(), label = "frostFill").value
@@ -594,14 +593,33 @@ fun frostFill(pressed: Boolean = false): Color = animateColorAsState(frostTarget
 @Composable
 fun frostTarget(pressed: Boolean): Color {
     val c = T2.c
+    LocalPageField.current?.let { return remember(c, it, pressed) { lighter(c, it, pressed) } }
     return com.wetune.ui2.Tint.calm(LocalFrostTint.current(), c.frost)?.let { androidx.compose.ui.graphics.lerp(it, c.text, if (pressed) FROST_LIFT_PRESSED else FROST_LIFT).copy(alpha = FROST_ALPHA) }
         ?: if (pressed) c.fillPressed else c.fill
 }
 
-/** [frostFill] behind this, in [shape], with the hairline. */
+/**
+ * A secondary surface on a cover-coloured page: white, see-through, so whatever lies behind it shows, lighter (2026-12-29, the user's samples:
+ * "not darker, rather a lighter version", and never opaque). On a card it lies over the card's own, a step lighter again. On a vivid [page] a little more of it, or it couldn't be seen ([shows]). Pure, so it's tested.
+ */
+internal fun lighter(c: Colors2, page: Color, pressed: Boolean = false): Color =
+    if (!c.dark) Color.White.copy(alpha = if (pressed) 0.35f else 0.6f) // light: pressed sinks back toward the page
+    else c.fill.shows(page, 1.12f).let { if (pressed) it.copy(alpha = it.alpha + c.fillPressed.alpha - c.fill.alpha) else it }
+
+/** This see-through white, with only as much more of it as [on] needs to be told from it by [least] : 1: a pure blue hardly gets lighter from a little white. */
+internal fun Color.shows(on: Color, least: Float): Color {
+    var a = alpha
+    while (a < 0.9f && com.wetune.ui.contrast(copy(alpha = a).compositeOver(on), on) < least) a += 0.01f
+    return copy(alpha = a)
+}
+
+/** The inks on a card ([lighter]) over a cover-coloured [page]: small text at 4.5 : 1, plain white where the ink itself hasn't that; a neutral page (null): [Colors2.onRaised]. */
+internal fun Colors2.onCard(page: Color?): Colors2 = if (page == null) onRaised() else onField(lighter(this, page).compositeOver(page))
+
+/** [frostFill] behind this, in [shape], with the hairline (none on a cover-coloured page). */
 @Composable
 fun Modifier.frostButton(shape: androidx.compose.ui.graphics.Shape, pressed: Boolean = false): Modifier =
-    background(frostFill(pressed), shape).border(Dp.Hairline, T2.c.hairline, shape)
+    background(frostFill(pressed), shape).then(if (LocalPageField.current != null) Modifier else Modifier.border(Dp.Hairline, T2.c.hairline, shape))
 
 private const val FROST_LIFT = 0.1f
 private const val FROST_LIFT_PRESSED = 0.18f

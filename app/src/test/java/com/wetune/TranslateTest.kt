@@ -389,6 +389,20 @@ class TranslateTest {
         assertEquals(2, told.size)
     }
 
+    /** Now Playing's line stays up: nobody opens the Lyrics page to ask for it again. */
+    @Test fun aLostConnectionIsAskedAgainWhileTheSameScreenStaysUp() = runBlocking {
+        val fails = ArrayDeque(listOf(IOException("x"), IOException("x")))
+        result = { fails.removeFirstOrNull()?.let { throw it }; listOf("Rain", null) }
+        Translate.scope = { this }
+        Translate.seen = { true }
+        val seen = launch { Translate.show(Translate.id(song), song) }
+        kotlinx.coroutines.withTimeoutOrNull(5_000) { while (state() !is Translate.State.Done) { Snapshot.sendApplyNotifications(); delay(1) } }
+        seen.cancelAndJoin()
+        assertEquals(listOf("Rain", null, null), (state() as Translate.State.Done).lines)
+        assertEquals(3, asked.size)
+        assertEquals(listOf(Problem.Offline.say), told) // once
+    }
+
     // ---- skipping songs, and a busy Gemini ----
 
     /** [lines] on the screen while [work] runs. The settle never ends here: run() is what comes after it. */

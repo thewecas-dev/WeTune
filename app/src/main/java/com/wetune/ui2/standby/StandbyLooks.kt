@@ -1,5 +1,6 @@
 package com.wetune.ui2.standby
 
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -103,10 +104,10 @@ internal fun StandbyScreen(t: Track, look: StandbyLook = StandbyLook.of(Settings
     val pos by steppedPosition(if (low) 5_000 else 1_000)
     val dur = remember(t.id, Playback.clock) { Playback.duration() }
     val end = com.wetune.shownLength(dur, t.durationMs)
-    val tone by produceState(com.wetune.ui.CoverTone.cached(t.art), t.art) { value = com.wetune.ui.CoverTone.of(ctx, t.art) }
+    val tone by produceState(com.wetune.ui.CoverTone.cachedFoot(t.art), t.art) { value = com.wetune.ui.CoverTone.foot(ctx, t.art) }
     val wantLyric = Settings.aodLyrics && !low
     val (hasLyrics, line, english) = sungLine(t, wantLyric)
-    val ink = StandbyInk.of(tone, low)
+    val ink = StandbyInk.of(tone?.let { com.wetune.ui2.Accent2.field(it, dark = true).toArgb() }, low)
     val hues = com.wetune.ui2.rememberHues(t.art)
     val s = S(
         t,

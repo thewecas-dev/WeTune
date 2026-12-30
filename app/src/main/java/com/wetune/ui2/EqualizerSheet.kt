@@ -103,11 +103,11 @@ fun SheetScope.EqualizerSheet() {
         Row(Modifier.fillMaxWidth().padding(horizontal = Space2.gutter, vertical = Space2.m), horizontalArrangement = Arrangement.spacedBy(Space2.m)) {
             Column(Modifier.weight(1f)) {
                 BasicText(if (s.on) s.name else "Off", style = Type2.title.copy(color = c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                BasicText(EqLook.note(s), style = Type2.secondary.copy(color = c.text2), maxLines = if (narrowScreen()) 2 else 1, overflow = TextOverflow.Ellipsis)
+                BasicText(EqLook.note(s), style = Type2.secondary.copy(color = subInk()), maxLines = if (narrowScreen()) 2 else 1, overflow = TextOverflow.Ellipsis)
             }
             if (s.on) Column(Modifier.clearAndSetSemantics {}, horizontalAlignment = Alignment.End) { // the bands say this themselves
                 BasicText("${EqLook.db(s.gains[band])} dB", style = Type2.title.copy(color = c.text, fontFeatureSettings = "tnum"), maxLines = 1)
-                BasicText("${EqLook.BANDS[band]} · ${EqLook.hz(band)}", style = Type2.secondary.copy(color = c.text2, fontFeatureSettings = "tnum"), maxLines = 1)
+                BasicText("${EqLook.BANDS[band]} · ${EqLook.hz(band)}", style = Type2.secondary.copy(color = subInk(), fontFeatureSettings = "tnum"), maxLines = 1)
             }
         }
         // shorter where the screen is (landscape), so the presets stay in reach

@@ -31,9 +31,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
 import coil3.SingletonImageLoader
 import coil3.request.ImageRequest
-import coil3.request.SuccessResult
-import coil3.request.allowHardware
-import coil3.toBitmap
 import com.wetune.AudioInfo
 import com.wetune.Playback
 import com.wetune.Settings
@@ -59,11 +56,11 @@ import com.wetune.ui2.*
 import com.wetune.ui2.kit.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateFloat
-import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /*
@@ -80,7 +77,10 @@ internal val LocalRoomBackdrop = staticCompositionLocalOf<Backdrop?> { null }
 /** The room frost's colour: the navbar's (the song's cover tint), not the field the room provides as [LocalFrostTint] (2026-12-12, the user). */
 internal val LocalRoomGlassTint = staticCompositionLocalOf<(() -> Color?)?> { null }
 
-/** The lightest colour behind the room's title and lyric line, which coloured text is lifted to read on; null: the field. */
+/** The colour lying behind the resting controls at this moment, a Canvas's drift and the pages' moves with it: another every frame, so only ever read while drawing. Rows and buttons read [LocalFrostTint] as they're composed, which keeps to the cover's. */
+internal val LocalRoomField = staticCompositionLocalOf<() -> Color?> { { null } }
+
+/** The background behind the room's title and lyric line ([NpStyleLook.pillGround]), which coloured text is lifted to read on ([NpLook.reads]). */
 internal val LocalRoomGround = staticCompositionLocalOf<() -> Color?> { { null } }
 
 /** What is drawn behind the seek capsule ([NpStyleLook.pillGround]): its words' inks are judged on it. */
@@ -99,40 +99,12 @@ private val NO_TINT: () -> Color? = { null }
 internal fun Frost(corner: Dp, modifier: Modifier = Modifier, neutral: Boolean = false, content: @Composable BoxScope.() -> Unit) =
     Box(modifier.roomGlass(corner, neutral = neutral).clip(Shape2.rounded(corner)), content = content)
 
-/** The field colours from [art]'s own edge pixels ([Bleed]): its foot, its right edge, and its foot in three (left · centre · right). */
-internal class Edges(val foot: Color, val right: Color, val feet: List<Color>)
-
-/** [Edges] for [art], once its small copy is decoded; null meanwhile. */
-@Composable
-internal fun rememberEdges(art: String?): Edges? {
-    val ctx = LocalContext.current
-    // keyed on [art]: produceState keeps its last value across a key change, so the cache decides, never `value`
-    // (it used to return early on the previous song's colours, and the field never changed after the first song)
-    val v by produceState(art?.let { edges[it] }, art) {
-        if (art == null) return@produceState
-        value = loadEdges(ctx, art) // the old song's colours stay until these are known: the field eases across
-    }
-    return art?.let { edges[it] } ?: v
-}
-
-private suspend fun loadEdges(ctx: android.content.Context, art: String): Edges? = edges[art] ?: withContext(com.wetune.ui.CoverTone.work(Dispatchers.IO)) {
-    runCatching {
-        val r = SingletonImageLoader.get(ctx).execute(ImageRequest.Builder(ctx).data(art).decoderCoroutineContext(com.wetune.ui.CoverTone.work(Dispatchers.IO)).size(EDGE_PX).allowHardware(false).build())
-        val bmp = (r as? SuccessResult)?.image?.toBitmap() ?: return@runCatching null
-        val px = IntArray(bmp.width * bmp.height).also { bmp.getPixels(it, 0, bmp.width, 0, 0, bmp.width, bmp.height) }
-        Edges(
-            Bleed.field(Bleed.edge(px, bmp.width, bmp.height, false)), Bleed.field(Bleed.edge(px, bmp.width, bmp.height, true)),
-            Bleed.feet(px, bmp.width, bmp.height).map(Bleed::field),
-        )
-    }.getOrNull()
-}?.also { edges[art] = it }
-
 /** All the room wears for a song about to play ([art]): its colours, its tail ([foot]) and, last so it stays in memory, its cover ([prepareCover]). The song change then shows everything in one frame. One step at a time, at background priority. */
 internal suspend fun prepareRoom(ctx: android.content.Context, art: String, foot: RoomFoot?, px: Int, mini: Int) = withContext(com.wetune.ui.CoverTone.quiet) {
-    com.wetune.ui.CoverTone.of(ctx, art)
-    loadEdges(ctx, art)
-    loadHaze(ctx, art)
-    foot?.load(ctx, art)
+    com.wetune.ui.CoverTone.foot(ctx, art)
+    loadHaze(ctx, art)?.let { if (Melts.on) Melts.load(ctx, it) }
+    foot?.open?.load(ctx, art)
+    if (foot != null && foot.tall > 0f) CoverPages.prepareTall(ctx, art, foot, TallArt.look(art, foot.tall))
     prepareCover(ctx, art, px, mini)
 }
 
@@ -149,16 +121,43 @@ internal fun PrepareCovers(up: Boolean) {
     val screen = androidx.compose.ui.platform.LocalConfiguration.current
     val px = with(LocalDensity.current) { RoomGeo.coverPx(RoomShown.cover, Settings.npCover == "square", screen.screenWidthDp.dp.roundToPx(), screen.screenHeightDp.dp.roundToPx()) }
     val mini = with(LocalDensity.current) { MiniSizes.COVER.roundToPx() }
-    val foot = RoomFoot(RoomShown.share, NpStyleLook.neutralFrost(NpLook.background(Settings.npBackground))).takeIf { NpLook.footed(Settings.npCover) && screen.screenHeightDp >= screen.screenWidthDp }
-    val beside = Playback.beside.mapNotNull { it.art }
-    LaunchedEffect(t.id, beside, px, foot, up) {
+    val bg = NpLook.background(Settings.npBackground)
+    val foot = RoomFoot(RoomShown.share, NpStyleLook.neutralFrost(bg), TallArt.shape, bg == NpLook.Background.Flow, bg == NpLook.Background.Melt).takeIf { NpLook.footed(Settings.npCover) && screen.screenHeightDp >= screen.screenWidthDp }
+    val tall = if (Settings.npCover == "square") 0f else foot?.tall ?: 1f // Edge to edge, or sideways: the faces are all that's needed ahead, whatever the frame
+    val beside = Playback.beside
+    val roomSong = rememberRoomSong()
+    val own = roomSong(t)
+    LaunchedEffect(t.id, beside, px, foot, bg, tall, up) {
         if (up) return@LaunchedEffect
+        launch(com.wetune.ui.CoverTone.quiet) { own.art?.let { TallArt.face(ctx, it, tall) } } // at once: the room may be opened right after the tap
         t.art?.let { prepareCover(ctx, it, px, mini) }
         delay(PREPARE_MS)
-        t.art?.let { prepareRoom(ctx, it, foot, px, mini) }
-        for (a in beside) prepareCover(ctx, a, px, mini)
+        own.art?.let { prepareRoom(ctx, it, foot, px, mini) }
+        for (x in beside) x.art?.let { prepareCover(ctx, it, px, mini) }
+        val shown = beside.map(roomSong) // here: it reads the play counts, which only the main thread may
+        withContext(com.wetune.ui.CoverTone.quiet) { for (x in shown) x.art?.let { TallArt.face(ctx, it, tall) } }
+        if (foot != null) for (x in listOf(own) + shown) { // Apple's tall pictures, asked for before the room or the song comes
+            val was = TallArt.look(x.art, foot.tall)
+            TallArt.find(ctx, x)
+            if (x === own && TallArt.look(x.art, foot.tall) != was) x.art?.let { prepareRoom(ctx, it, foot, px, mini) }
+        }
     }
 }
+
+/** A song as the room shows it: Full width, upright, shows a video by its album's own square cover where the app knows that ([com.wetune.withAlbumArt]); every other look keeps the song's own picture. */
+@Composable
+internal fun rememberRoomSong(): (Track) -> Track {
+    val screen = androidx.compose.ui.platform.LocalConfiguration.current
+    val on = NpLook.footed(Settings.npCover) && screen.screenHeightDp >= screen.screenWidthDp
+    return remember(on) { { t -> if (on && com.wetune.youtube.isVideoArt(t.art)) albumSong(t) else t } }
+}
+@Composable
+private fun roomArt(t: Track): String? = rememberRoomSong()(t).art
+
+private val albumSongs = android.util.LruCache<String, Track>(64) // found once: it doesn't change under the eye
+private fun albumSong(t: Track): Track = albumSongs["${t.id}|${t.art}"] ?: androidx.compose.runtime.snapshots.Snapshot.withoutReadObservation {
+    com.wetune.withAlbumArt(t, sequenceOf(Playback.queue, com.wetune.Library.liked, com.wetune.Library.downloads).flatten() + com.wetune.Library.playlists.asSequence().flatMap { it.tracks } + com.wetune.PlayStats.entries().asSequence().map { it.t })
+}.also { albumSongs.put("${t.id}|${t.art}", it) }
 internal const val PREPARE_MS = 3_000L // the next songs are made ready well clear of this one's start, when the audio needs the phone; a song change starts over
 
 /** A song's ink easing to the next song's; White to a colour and back is at once. */
@@ -168,7 +167,7 @@ internal fun easeInk(to: List<Color>?, ms: Int = 180): List<Color>? = to?.mapInd
 /** The best part on this cover's seek bar ([NpStyleLook.best]), easing from song to song. */
 @Composable
 private fun bestInk(art: String?, near: List<Color>, alpha: Float = 1f): Color {
-    val hues = rememberHues(art)
+    val hues = roomHues(art)
     val key = Settings.seekColor
     return easeInk(listOf(remember(hues, key, near, alpha) { NpStyleLook.best(hues, key, near, alpha) }))!!.single()
 }
@@ -176,12 +175,9 @@ private fun bestInk(art: String?, near: List<Color>, alpha: Float = 1f): Color {
 /** Look › Seek bar colour [key] for this cover (a blend: its stops), else the plain ink; easing from song to song. */
 @Composable
 private fun seekInk(art: String?, key: String): List<Color> {
-    val hues = rememberHues(art)
+    val hues = roomHues(art)
     return easeInk(remember(key, hues) { NpLook.sung(key, hues) }) ?: listOf(T2.c.text)
 }
-
-private val edges = ConcurrentHashMap<String, Edges>()
-private const val EDGE_PX = 24
 
 /**
  * The resting controls on the field (np4, the user's pick 2026-12-11: C3's centred stage with C2's title row): a 
@@ -203,9 +199,10 @@ internal fun RoomControls(
 /** The song's title colours: Look › Title colour, or the plain ink; the artist under it wears them [Accent2.softer]. */
 @Composable
 private fun titleInk(t: Track): List<Color> {
-    val hues = rememberHues(t.art)
+    val hues = roomHues(roomArt(t))
     val key = Settings.titleColor
-    return easeInk(remember(key, hues) { NpLook.sung(key, hues) }) ?: listOf(T2.c.text)
+    val ground = LocalRoomGround.current() ?: T2.c.bg
+    return easeInk(remember(key, hues, ground) { NpLook.sung(key, hues)?.map { NpLook.reads(it, ground) } }) ?: listOf(T2.c.text)
 }
 
 /**
@@ -218,7 +215,6 @@ private fun titleInk(t: Track): List<Color> {
 private fun SplitCapsuleControls(
     t: Track, style: NpControls.Style, w: Float, modifier: Modifier, openPage: (com.wetune.sources.Card) -> Unit, onArtist: (() -> Unit)?,
 ) {
-    val c = T2.c
     val split = style == NpControls.Style.Split
     val sheets = LocalSheets.current
     val more: () -> Unit = { sheets?.show { SongSheet(t, open = openPage, sleep = true) } }
@@ -267,7 +263,7 @@ private fun SplitCapsuleControls(
 /** The artist under the title, with the quality badge after it when the title's row has no room for both. */
 @Composable
 private fun ArtistLine(artist: String, title: List<Color>, tap: Modifier, badge: Boolean) = Row(
-    Modifier.padding(top = Space2.xs), horizontalArrangement = Arrangement.spacedBy(Space2.s), verticalAlignment = Alignment.CenterVertically,
+    Modifier.padding(top = Space2.xs).heightIn(min = if (badge) PILL else 0.dp), horizontalArrangement = Arrangement.spacedBy(Space2.s), verticalAlignment = Alignment.CenterVertically, // the badge comes later than the song: the cover over it mustn't move
 ) {
     BasicText(artist, Modifier.weight(1f, fill = false).then(tap), style = NpArtist.copy(brush = NpLook.sungBrush(title.map { Accent2.softer(it) })), maxLines = 1, overflow = TextOverflow.Ellipsis)
     if (badge) Badge()
@@ -325,13 +321,14 @@ private fun SeekCapsule(t: Track, corner: Dp, withPlay: Boolean, fit: NpControls
     val span = best?.let { NpBits.bestSpan(it.from, it.to, dur) }?.takeIf { Settings.bestPartMarker }
     val jump by rememberUpdatedState(best?.let { b -> { Playback.seek(b.jump) } })
     // Look › Seek bar colour and Seek bar, as in Centred (NpStyleLook)
-    val ink = seekInk(t.art, Settings.seekColor)
+    val ink = seekInk(roomArt(t), Settings.seekColor)
     val ground = LocalPillGround.current() ?: c.bg
-    val thick = if (NpStyleLook.fills(Settings.seekStyle)) remember(ink, ground, c) { NpStyleLook.thick(ink, ground, c) } else null
+    val deepest = if (LocalCanvasHues.current() != null || NpLook.background(Settings.npBackground).sinks) Color.Black else ground // a Canvas's ground drifts anywhere between the two; Gradient and Melt go deeper
+    val thick = if (NpStyleLook.fills(Settings.seekStyle)) remember(ink, ground, deepest, c) { NpStyleLook.thick(ink, ground, c, deepest) } else null
     val rest = thick?.rest?.compositeOver(ground) ?: ground
     val pill = thick?.played?.map { it.compositeOver(rest) }.orEmpty()
-    val bestPlayed = bestInk(t.art, pill.ifEmpty { NpStyleLook.lineNear(ink, B3.FILL.compositeOver(ground), c.text) })
-    val bestRest = if (thick == null) bestPlayed else bestInk(t.art, listOf(rest) + pill, thick.played.first().alpha) // as see-through as the fill: darker than it too
+    val bestPlayed = bestInk(roomArt(t), pill.ifEmpty { NpStyleLook.lineNear(ink, B3.fill(false, ground).compositeOver(ground), c.text) })
+    val bestRest = if (thick == null) bestPlayed else bestInk(roomArt(t), listOf(rest) + pill, thick.played.first().alpha) // as see-through as the fill: darker than it too
     val light = rememberBarLight()
     val lineW = remember { floatArrayOf(0f) } // the song's width, px: the finger moves it one to one
     val bar = rememberBarPosition { lineW[0] }
@@ -342,7 +339,7 @@ private fun SeekCapsule(t: Track, corner: Dp, withPlay: Boolean, fit: NpControls
     val length by rememberUpdatedState(dur)
     val at = shownAt(drag?.let { (it * dur).toLong() } ?: pos, dur, end)
     Box(
-        modifier.clip(Shape2.rounded(corner)).background(thick?.rest ?: B3.FILL)
+        modifier.clip(Shape2.rounded(corner)).background(thick?.rest ?: B3.fill(false, ground))
             .drawBehind {
                 if (thick == null) return@drawBehind
                 val x = NpControls.seekX(f(), size.width, size.height, withPlay)
@@ -444,7 +441,6 @@ private val NEXT_CLEAR = 56.dp // Centred's Up next keeps clear of the times at 
 /** Centred (C3/B3): see [RoomControls]. [wide] (Wide): the same down to the seek bar, then its own row of buttons ([WideRow]). */
 @Composable
 private fun CentredControls(t: Track, w: Float, modifier: Modifier, openPage: (com.wetune.sources.Card) -> Unit, onArtist: (() -> Unit)?, wide: Boolean) {
-    val c = T2.c
     val top = NpControls.titleFit(NpControls.Style.Centred, w)
     val ink = titleInk(t)
     val soft = ink.map { Accent2.softer(it) }
@@ -452,7 +448,7 @@ private fun CentredControls(t: Track, w: Float, modifier: Modifier, openPage: (c
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(top.gap.dp)) {
             Column(Modifier.weight(1f)) {
                 TitleLine(t.title, Type2.title.copy(brush = NpLook.sungBrush(ink)), badge = !top.badgeBelow)
-                Row(Modifier.padding(top = Space2.xs), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.s)) {
+                Row(Modifier.padding(top = Space2.xs).heightIn(min = if (top.badgeBelow) PILL else 0.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.s)) { // as [ArtistLine]
                     // the artist opens the artist's page (YouTube songs)
                     val artistSource = remember { MutableInteractionSource() }
                     Row(
@@ -472,10 +468,10 @@ private fun CentredControls(t: Track, w: Float, modifier: Modifier, openPage: (c
         Spacer(Modifier.height(Space2.l))
         Seek(t, w)
         Spacer(Modifier.height(Space2.l))
-        if (wide) WideRow(t.art, w)
+        if (wide) WideRow(roomArt(t), w)
         else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(TRANSPORT_GAP, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
             GlassCircle(Icons2.Prev, "Previous") { Playback.prev() }
-            BigPlay(t.art)
+            BigPlay(roomArt(t))
             GlassCircle(Icons2.Next, "Next") { Playback.next() }
         }
     }
@@ -487,7 +483,7 @@ private fun CentredControls(t: Track, w: Float, modifier: Modifier, openPage: (c
  */
 @Composable
 private fun WideRow(art: String?, w: Float) {
-    val hues = rememberHues(art)
+    val hues = roomHues(art)
     val fill = easeInk(listOf(remember(hues) { NpLook.mainHue(hues)?.let { Accent2.of(it, Accent2.Role.Pale) } ?: Color.White }))!!.single()
     val corner = NpControls.pill(NpControls.ROW).dp
     val side = Modifier.width(NpControls.wideSide(w).dp).fillMaxHeight()
@@ -502,7 +498,7 @@ private fun WideRow(art: String?, w: Float) {
 /** The 76 Play: the primary fill, the ink on it, a 32 glyph (24 is lost in a circle this big). */
 @Composable
 private fun BigPlay(art: String?) {
-    val main = rememberHues(art)?.let { NpLook.mainHue(it) }?.let { Accent2.of(it, Accent2.Role.Fill) } // the seek bar's hue, not the field's average
+    val main = roomHues(art)?.let { NpLook.mainHue(it) }?.let { Accent2.of(it, Accent2.Role.Fill) } // the seek bar's hue, not the field's average
     val source = remember { MutableInteractionSource() }
     val down = pressedOf(source, null)
     val s = pressScale(down)
@@ -527,7 +523,7 @@ private fun Seek(t: Track, w: Float) {
     val bar = rememberBarPosition { wide }
     val dur = Playback.knownDuration.takeIf { it > 0 } ?: t.durationMs // 0: not known yet
     val best = bestPart(t)
-    val fill = seekInk(t.art, Settings.seekColor) // Look › Seek bar colour
+    val fill = seekInk(roomArt(t), Settings.seekColor) // Look › Seek bar colour
     val span = best?.let { NpBits.bestSpan(it.from, it.to, dur) }?.takeIf { Settings.bestPartMarker }
     val light = rememberBarLight()
     val jump by rememberUpdatedState(best?.let { b -> { Playback.seek(b.jump) } })
@@ -536,7 +532,7 @@ private fun Seek(t: Track, w: Float) {
     val f = { drag ?: songFraction(bar.value, dur) } // read while drawing
     Column(Modifier.fillMaxWidth()) {
         SeekLine(
-            f, drag != null, fill, bestInk(t.art, NpStyleLook.lineNear(fill, LocalPillGround.current() ?: c.bg, c.text)), span, songFraction(Playback.buffered(), dur), light,
+            f, drag != null, fill, bestInk(roomArt(t), NpStyleLook.lineNear(fill, LocalPillGround.current() ?: c.bg, c.text)), span, songFraction(Playback.buffered(), dur), light,
             Modifier.doubleTap { jump?.invoke() }
                 .then(if (best != null) Modifier.semantics { customActions = listOf(CustomAccessibilityAction("Play the best part") { jump?.invoke(); true }) } else Modifier),
             label = seekLabel(shownAt(pos, dur, end), end), onChange = { if (dur > 0) drag = it }, onDone = { drag = null; if (dur > 0) Playback.seek((it * dur).toLong()) },
@@ -654,10 +650,10 @@ internal fun RoomDock(audio: Boolean, live: Boolean, style: NpControls.Style, k:
         val (capX, capW) = NpControls.capsule(style, w, font)
         val still = reducedMotion() // only the fade
         val litIn = animateFloatAsState(if (audio) 1f else 0f, Motion2.glide(), label = "litIn")
-        val segInk = T2.c.fillPressed
+        val segInk = T2.c.fillPressed; val capFill = B3.fill(false)
         // B3's plain white 8 % (56 / 28, no blur, tint or hairline: 2026-12-12, the user's pick), Audio's segment growing in its slot
         Spacer(Modifier.offset(capX.dp).size(capW.dp, RoomGeo.DOCK.dp).drawBehind {
-            if (centred) drawRoundRect(B3.FILL, cornerRadius = CornerRadius(size.height / 2))
+            if (centred) drawRoundRect(capFill, cornerRadius = CornerRadius(size.height / 2))
             val sc = litIn.value
             if (sc > 0f) NpControls.rest(style, w, 1, font = font).let { s ->
                 val sz = Size(s.w.dp.toPx() * sc, s.h.dp.toPx() * sc)
@@ -842,15 +838,17 @@ private fun ToolPill(tool: Tool, fit: ToolFit) {
     }
 }
 
-/** A small dark note on the art (the No-Canvas nudge, the Standby hint), with its icon. */
+/** A small note on the art (the No-Canvas nudge, "Tap for Canvas", the Standby hint), with its icon: "Playing from"'s plain frost, size and type; over a bright cover or Canvas no lighter than its words can stand. */
 @Composable
 internal fun CoverNote(ic: Ic2, text: String, modifier: Modifier = Modifier) {
+    val c = T2.c
+    val r = PlayerDims.NUDGE_H / 2
     Row(
-        modifier.height(PlayerDims.NUDGE_H).background(Dark2.bg.copy(alpha = 0.8f), Shape2.rounded(Shape2.CHIP)).padding(horizontal = Space2.m),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.s),
+        modifier.height(PlayerDims.NUDGE_H).roomGlass(r, neutral = true).noLighter(NOTE_LIGHTEST, r).padding(start = Space2.s, end = Space2.m),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.xs),
     ) {
-        Icon2(ic, Dark2.text, Ctl.TINY)
-        BasicText(text, Modifier.weight(1f, fill = false), style = Type2.label.copy(color = Dark2.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Icon2(ic, c.text2, 14.dp)
+        BasicText(text, Modifier.weight(1f, fill = false), style = Type2.caption.copy(color = c.text, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -861,13 +859,18 @@ private val TRANSPORT_GAP = Space2.xl // Previous · Play · Next, a touch wider
 private val TOOL_H = 40.dp
 internal const val SWITCH_MS = 250 // Lyrics ↔ Queue: the lit circle's slide and the content's
 
-/** HI-RES / LOSSLESS / HQ / SQ by the title: a small pill of plain frost, no cover tint (2026-12-24, the user). */
+/** HI-RES / LOSSLESS / HQ / SQ by the title: a small pill of plain frost (2026-12-24, the user), over a coloured field a lighter one ([NpStyleLook.badge]). */
 @Composable
 internal fun QualityPill(text: String, modifier: Modifier = Modifier) {
     val c = T2.c
+    val bd = LocalRoomBackdrop.current
+    val field = LocalRoomField.current
+    val frost = if (bd == null) modifier.roomGlass(PILL / 2) else modifier.glassPanes(bd, NO_TINT) { size ->
+        listOf(Pane(androidx.compose.ui.geometry.Rect(Offset.Zero, size), size.height / 2, tint = field()?.takeIf { it != Color.Black }?.let(NpStyleLook::badge))) // black: Midnight
+    }
     BasicText(
-        text, modifier.roomGlass(PILL / 2, neutral = true).height(PILL).wrapContentHeight().padding(horizontal = Space2.s),
-        style = Type2.caption.copy(color = c.text2, fontWeight = FontWeight.SemiBold), maxLines = 1,
+        text, frost.height(PILL).wrapContentHeight().padding(horizontal = Space2.s),
+        style = Type2.caption.copy(color = c.text, fontWeight = FontWeight.SemiBold), maxLines = 1,
     )
 }
 
@@ -886,13 +889,17 @@ private fun GlassCircle(ic: Ic2, label: String, onClick: () -> Unit) {
 
 /**
  * B3 · Neutral 8 % fill (board, 2026-12-12, the user's pick): Previous / Next, the Like · More capsule and the resting room
- * capsule are plain white at 8 %, no blur, no cover tint, no hairline; pressed ~14 %. Play keeps its solid primary fill.
+ * capsule are plain white at 8 %, see-through (2026-12-29, the user: never opaque), no blur, no cover tint, no hairline; pressed ~14 %. Play keeps its solid primary fill.
  */
 internal object B3 {
     val FILL = Color.White.copy(alpha = 0.08f)
     val PRESSED = Color.White.copy(alpha = 0.14f)
     val OVER = Color.White.copy(alpha = 0.065f) // a pressed cell inside an 8 % capsule: 8 % + 6.5 % over it ≈ 14 %
-    fun fill(pressed: Boolean) = if (pressed) PRESSED else FILL
+    /** On a vivid [ground] a little more white, or the button couldn't be seen on it. */
+    fun fill(pressed: Boolean, ground: Color): Color = FILL.shows(ground, 1.1f).let { if (pressed) it.copy(alpha = it.alpha + PRESSED.alpha - FILL.alpha) else it }
+
+    @Composable
+    fun fill(pressed: Boolean): Color { val on = LocalPillGround.current() ?: T2.c.bg; return remember(pressed, on) { fill(pressed, on) } }
 }
 
 /** A cell inside a B3 capsule: its own ~14 % circle while [source] is pressed. */

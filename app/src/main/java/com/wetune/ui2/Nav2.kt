@@ -25,8 +25,8 @@ sealed interface Route2 {
      * cover grows from there into the header and Back shrinks it home (CoverThread.kt). [fromPlayer]: opened from Now Playing, not the page under it.
      */
     data class Collection(val card: com.wetune.sources.Card, val origin: Origin? = null) : Route2 { override val key get() = "col:${card.browseId}"; var fromPlayer = false }
-    /** A Home section's "See all": its songs and / or albums, playlists, artists as one page. */
-    data class Shelf(val title: String, val tracks: List<com.wetune.sources.Track>, val cards: List<com.wetune.sources.Card>) : Route2 { override val key get() = "shelf:$title:${tracks.size}:${cards.size}" }
+    /** A Home section's "See all": its songs and / or albums, playlists, artists as one page. [artist]: an artist page's songs or videos. */
+    data class Shelf(val title: String, val tracks: List<com.wetune.sources.Track>, val cards: List<com.wetune.sources.Card>, val artist: Boolean = false) : Route2 { override val key get() = "shelf:$title:${tracks.size}:${cards.size}" }
     /** A mood or genre (Home's chips, Search's tiles): its own feed, laid out like Home. [art]: the cover the tapped tile showed, the page's top keeps it. */
     data class Mood(val chip: com.wetune.youtube.YouTube.Chip) : Route2 { override val key get() = "mood:${chip.browseId}:${chip.params}" }
     /** Search's "Moods and genres" See all: every mood and genre YouTube Music offers. */
@@ -47,8 +47,14 @@ sealed interface Route2 {
 /** A settings page: plain text on the page colour, nothing for the glass to show through. */
 val Route2.plain: Boolean get() = this is Route2.Group && id in setOf("look", "playback", "account", "storage", "about")
 
+/** Its title is the title bar's, always there; the other pushed pages have theirs on their picture. */
+val Route2.barTitle: Boolean get() = plain || this is Route2.Month || this is Route2.Year || this == Route2.Login || this == Route2.SpotifyLogin
+
 /** Dark in either theme: the cover-coloured collection pages, and the picture to share. */
 val Route2.alwaysDark: Boolean get() = this is Route2.Collection || this is Route2.Share
+
+/** Its whole page is a field in its cover's (or mood's) colour ([pageTint]): its secondary buttons and cards are a light layer over that ([LocalPageField]). */
+val Route2.coverField: Boolean get() = this is Route2.Collection || this is Route2.Shelf || this is Route2.Mood || this is Route2.Group && !plain
 
 /**
  * One back stack per tab, so switching tabs keeps each where it was. Plain state, so it's unit-tested.

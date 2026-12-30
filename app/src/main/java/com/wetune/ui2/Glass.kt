@@ -57,6 +57,7 @@ object Glass2 {
     const val PLAIN_ALPHA = 0.92f // over a plain page the frost takes the Raised colour, so the shape still shows
     const val PLAIN_COVER_ALPHA = 0.62f // over a plain page with a cover tint: the tint, stronger (2026-12-11, never the neutral grey)
     const val TINT_ALPHA = 0.42f // the frost's tint over the blur (2026-12-11, the user: less dark, the cover's colour; was 0.62 smoke)
+    const val TINT_ALPHA_GREY = 0.62f // on a white cover's page (2026-12-30: with less the dock and the mini player hardly stood out)
     const val TINT_ALPHA_LIGHT = 0.58f // on a light base the cover tint needs more of itself to show (2026-12-11, the user: it went missing)
     const val FADE_TINT = 0.2f // the status-bar blur's light cover wash
     const val FADE_SOLID = 0.5f // ≤ API 30: the status-bar fade is this much tint, no blur
@@ -67,7 +68,6 @@ object Glass2 {
     fun smallRadius(blurPx: Float, k: Float): Float = (((0.57735f * blurPx + 0.5f) / k - 0.5f) / 0.57735f).coerceAtLeast(0.1f)
 
     val FROST = Build.VERSION.SDK_INT >= 31
-    val LENS = false // the liquid-glass lens is gone; kept so older callers still compile
 
     /** Bumped when something under the glass changed without a scroll (an image arrived): the shell's glass follows for a moment. */
     var changes by mutableIntStateOf(0)
@@ -128,10 +128,10 @@ fun rememberBackdrop(plain: Float = 0f): Backdrop {
  */
 val LocalGround = androidx.compose.runtime.staticCompositionLocalOf<Backdrop?> { null }
 
-/** The frost's tint over the blur. Over a [plain] page it rises so the shape shows: the [cover]'s colour stronger when there is one (never the grey). Pure, so it's tested. */
+/** The frost's tint over the blur. Over a [plain] page it rises so the shape shows: the [cover]'s colour stronger when there is one (never the grey). A white or light grey cover's page is the least bright of all, so there the frost keeps a little more of its own ([Glass2.TINT_ALPHA_GREY]). Pure, so it's tested. */
 internal fun frostTint(c: Colors2, tint: androidx.compose.ui.graphics.Color?, plain: Float): androidx.compose.ui.graphics.Color {
     val cover = Tint.calm(tint, c.frost) // a hint of the cover, not its colour (2026-12-24)
-    val ta = if (c.dark) Glass2.TINT_ALPHA else Glass2.TINT_ALPHA_LIGHT
+    val ta = if (!c.dark) Glass2.TINT_ALPHA_LIGHT else Glass2.TINT_ALPHA + (Glass2.TINT_ALPHA_GREY - Glass2.TINT_ALPHA) * (if (tint == null) 0f else Accent2.lightGrey(tint))
     return cover?.let { it.copy(alpha = ta + (Glass2.PLAIN_COVER_ALPHA - ta).coerceAtLeast(0f) * plain) }
         ?: lerp(c.frost.copy(alpha = Glass2.TINT_ALPHA), c.raised.copy(alpha = Glass2.PLAIN_ALPHA), plain)
 }
@@ -180,8 +180,8 @@ fun calmFrostTint(): () -> androidx.compose.ui.graphics.Color? {
 
 internal const val CALM_TINT = 0.5f
 
-/** One pane in a [glassPanes] group: [rect] and [corner] in the element's px, [alpha] its fade; [seg] a selected segment (the current tab). */
-class Pane(val rect: Rect, val corner: Float, val alpha: Float = 1f, val seg: Rect? = null, val segCorner: Float = 0f)
+/** One pane in a [glassPanes] group: [rect] and [corner] in the element's px, [alpha] its fade; [seg] a selected segment (the current tab); [tint] laid over the blur as it is, null the group's. */
+class Pane(val rect: Rect, val corner: Float, val alpha: Float = 1f, val seg: Rect? = null, val segCorner: Float = 0f, val tint: androidx.compose.ui.graphics.Color? = null)
 
 /**
  * One piece of frosted glass behind this element's content. [corner] in dp (capsule = height/2).
@@ -225,7 +225,7 @@ fun Modifier.glassPanes(bd: Backdrop, tint: (() -> androidx.compose.ui.graphics.
             path.reset()
             path.addRoundRect(RoundRect(p.rect, CornerRadius(p.corner)))
             if (f != null) clipPath(path) { drawFrost(f, o) }
-            drawRoundRect(tint, p.rect.topLeft, p.rect.size, CornerRadius(p.corner))
+            drawRoundRect(p.tint ?: tint, p.rect.topLeft, p.rect.size, CornerRadius(p.corner))
             p.seg?.let { s -> drawRoundRect(c.fillPressed, s.topLeft, s.size, CornerRadius(p.segCorner)) }
             hairline(c.separator, p.rect, p.corner)
             if (faded) drawIntoCanvas { it.restore() }

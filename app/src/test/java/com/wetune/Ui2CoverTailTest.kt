@@ -3,6 +3,9 @@ package com.wetune
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.toArgb
+import com.wetune.ui.CoverTone
+import com.wetune.ui.contrast
+import com.wetune.ui2.Accent2
 import com.wetune.ui2.Dark2
 import com.wetune.ui2.kit.CanvasFoot
 import com.wetune.ui2.kit.CoverLayer
@@ -11,6 +14,7 @@ import com.wetune.ui2.kit.CoverStack
 import com.wetune.ui2.kit.CoverTail
 import com.wetune.ui2.kit.EntryLook
 import com.wetune.ui2.kit.FootArt
+import com.wetune.ui2.kit.HazeMath
 import com.wetune.ui2.kit.Mesh
 import com.wetune.ui2.kit.alone
 import com.wetune.ui2.np.NpLook
@@ -33,15 +37,16 @@ class Ui2CoverTailTest {
     private val noise = java.util.Random(3)
     private val busy = IntArray(w * w) { 0xFF000000.toInt() or noise.nextInt(0x1000000) }
 
-    // Centred, Capsule and Split's controls (about), the lyric slot closed and open, on ordinary, narrow, short and big screens
-    private val rooms = listOf(328f, 262f, 254f).flatMap { p -> listOf(0f, 23f).flatMap { l -> listOf(480f to 1067f, 411f to 914f, 360f to 800f, 360f to 640f, 800f to 1280f).map { (w, h) -> { edge: Boolean -> RoomGeo(w, h, 32f, 24f, 0f, 0f, p, 56f, l, edge = edge) } } } }
+    // Centred, Wide, Capsule and Split's controls (about), the lyric slot closed, open and with its English, on ordinary, narrow, short and big screens
+    private val rooms = listOf(328f, 316f, 262f, 254f).flatMap { p -> listOf(0f, 23f, 57f).flatMap { l -> listOf(501f to 1113f, 480f to 1067f, 411f to 914f, 360f to 800f, 360f to 640f, 800f to 1280f).map { (w, h) -> { edge: Boolean -> RoomGeo(w, h, 32f, 24f, 0f, 0f, p, 56f, l, edge = edge) } } } }
 
-    @Test fun fullWidthIsEdgeToEdgesFrame() {
+    @Test fun fullWidthEndsRightOverTheText() {
         for (r in rooms) {
             val e = r(true); val f = r(false)
             assertTrue(f.foot && !f.edge && e.edge && !e.foot)
-            assertEquals(e.cover, f.cover); assertEquals(e.art, f.art); assertEquals(e.image, f.image)
-            assertEquals(f.textTop - RoomGeo.GUTTER, f.art.bottom, 0.01f)
+            assertEquals(f.textTop - RoomGeo.FOOT_GAP, f.art.bottom, 0.01f); assertEquals(e.textTop - RoomGeo.GUTTER, e.art.bottom, 0.01f) // Edge to edge stays clear
+            assertEquals(f.art, f.cover); assertEquals(f.art.top, e.art.top, 0f); assertEquals(f.art.width, e.art.width, 0f)
+            assertTrue(f.w / f.image.width >= e.w / e.image.width - if (f.w == 501f) 0.016f else 0.034f) // the closer foot costs the sides next to nothing
         }
         assertFalse(RoomGeo(1067f, 480f, 32f, 0f, 0f, 0f, 262f, 56f, 0f).foot) // sideways: as it was
         assertTrue(NpLook.footed("full")); assertFalse(NpLook.footed("square")); assertFalse(NpLook.footed("edge"))
@@ -57,11 +62,11 @@ class Ui2CoverTailTest {
     private fun flat(c: (Int) -> Int) = IntArray(w * w, c)
     private fun row(top: Int, foot: Int) = flat { Mesh.mix(top, foot, (it / w) / (w - 1f)) } // a smooth cover, its light going evenly to its foot
     private val smooth = listOf(
-        flat { 0xFFFFFFFF.toInt() }, flat { 0xFFFF486A.toInt() }, row(0xFF6A4A7A.toInt(), 0xFFFF4A6E.toInt()), row(0xFFFFFFFF.toInt(), 0xFF404040.toInt()), row(0xFF202830.toInt(), 0xFFFFEE88.toInt()),
+        flat { 0xFFFFFFFF.toInt() }, flat { 0xFF000000.toInt() }, flat { 0xFFFF486A.toInt() }, row(0xFF6A4A7A.toInt(), 0xFFFF4A6E.toInt()), row(0xFFFFFFFF.toInt(), 0xFF404040.toInt()), row(0xFF202830.toInt(), 0xFFFFEE88.toInt()),
     )
     private val split = flat { if (it % w < w / 2) 0xFFFFFFFF.toInt() else 0xFF101010.toInt() } // one sharp line down to the edge: busy enough to soften
     private val covers = smooth + listOf(
-        flat { 0xFFFFEE00.toInt() }, flat { 0xFF000000.toInt() }, flat { 0xFF00FFCC.toInt() }, split,
+        flat { 0xFFFFEE00.toInt() }, flat { 0xFF00FFCC.toInt() }, split,
         busy, flat { if ((it / w / 8 + it % w / 8) % 2 == 0) 0xFFFFFFFF.toInt() else 0xFF000000.toInt() }, // a chequered one: white squares right down to the edge
     )
     private val lens = listOf(CoverTail.EXT, CoverTail.EXT_BLACK)
@@ -76,9 +81,9 @@ class Ui2CoverTailTest {
 
     /** The whole point (2026-12-17, the user): nobody can say where the cover ends. Row to row, its light and how fast that changes go on over the edge as anywhere in the ramp. */
     @Test fun noEdgeWhereTheCoverEnds() {
-        for ((n, src) in smooth.withIndex()) for (len in lens) {
-            val f = CoverTail.room(src, w, w, len)
-            val px = seen(src, f, if (len == CoverTail.EXT) 0xFF2A1620.toInt() else 0xFF000000.toInt())
+        for ((n, src) in smooth.withIndex()) for ((page, flow) in listOf(null to null, foot(src) to null, null to flowing(src))) {
+            val f = CoverTail.room(src, w, w, if (flow != null) CoverTail.EXT_OWN else if (page == null) CoverTail.EXT_BLACK else CoverTail.EXT, field = page, flow = flow)
+            val px = seen(src, f, if (flow != null) flow[2] else (page ?: Color.Black).toArgb())
             val l = (0 until f.rows).map { light(px, it) }
             val step = l.zipWithNext { a, b -> b - a } // the slope; step[i]: from row i to i + 1
             val bend = step.zipWithNext { a, b -> abs(b - a) }
@@ -86,6 +91,79 @@ class Ui2CoverTailTest {
             val rest = (0 until f.over - 12) + (f.over + 12 until bend.size)
             assertTrue("$n: a step", edge.maxOf { abs(step[it]) } <= (0 until f.over - 12).maxOf { abs(step[it]) } * 1.05f + 0.001f)
             assertTrue("$n: a bend", edge.maxOf { bend[it] } <= rest.maxOf { bend[it] } + 0.002f)
+        }
+    }
+
+    private fun flowing(src: IntArray) = Mesh.flowing(CoverTone.hues(src, CoverTone.foot(src, w, w)), Mesh.palette(src, w, w), src)
+    private fun foot(src: IntArray) = Accent2.field(CoverTone.foot(src, w, w), dark = true)
+
+    /** Into the page's colour (2026-12-29, the user: as on the album's and artist's page): the same one, reached under the title, and no line where the cover ends. */
+    @Test fun itEndsInTheAlbumPagesColour() {
+        for ((n, src) in covers.withIndex()) {
+            val page = foot(src); val f = CoverTail.room(src, w, w, field = page)
+            val px = seen(src, f, page.toArgb())
+            for (i in (f.over + (CoverTail.DEEP * w).toInt() + 1) * w until px.size step 5) for (k in listOf(0, 8, 16)) assertEquals("$n", (page.toArgb() shr k and 0xFF).toFloat(), (px[i] shr k and 0xFF).toFloat(), 2f)
+            if (src in smooth) for (x in 0 until w step 7) for (k in listOf(0, 8, 16)) assertTrue("$n: a line", abs((px[(f.over - 1) * w + x] shr k and 0xFF) - (px[f.over * w + x] shr k and 0xFF)) <= 8)
+            val c = NpLook.inks(Dark2, page) // the lyric line and the words under it
+            for (i in (f.over + (CoverTail.INK * w).roundToInt()) * w until px.size step 5) { val on = Color(px[i])
+                assertTrue("$n", contrast(c.text, on) >= 4.4f && contrast(c.text2.compositeOver(on), on) >= 4.4f) }
+        }
+    }
+
+    /** Over Colour flow (2026-12-29, the user: the cover's foot stayed one colour whatever the choice): into the flow's colours, no line and the text reading. */
+    @Test fun itMeltsIntoTheFlow() {
+        for ((n, src) in covers.withIndex()) for (s in listOf(w, CoverTail.SMALL)) {
+            val pic = if (s == w) src else IntArray(s * s) { src[(it / s * 3 + 1) * w + it % s * 3 + 1] }
+            val f = CoverTail.room(pic, s, s, CoverTail.EXT_OWN, flow = flowing(src)); val on = HazeMath.LIGHTEST; val c = NpLook.inks(Dark2, on)
+            for (y in f.over + (CoverTail.TEXT * s).roundToInt() + 1 until f.rows step 5) for (x in 0 until s step 7) { val p = Color(f.px[y * s + x]).compositeOver(on)
+                assertTrue("$n $y ${contrast(c.text2.compositeOver(p), p)}", contrast(c.text, p) >= 4.5f && contrast(c.text2.compositeOver(p), p) >= 4.4f) }
+            if (src in smooth && s == w) for (x in 0 until w step 7) for (k in listOf(0, 8, 16)) {
+                val q = f.px[(f.over - 1) * w + x]; val a = q.ushr(24) / 255f
+                assertEquals("$n: a line", (src[(w - 1) * w + x] shr k and 0xFF) * (1f - a) + (q shr k and 0xFF) * a, (f.px[f.over * w + x] shr k and 0xFF).toFloat(), 8f)
+            }
+        }
+        fun id(bg: NpLook.Background) = com.wetune.ui2.kit.RoomFoot(1f, bg == NpLook.Background.Black, flow = bg == NpLook.Background.Flow, melt = bg == NpLook.Background.Melt).id // kept apart, or a change would show the old one
+        assertEquals(4, NpLook.Background.entries.map(::id).distinct().size) // Gradient starts as Cover colour: the same surface
+    }
+
+    /** The open pages' ground is Cover colour's whatever is chosen, so the cover over the lyrics melts into that one (2026-12-30: a dark band under it over Colour flow). */
+    @Test fun theOpenPagesCoverMeltsIntoTheirGround() {
+        fun spec(bg: NpLook.Background, tall: Float) = com.wetune.ui2.kit.RoomFoot(1f, bg == NpLook.Background.Black, tall, bg == NpLook.Background.Flow, bg == NpLook.Background.Melt)
+        val page1 = com.wetune.ui2.kit.RoomFoot(1f, black = false)
+        for (bg in NpLook.Background.entries) {
+            val s = spec(bg, 1.5f)
+            if (bg.own) assertEquals(page1, s.open) else assertTrue(s.open === s) // into the page's colour, or Midnight's black
+            assertTrue(spec(bg, 0f).let { it.open === it }) // no tall one: the plain cover's is the resting one too
+        }
+        // on that ground, all the page's colour from the cover's foot, nothing under the ramp is darker than the page: no band
+        for (src in smooth) {
+            val page = foot(src); val px = seen(src, CoverTail.room(src, w, w, page1.len, field = page), page.toArgb())
+            val over = px.size / w - (page1.len * w).roundToInt(); val from = Mesh.lab(src[(w - 1) * w])[0]; val to = Mesh.lab(page.toArgb())[0]
+            for (y in over until px.size / w) assertTrue(light(px, y) >= minOf(from, to) - 0.02f)
+        }
+    }
+
+    /** A nearly black foot whose channels stray by a few levels (2026-12-29, the user: hard grey, red and green stripes under it): no hue comes of it, and no column steps away from its neighbour. */
+    @Test fun aBlackFootsNoiseMakesNoStripes() {
+        val r = java.util.Random(5)
+        val black = flat { val v = 3 + (it % w) * 4 / w; val ch = { v + r.nextInt(5) - 2 }; (0xFF shl 24) or (ch() shl 16) or (ch() shl 8) or ch() }
+        for (s in listOf(w, CoverTail.SMALL)) {
+            val f = CoverTail.room(if (s == w) black else IntArray(s * s) { black[(it / s * 3 + 1) * w + it % s * 3 + 1] }, s, s, CoverTail.EXT_OWN, flow = flowing(black))
+            for (y in f.over + s / 10 until f.rows - 2 step 3) for (x in 0 until s) {
+                val p = f.px[y * s + x]; val c = listOf(16, 8, 0).map { p shr it and 0xFF }
+                assertTrue("$x $y ${Integer.toHexString(p)}", c.max() - c.min() <= 3)
+                if (x > 0) for (k in listOf(16, 8, 0)) assertTrue("$x $y: a step", abs((p shr k and 0xFF) - (f.px[y * s + x - 1] shr k and 0xFF)) <= 2)
+            }
+        }
+    }
+
+    /** The room's secondary buttons: a lighter step of the field, their icons and words reading on it, and the field told apart from them. */
+    @Test fun itsButtonsAreALighterStep() {
+        for (h in 0 until 360 step 15) for (s in listOf(0f, 0.3f, 1f)) {
+            val page = Accent2.field(Color.hsl(h.toFloat(), s, 0.5f).toArgb(), dark = true)
+            for (down in listOf(false, true)) { val b = com.wetune.ui2.np.B3.fill(down, page).compositeOver(page)
+                assertTrue("$h $s", contrast(b, page) >= 1.1f && Mesh.lab(b.toArgb())[0] > Mesh.lab(page.toArgb())[0])
+                contrast(NpLook.inks(Dark2, page).text, b).let { assertTrue("$h $s $down $it", it >= if (down) 3.4f else 3.8f) } }
         }
     }
 
@@ -169,7 +247,7 @@ class Ui2CoverTailTest {
     }
 
     @Test fun theTextStartsWhereItReads() {
-        for (r in rooms) r(false).let { g -> assertTrue(CoverTail.TEXT * g.image.width <= RoomGeo.GUTTER + 5f) } // its letters start 5 dp into their line
+        for (r in rooms) r(false).let { g -> assertTrue(CoverTail.TEXT * g.image.width <= RoomGeo.FOOT_GAP + 5f) } // its letters start 5 dp into their line
     }
 
     @Test fun theEdgesColoursStayApartLeftToRight() {
@@ -192,17 +270,10 @@ class Ui2CoverTailTest {
         }
     }
 
-    @Test fun aCanvasFillsTheMiddleAndItsSidesCarryOn() {
-        val px = CoverTail.widen(intArrayOf(1, 2, 3, 4), 2, 2, w)
-        assertEquals(w * 2, px.size)
-        assertEquals(listOf(1, 1, 2, 2), listOf(px[0], px[w / 2 - 1], px[w / 2], px[w - 1]))
-        assertEquals(3, px[w])
-    }
-
     /** Under a Canvas the blurred copy has wholly taken over by the edge, so the two can't part there as the video moves. */
     @Test fun aCanvasMeetsItsCopyAboveTheEdge() {
         val s = CoverTail.SMALL
-        val f = CoverTail.room(IntArray(s * s) { 0xFFCC5040.toInt() }, s, s, blend = CoverTail.CANVAS_BLEND)
+        val f = CoverTail.through(IntArray(64 * 90) { 0xFFCC5040.toInt() }, 64, 90, 1f, 0f, 0.6f) // one that ends with the frame
         assertTrue((0 until s).all { f.px[(f.over - 1) * s + it] ushr 24 >= 250 })
         val a = (0 until f.over).map { f.px[it * s + 5] ushr 24 }
         assertTrue(a.zipWithNext().all { (p, q) -> q - p in -1..60 })
@@ -210,8 +281,7 @@ class Ui2CoverTailTest {
 
     /** Added up without a layer of its own the surface glowed over the picture, several times a second (2026-12-17, the user): only a single one, whole, goes without. */
     @Test fun onlyOneSurfaceAloneNeedsNoLayer() {
-        assertTrue(alone(1, 0, 0f)); assertTrue(alone(1, 1, 0f)); assertTrue(alone(1, 1, 1f)); assertTrue(alone(2, 1, 1f))
-        for ((f, c, by) in listOf(Triple(2, 0, 0f), Triple(1, 2, 1f), Triple(1, 1, 0.5f), Triple(1, 1, 0.9995f), Triple(1, 1, 0.0005f))) assertFalse("$f $c $by", alone(f, c, by))
+        assertTrue(alone(1)); assertFalse(alone(0)); assertFalse(alone(2))
     }
 
     /** One Canvas surface melts into the next: whatever comes when, what shows never jumps. */
@@ -229,13 +299,6 @@ class Ui2CoverTailTest {
             last = now
         }
         scope.coroutineContext[Job]?.cancel()
-    }
-
-    @Test fun aCanvasStaysAsDeepAsItEverWas() {
-        val s = CoverTail.SMALL; val dark = IntArray(s * s) { 0xFF181818.toInt() }
-        val bright = CoverTail.room(IntArray(s * s) { 0xFFF0F0F0.toInt() }, s, s, blend = CoverTail.CANVAS_BLEND)
-        assertTrue(CoverTail.room(dark, s, s, blend = CoverTail.CANVAS_BLEND).deep < bright.deep)
-        assertEquals(bright.deep, CoverTail.room(dark, s, s, blend = CoverTail.CANVAS_BLEND, least = bright.deep).deep, 0f)
     }
 
     /** The pill's words are judged on what lies behind it: this surface, not the bare background. */

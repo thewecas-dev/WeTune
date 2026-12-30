@@ -3,6 +3,7 @@ package com.wetune.ui2
 import android.os.SystemClock
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.updateTransition
@@ -14,11 +15,13 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -26,7 +29,6 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.IntOffset
@@ -203,7 +205,9 @@ internal fun Shell(onCorner: () -> Unit) {
     val open: (com.wetune.sources.Card, Origin?) -> Unit = { card, origin ->
         ShellLists.remove(Route2.Collection(card).key)
         if (!card.browseId.startsWith(IMPORT)) com.wetune.Settings.addRecent(card)
-        thread.open(card.browseId, origin, card.art); nav.push(Route2.Collection(card, origin).also { it.fromPlayer = room.p > 0f }) // Now Playing is still closing then
+        val page = Route2.Collection(card, origin).also { it.fromPlayer = room.p > 0f } // Now Playing is still closing then
+        if (nav.route.key != page.key) thread.open(page) // a second tap: that page is already there, or on its way
+        nav.push(page)
     }
     val d = LocalDensity.current
     val focus = LocalFocusManager.current
@@ -216,7 +220,8 @@ internal fun Shell(onCorner: () -> Unit) {
     LaunchedEffect(nav.reselect) { if (nav.reselect > 0) { shell.merge = BarMerge.State(); lists[nav.route.key]?.animateScrollToItem(0) } }
     // the glass follows any list change (scrolls, programmatic ones, rows arriving), an image arriving and the song changing
     LaunchedEffect(Unit) { snapshotFlow { listFor(nav.route.key).layoutInfo }.collect { glass.wake(300) } }
-    LaunchedEffect(Unit) { snapshotFlow { Glass2.changes to Playback.current }.collect { glass.wake(400) } }
+    // (not while Now Playing covers it all: its queue's covers arriving re-blurred the hidden page; uncovered, it catches up)
+    LaunchedEffect(Unit) { snapshotFlow { Triple(Glass2.changes, Playback.current, room.p >= 1f && room.seen >= 1f) }.collect { if (!it.third) glass.wake(400) } }
     // a drag or fling that ends at an edge moves no layout (only the overscroll stretch): keep the glass following while
     // the list is touched or flung, and through the stretch's settle after
     LaunchedEffect(Unit) {
@@ -285,9 +290,11 @@ internal fun Shell(onCorner: () -> Unit) {
     // the frost's colour, one rule for every frosted thing (2026-12-11, the user): a page with its own cover (album, artist,
     // playlist, shelf, mood) and Now Playing take that cover's; Home, Library, Search, settings… the song playing; nothing
     // loaded, the neutral frost. Sheets about something take their subject's (SheetHost)
-    // the song's tint is its cover's average colour (the T4 backdrop's 64 px copy, 2026-12-12), the page tone till that's known
-    val songHaze = com.wetune.ui2.kit.rememberHaze(Playback.current?.art)
-    val songTint = rememberSongTint(Playback.current?.art, songHaze)
+    com.wetune.ui2.kit.rememberHaze(Playback.current?.art).let { h -> // Now Playing's backdrop, ready before it opens
+        val ctx = androidx.compose.ui.platform.LocalContext.current; val melts = com.wetune.ui2.kit.Melts.on
+        LaunchedEffect(h, melts) { if (melts && h != null) com.wetune.ui2.kit.Melts.load(ctx, h) }
+    }
+    val songTint = rememberPageTint(Playback.current?.art)
     val pageTint = if (room.open) songTint else Chrome2.tint[nav.route.key] ?: songTint
     val frostState = androidx.compose.animation.animateColorAsState(pageTint ?: c.frost.copy(alpha = 1f), Motion2.fade(), label = "frost")
     val frost = remember(frostState) { { frostState.value } } // read at draw time: the colour animates without recomposing
@@ -313,9 +320,9 @@ internal fun Shell(onCorner: () -> Unit) {
                         transitionSpec = { pageMove(reduced, nav) }, // phase 6: shared with the title bar
                     ) { r ->
                         // playlist, album and artist pages are the cover-coloured dark look in either theme (2026-12-11, the user)
-                        CompositionLocalProvider(LocalThreadPage provides r.key) { Theme2(dark = if (r.alwaysDark) true else null) {
+                        CompositionLocalProvider(LocalThreadPage provides r.key) { Theme2(dark = if (r.alwaysDark) true else null) { OnField(r) {
                             Box(Modifier.fillMaxSize()) {
-                                // pages without their own cover art: the song's cover, blurred, at the top (theirs paint over it anyway)
+                                // pages without their own cover art: the colour of the song's cover at the top (theirs paint over it anyway)
                                 val art = if (r is Route2.Month || r is Route2.Year || r is Route2.Ten) Chrome2.wash[r.key] else song?.art
                                 val washed = Settings.bgWash && !r.alwaysDark && r !is Route2.Mood && !(r is Route2.Group && !r.plain) && r != Route2.Login && r != Route2.SpotifyLogin && art != null // Look › Colour wash
                                 val ground = if (r.plain) rememberGround() else null // its tabs' frost looks through it
@@ -323,10 +330,10 @@ internal fun Shell(onCorner: () -> Unit) {
                                 // phase 6: the real screens (Routes2.kt)
                                 CompositionLocalProvider(LocalGround provides ground) { ShellPage(r, pageCtx()) }
                             }
-                        } }
+                        } } }
                     }
                     // the tile → header cover: above the pages, under the title bar and the bottom row
-                    OpenOverlay(thread)
+                    OpenOverlay(thread, nav.route.key)
                 }
                 // the top: the page fades out under the status bar (Home scrolled, board 3). Same on every page: at its top a
                 // page keeps its wash or photo bare behind the status bar until it scrolls (2026-12-24, the user: the tabs' strip
@@ -347,7 +354,7 @@ internal fun Shell(onCorner: () -> Unit) {
                     if (title != null && Chrome2.hidden[r.key] != true) {
                         val l = listFor(r.key)
                         val scrolled by remember(l) { derivedStateOf { Chrome2.titleUnder[r.key] ?: (l.firstVisibleItemIndex > 0 || l.firstVisibleItemScrollOffset > 0) } }
-                        Theme2(dark = if (r.alwaysDark) true else null) { TitleBar(bd, title, scrolled, Modifier.padding(top = top + Space2.s), onBack = { nav.back() }, onMore = Chrome2.more[r.key]) }
+                        Theme2(dark = if (r.alwaysDark) true else null) { OnField(r) { TitleBar(bd, title, scrolled, Modifier.padding(top = top + Space2.s), fixed = r.barTitle, onBack = { nav.back() }, onMore = Chrome2.more[r.key]) } }
                     } else if (r == Route2.Root(Tab2.Search)) SearchChrome(bd, shell, listFor(r.key), top)
                     else if (r == Route2.Root(Tab2.Home)) HomeChrome(bd, listFor(r.key), top) { pageCtx().showYou() }
                     else if (r == Route2.Root(Tab2.Library)) LibraryChrome(bd, listFor(r.key), top)
@@ -408,6 +415,24 @@ internal fun Shell(onCorner: () -> Unit) {
     LaunchedEffect(news) { if (news != null && Updates.available == null) sheets.show { WhatsNewSheet() } }
 }
 
+/**
+ * [content] knows the colour page [r] sits on, when that is its cover's ([LocalPageField]); and has inks that read there; the page colour till it's known. A cover's known colour is
+ * there from the first frame, on the buttons too: a collection's frost is its own, not the shell's, which is still fading from the song's.
+ */
+@Composable
+private fun OnField(r: Route2, content: @Composable () -> Unit) {
+    val cover = when (r) { is Route2.Collection -> PlaylistCovers.of(r.card.browseId) ?: r.card.art; is Route2.Shelf -> r.tracks.firstOrNull()?.art ?: r.cards.firstOrNull()?.art; else -> null }
+    val field = if (r.coverField) Chrome2.tint[r.key] ?: rememberFootTint(cover) else null
+    val c = T2.c
+    val frost = animateColorAsState(field ?: c.frost.copy(alpha = 1f), Motion2.fade(), label = "pageFrost")
+    val own = remember(frost) { { frost.value } }
+    CompositionLocalProvider(
+        LocalPageField provides if (r.coverField) field ?: c.bg else null,
+        LocalColors2 provides remember(c, field) { field?.let { com.wetune.ui2.np.NpLook.inks(c, it) } ?: c },
+        LocalFrostTint provides if (r is Route2.Collection || r is Route2.Shelf) own else LocalFrostTint.current, content = content,
+    )
+}
+
 /** A page's ground recorded for the frost in the page ([LocalGround]); it redraws as the shell's glass does when a cover arrives or the song changes. */
 @Composable
 private fun rememberGround(): Backdrop {
@@ -444,32 +469,27 @@ private fun SearchChrome(bd: Backdrop, shell: ShellState, l: LazyListState, top:
     }
 
 /**
- * A page without its own cover art (Home's feed, Library, Search, settings…): the active cover (the song
- * playing) as a big, heavily blurred, dimmed field at the top, fading into the page colour (2026-12-11, the user, ref 33).
- * Drawn at 1/[WASH_SCALE] size, blurred there by one RenderEffect and scaled up; the page's scroll only moves that cached
- * layer ([washTop], draw phase), so it rides up and away with the page's top and never re-blurs (2026-12-24, the user: it
- * stuck to the top). Below API 31 (no blur): the cover's tint, fading the same way.
+ * A page without its own cover art (Home's feed, Library, Search, settings…): a faint hint of the active cover's hue (the song
+ * playing; [washAt]; 2026-12-29, the user: not the picture itself) at the top, fading into the page
+ * colour (2026-12-11, the user, ref 33). The page's scroll only moves it ([washTop], draw phase), so it rides up and away with the
+ * page's top (2026-12-24, the user: it stuck to the top).
  */
 @Composable
 private fun CoverWash(art: String?, modifier: Modifier = Modifier) {
     val c = T2.c
-    val tint = rememberPageTint(art)
-    if (art == null) return
-    Box(modifier.fillMaxWidth().height(WASH_H)) {
-        if (Glass2.FROST) ArtImage(
-            art,
-            Modifier.matchParentSize()
-                .layout { m, cs ->
-                    val p = m.measure(androidx.compose.ui.unit.Constraints.fixed(cs.maxWidth / WASH_SCALE, cs.maxHeight / WASH_SCALE))
-                    layout(cs.maxWidth, cs.maxHeight) {
-                        p.placeWithLayer(0, 0) { scaleX = WASH_SCALE.toFloat(); scaleY = WASH_SCALE.toFloat(); transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0f) }
-                    }
-                }
-                .graphicsLayer { clip = true; renderEffect = washEffect(WASH_BLUR.toPx()) },
-            0.dp, size = WASH_ART, note = false,
-        ) else if (tint != null) Box(Modifier.matchParentSize().background(tint))
-        Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to c.bg.copy(alpha = WASH_DIM), 1f to c.bg)))
-    }
+    val top by androidx.compose.animation.animateColorAsState(rememberFootTint(art)?.let { washAt(it, c.bg) } ?: c.bg, Motion2.fade(), label = "wash")
+    Box(modifier.fillMaxWidth().height(WASH_H).drawBehind { drawRect(Brush.verticalGradient(listOf(top, c.bg))) })
+}
+
+/**
+ * The app's ground where its colour is strongest, at the screen's top: only the hue of the cover's [field], at one low lightness and
+ * strength for every cover, next to the page's [bg] (2026-12-29, the user: "taking too much colour"; a bright cover lit up the app). A grey field: grey.
+ */
+internal fun washAt(field: Color, bg: Color): Color {
+    val dark = bg.luminance() < 0.5f
+    val (_, a, b) = Mesh.lab(field.toArgb())
+    val chroma = if (Accent2.ofTint(field.toArgb(), dark) == null) 0f else if (dark) 0.016f else 0.010f
+    return androidx.compose.ui.graphics.lerp(bg, Color(Mesh.lch(if (dark) 0.19f else 0.945f, chroma, kotlin.math.atan2(b, a))), WASH)
 }
 
 /**
@@ -493,15 +513,4 @@ internal fun washTop(info: androidx.compose.foundation.lazy.LazyListLayoutInfo, 
 }
 
 private val WASH_H = 360.dp
-private const val WASH_SCALE = 8
-private val WASH_BLUR = 12.dp // at 1/8 size: ~96 dp on screen, so the cover can't be made out (2026-12-11, the user: much more blur; was 4)
-private val WASH_ART = 32.dp // the cover loaded tiny: only its colours are wanted
-private const val WASH_DIM = 0.62f // the page colour over the wash at its top: the wash at 38% (2026-12-11, the user: lower; was 55%)
-private const val WASH_SATURATION = 0.62f // ~40% less colour (2026-12-11, the user: too colourful)
-private const val WASH_BRIGHTNESS = 0.82f // and darker (in the light theme the page colour over it lifts it back)
-
-/** The wash's one effect: the blur, then the colour taken down (less saturated, dimmer). */
-private fun washEffect(blur: Float): androidx.compose.ui.graphics.RenderEffect {
-    val m = android.graphics.ColorMatrix().apply { setSaturation(WASH_SATURATION); postConcat(android.graphics.ColorMatrix().apply { setScale(WASH_BRIGHTNESS, WASH_BRIGHTNESS, WASH_BRIGHTNESS, 1f) }) }
-    return android.graphics.RenderEffect.createColorFilterEffect(android.graphics.ColorMatrixColorFilter(m), android.graphics.RenderEffect.createBlurEffect(blur, blur, android.graphics.Shader.TileMode.CLAMP)).asComposeRenderEffect()
-}
+private const val WASH = 1f // the wash's strength: 1 = faint, 0.5 = almost none (2026-12-29)

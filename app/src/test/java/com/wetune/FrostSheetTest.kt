@@ -2,6 +2,7 @@ package com.wetune
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toArgb
 import com.wetune.ui.contrast
 import com.wetune.ui2.Accent2
 import com.wetune.ui2.Dark2
@@ -16,7 +17,7 @@ import org.junit.Test
 class FrostSheetTest {
     @Test fun secondaryInkReadsOverAnyPage() {
         val pages = listOf(Color.White, Color.Black, Color(0xFF808080), Color(0xFFFFEB3B), Color(0xFF1565C0))
-        for (c in listOf(Dark2, Light2)) for (page in pages) for (tint in (0 until 360 step 30).map { Accent2.page(it.toFloat(), c.dark) } + listOf<Color?>(null)) {
+        for (c in listOf(Dark2, Light2)) for (page in pages) for (tint in (0 until 360 step 30).flatMap { listOf(Accent2.page(it.toFloat(), c.dark), Accent2.field(Color.hsl(it.toFloat(), 0.8f, 0.5f).toArgb(), c.dark)) } + listOf<Color?>(null)) {
             val sheet = c.bg.copy(alpha = SheetDims.FROST_DIM).compositeOver(frostTint(c, tint, 0f).compositeOver(page))
             val r = contrast(c.text2.compositeOver(sheet), sheet)
             assertTrue("dark=${c.dark} page=$page tint=$tint: $r", r >= 4.5f)

@@ -18,14 +18,19 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
@@ -106,28 +111,68 @@ fun Row2(
     )
 }
 
-/** A row's title and optional second line. */
+/** A row's title and optional second line in its colour, softer ([plays] and [tail]: see [PlaysLine]). */
 @Composable
-fun RowScope.RowText(title: String, sub: String? = null, titleColor: Color = T2.c.text, subColor: Color = T2.c.text2, subLines: Int = 1) {
+fun RowScope.RowText(title: String, sub: String? = null, titleColor: Color = T2.c.text, subLines: Int = 1, plays: String = "", tail: String = "", titleLines: Int = 1) {
     Column(Modifier.weight(1f)) {
-        BasicText(title, style = Type2.row.copy(color = titleColor), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        if (sub != null) BasicText(sub, style = Type2.secondary.copy(color = subColor), maxLines = subLines, overflow = TextOverflow.Ellipsis)
+        BasicText(title, style = Type2.row.copy(color = titleColor), maxLines = titleLines, overflow = TextOverflow.Ellipsis)
+        if (sub != null) PlaysLine(sub, plays, tail, Type2.secondary.copy(color = subInk(titleColor)), subLines)
     }
 }
 
-enum class RowMode { Plain, Queue, Edit }
+/**
+ * A song's second line: [lead] (the artist) · [plays] · [tail] (the album). With a play count it is one line: the count shows
+ * whole or not at all, the tail is cut first, then the artist, who always keeps half the line. Screen readers always get it all.
+ */
+@Composable
+fun PlaysLine(lead: String, plays: String, tail: String = "", style: TextStyle, lines: Int = 1) {
+    val all = listOf(lead, if (plays == lead) "" else plays, tail).filter { it.isNotBlank() }.joinToString(" · ") // no artist: the lead may be the count itself
+    if (plays.isEmpty() || lead.isBlank() || lead == plays) return BasicText(all, style = style, maxLines = lines, overflow = TextOverflow.Ellipsis)
+    Layout(
+        { for (s in listOf(lead, " · $plays", if (tail.isBlank()) "" else " · $tail")) BasicText(s, style = style, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        Modifier.clearAndSetSemantics { text = AnnotatedString(all) },
+    ) { (a, p, b), cs ->
+        val count = p.measure(Constraints())
+        val (leadW, tailW) = PlaysFit.widths(a.maxIntrinsicWidth(Constraints.Infinity), count.width, cs.maxWidth)
+        val artist = a.measure(Constraints(maxWidth = leadW))
+        val at = if (PlaysFit.shows(leadW, count.width, cs.maxWidth)) artist.width + count.width else artist.width
+        val end = b.measure(Constraints(maxWidth = tailW))
+        layout((at + end.width).coerceIn(cs.minWidth, cs.maxWidth), maxOf(artist.height, count.height)) {
+            artist.placeRelative(0, 0)
+            if (at > artist.width) count.placeRelative(artist.width, 0)
+            if (tailW > 0) end.placeRelative(at, 0)
+        }
+    }
+}
+
+/** What [PlaysLine] gives each part of a line [max] wide (px). Pure, so it's tested. */
+internal object PlaysFit {
+    /** The count shows beside a lead [lead] wide. */
+    fun shows(lead: Int, plays: Int, max: Int) = lead + plays <= max
+
+    /** The lead's and the tail's widths, for a lead [natural] wide: the count goes when the lead would get under half the line, the tail when under a sixth is left. */
+    fun widths(natural: Int, plays: Int, max: Int): Pair<Int, Int> {
+        val lead = if (natural + plays <= max || max - plays < max / 2) minOf(natural, max) else max - plays
+        val left = max - lead - if (shows(lead, plays, max)) plays else 0
+        return lead to if (left >= max / 6) left else 0
+    }
+}
+
+enum class RowMode { Plain, Edit }
 
 /**
  * The song row: album, playlist, search, history, the Queue. Playing = title and marker in the cover colour [accent].
- * [number]: the album track row (the number sits in the art slot). [mode]: Queue swaps ⋯ for a drag handle; Edit makes
- * swipe-left Remove ([onRemove]) and also shows the handle. [swipePreview]: a fixed offset in dp (Kit only).
+ * [number]: the album track row (the number sits in the art slot). [mode]: Edit makes
+ * swipe-left Remove ([onRemove]) and swaps ⋯ for a drag handle. [swipePreview]: a fixed offset in dp (Kit only).
+ * [plays]: its play count after the artist (album, artist and playlist pages, see showsPlays, and search's results).
+ * [video]: its whole 16:9 picture in a taller row, the title on up to two lines (Search's Videos filter).
  */
 @Composable
 fun SongRow(
     t: Track, modifier: Modifier = Modifier, accent: Color = T2.c.text, playing: Boolean = Playback.current?.id == t.id,
     marker: Boolean = playing && Playback.playing, // the bars only while it actually plays; paused keeps the colour
     number: Int? = null, mode: RowMode = RowMode.Plain, enabled: Boolean = true, pressed: Boolean? = null, lifted: Boolean = false,
-    swipe: Boolean = true, swipePreview: Dp? = null, handle: Modifier = Modifier, onRemove: (() -> Unit)? = null, divider: Boolean = false,
+    swipe: Boolean = true, swipePreview: Dp? = null, handle: Modifier = Modifier, onRemove: (() -> Unit)? = null, divider: Boolean = false, plays: Boolean = false, video: Boolean = false,
     there: () -> Boolean = { true }, // the song is still in its list: else its sheet doesn't come back
     onMore: (() -> Unit)? = null, onClick: () -> Unit,
 ) {
@@ -157,12 +202,16 @@ fun SongRow(
             val y = size.height - 0.5f
             drawLine(c.separator, Offset((Space2.gutter + RowDims.ART + Space2.m).toPx(), y), Offset(size.width - Space2.gutter.toPx(), y), 1f)
         }
-        Row2(t.title, m.then(line), enabled = enabled, pressed = pressed, lifted = lifted, onLongClick = more, onClick = onClick) {
+        Row2(t.title, m.then(line), enabled = enabled, pressed = pressed, lifted = lifted, onLongClick = more, onClick = onClick, tall = video) {
             val ink = if (playing) accent else c.text
             if (number != null) Box(Modifier.size(RowDims.ART), contentAlignment = Alignment.Center) {
                 BasicText("$number", style = Type2.row.copy(color = if (playing) accent else c.text3, fontFeatureSettings = "tnum"))
+            } else if (video) {
+                val w = ArtDims.videoRow
+                val h = w * 9 / 16
+                ArtImage(t.art, Modifier.padding(vertical = Space2.s).size(w, h), Shape2.cover(h))
             } else ArtImage(t.art, Modifier.size(RowDims.ART), RowDims.ART_CORNER, size = RowDims.ART)
-            RowText(t.title, t.artist + if (number == null && t.album.isNotBlank()) " · ${t.album}" else "", ink)
+            RowText(t.title, t.artist, ink, plays = if (plays) com.wetune.playCount(t) else "", tail = if (number == null) t.album else "", titleLines = if (video) 2 else 1)
             if (marker) EqBars.Bars(accent)
             if (mode == RowMode.Plain) {
                 if (more != null) IconButton2(Icons2.More, "More for ${t.title}", tint = c.text3, size = Ctl.SMALL, onClick = more)
@@ -180,7 +229,6 @@ fun SwipeBox(
     edit: Boolean, liked: Boolean, enabled: Boolean, onAct: (Swipe.Act) -> Unit, modifier: Modifier = Modifier, preview: Dp? = null,
     content: @Composable (Modifier) -> Unit,
 ) {
-    val c = T2.c
     val d = LocalDensity.current
     val reach = with(d) { Space2.xxl.toPx() * 2 } // 96 dp
     val dx = remember { Animatable(0f) }

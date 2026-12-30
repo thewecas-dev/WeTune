@@ -22,9 +22,7 @@ internal val MINI_MAX = 480.dp
 
 /** Blocks board · 6 Player pieces and the Feedback nudge. Glass pieces take the page's [Backdrop]. */
 internal object PlayerDims {
-    val PLAY = 64.dp // the round Play in the glass controls
-    val ROOM_ART = 48.dp
-    val NUDGE_H = 40.dp
+    val NUDGE_H = Space2.l + Space2.xs // as "Playing from"
     val AVATAR = 56.dp
     val AVATAR_BIG = 88.dp
 }
@@ -89,7 +87,7 @@ fun ContinueStrip(t: Track, playing: Boolean?, accent: Color, modifier: Modifier
                 BasicText(text, style = Type2.caption.copy(color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             BasicText(t.title, style = Type2.title.copy(color = c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            BasicText(com.wetune.ui2.lineOf(t), style = Type2.secondary.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(com.wetune.ui2.lineOf(t), style = Type2.secondary.copy(color = subInk()), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         PlayCircle(playing == true, size = Ctl.CIRCLE, onClick = onPlay) // the house size, as the shelves' and pages' Play
     }
@@ -126,7 +124,7 @@ fun YouHeader(avatar: String?, name: String, sync: SyncState, detail: String, mo
     @Composable fun SyncRow() = Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.xs)) {
         if (sync == SyncState.Syncing) Spinner(c.text2, Ctl.TINY)
         else Icon2(if (sync == SyncState.Synced) Icons2.Synced else Icons2.SyncPending, c.text2, Ctl.TINY)
-        BasicText(detail, style = Type2.secondary.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        BasicText(detail, style = Type2.secondary.copy(color = subInk()), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
     if (centred) Column(modifier.fillMaxWidth().padding(horizontal = Space2.l), horizontalAlignment = Alignment.CenterHorizontally) {
         ArtImage(avatar, Modifier.size(PlayerDims.AVATAR_BIG).then(dim), PlayerDims.AVATAR_BIG / 2)

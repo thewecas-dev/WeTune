@@ -2,7 +2,6 @@ package com.wetune
 
 import com.wetune.sources.Card
 import com.wetune.sources.Track
-import com.wetune.ui.distinctCovers
 import com.wetune.ui.Look
 import com.wetune.ui.suggestMood
 import com.wetune.youtube.YouTube
@@ -59,18 +58,6 @@ class HomeTest {
         val played = listOf(t("Lady Gaga, Bruno Mars"), t("Anirudh Ravichander"), t("Anirudh Ravichander"), t("anirudh ravichander"), t("Lady Gaga"))
         // most played first; never-played ones keep their library order after
         assertEquals(listOf("Anirudh Ravichander", "Lady Gaga", "Bruno Mars", "Alka Yagnik"), rankArtists(library, played).map { it.title })
-    }
-
-    @Test fun eachMoodGetsItsOwnPicture() {
-        // every mood's feed opens on the same shared shelf ("shared"); each should still get a cover of its own
-        val romance = listOf("shared", "r1", "r2")
-        val relax = listOf("shared", "x1")
-        val feelGood = listOf("shared")
-        assertEquals(listOf("r1", "x1", "shared", null), distinctCovers(listOf(romance, relax, feelGood, emptyList())))
-        // the same thumbnail at two sizes is one picture: Sad gets its own, not Feel good's at another size
-        val good = listOf("https://lh3.googleusercontent.com/a=w120-h120", "https://lh3.googleusercontent.com/g=w120-h120")
-        val sad = listOf("https://lh3.googleusercontent.com/a=w544-h544", "https://lh3.googleusercontent.com/s=w544-h544")
-        assertEquals(listOf("https://lh3.googleusercontent.com/g=w120-h120", "https://lh3.googleusercontent.com/s=w544-h544"), distinctCovers(listOf(good, sad)))
     }
 
     @Test fun suggestsAMoodForTheTimeOfDay() {

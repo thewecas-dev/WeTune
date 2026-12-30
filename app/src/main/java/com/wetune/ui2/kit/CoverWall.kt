@@ -93,12 +93,12 @@ internal const val BROWSE_HEAD = "head" // not "hero": that key is Home's player
  * of [count] pictures in staggered columns, off the screen's top and sides, drifting slowly and melting into whatever the
  * page sits on; the page's [glyph] on its foot, then the [title], [line] and Play / Shuffle, centred.
  * [tint]: the page's colour, the one the page sits on; null (not known yet, or a neutral page): the neutral frost.
- * [tile] fills its box with picture n, null: a blank one. [actions]: keep their row (its height is held while the page loads).
+ * [tile] fills its box with picture n, null: a blank one. The buttons' room is always kept ([Hero]), so nothing moves when they come.
  */
 @Composable
 internal fun BrowseHero(
     list: LazyListState, bleed: Dp, title: String, glyph: Ic2, tint: Color?, count: Int, line: String? = null,
-    actions: Boolean = false, onShuffle: (() -> Unit)? = null, onPlay: (() -> Unit)? = null, tile: @Composable BoxScope.(index: Int?, size: Dp) -> Unit,
+    onShuffle: (() -> Unit)? = null, onPlay: (() -> Unit)? = null, tile: @Composable BoxScope.(index: Int?, size: Dp) -> Unit,
 ) {
     val c = T2.c
     val screen = LocalConfiguration.current
@@ -108,7 +108,6 @@ internal fun BrowseHero(
     val emblem by animateColorAsState(Emblem.fill(tint, c), Motion2.fade(), label = "emblem")
     val ink by animateColorAsState(Emblem.ink(tint, c), Motion2.fade(), label = "emblemInk")
     val shape = Shape2.rounded(Shape2.card(LocalScreenCorner.current, EMBLEM))
-    val wallH = screen.screenHeightDp.dp * (if (wide) WALL_WIDE else if (actions) WALL else WALL_BARE)
     Box(
         // up under the status bar, as Home's cover: placed the top padding higher, taking that much less in the list
         Modifier.fillMaxWidth().layout { m, cs ->
@@ -117,14 +116,20 @@ internal fun BrowseHero(
             layout(p.width, (p.height - up).coerceAtLeast(0)) { p.place(0, -up) }
         },
     ) {
-        Wall(list, count, screen.screenWidthDp.dp, wallH, (if (wide) screen.screenHeightDp * TILE_WIDE else screen.screenWidthDp * TILE).dp, tile)
-        // the page colour over the top, so the status icons and the back button read on any cover, in either theme
-        Box(Modifier.fillMaxWidth().height(bleed * SHADE_REACH).background(Brush.verticalGradient(0f to page.copy(alpha = SHADE), 0.4f to page.copy(alpha = SHADE), 1f to page.copy(alpha = 0f))))
-        Column(Modifier.fillMaxWidth().padding(top = wallH - EMBLEM, start = Space2.gutter, end = Space2.gutter, bottom = Space2.s), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.size(EMBLEM).background(emblem, shape).border(Dp.Hairline, c.separator, shape), contentAlignment = Alignment.Center) { Icon2(glyph, ink, Space2.xl) }
-            BasicText(title, Modifier.padding(top = Space2.m).titleWatch(), style = Type2.hero.copy(color = c.text, textAlign = TextAlign.Center), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (line != null) BasicText(line, Modifier.padding(top = Space2.xs), style = Type2.secondary.copy(color = c.text2, textAlign = TextAlign.Center), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (actions) Row(Modifier.padding(top = Space2.gutter).widthIn(max = ACTIONS_MAX).fillMaxWidth().height(Space2.touch), horizontalArrangement = Arrangement.spacedBy(Space2.m, Alignment.CenterHorizontally)) {
+        Hero(
+            back = { g ->
+                Wall(list, count, screen.screenWidthDp.dp, wall(g).dp, (if (wide) screen.screenHeightDp * TILE_WIDE else screen.screenWidthDp * TILE).dp, tile)
+                // the page colour over the top, so the status icons and the back button read on any cover, in either theme
+                Box(Modifier.fillMaxWidth().height(bleed * SHADE_REACH).background(Brush.verticalGradient(0f to page.copy(alpha = SHADE), 0.4f to page.copy(alpha = SHADE), 1f to page.copy(alpha = 0f))))
+            },
+            text = {
+                Box(Modifier.size(EMBLEM).background(emblem, shape).border(Dp.Hairline, c.separator, shape), contentAlignment = Alignment.Center) { Icon2(glyph, ink, Space2.xl) }
+                val name = heroInk(tint ?: c.bg)
+                HeroTitle(title, Type2.hero, Modifier.padding(top = Space2.m, start = Space2.gutter, end = Space2.gutter), name)
+                BasicText(line.orEmpty(), Modifier.padding(top = Space2.xs, start = Space2.gutter, end = Space2.gutter), style = Type2.secondary.copy(color = subInk(name), textAlign = TextAlign.Center), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            },
+        ) {
+            Row(Modifier.padding(horizontal = Space2.gutter).widthIn(max = ACTIONS_MAX).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space2.m, Alignment.CenterHorizontally)) {
                 if (onPlay != null) PlayButton(false, if (onShuffle != null) Modifier.weight(1f) else Modifier.fillMaxWidth(0.5f), onClick = onPlay)
                 if (onShuffle != null) PillButton(Icons2.Shuffle, "Shuffle", Modifier.weight(1f), onClick = onShuffle)
             }
@@ -170,10 +175,8 @@ private fun Wall(list: LazyListState, count: Int, width: Dp, height: Dp, size: D
     }
 }
 
-// shares of the screen: with the title (and buttons) under it the hero is about half a phone's height (2026-12-17, the user: a bit taller)
-internal const val WALL = 0.36f
-internal const val WALL_BARE = 0.4f
-private const val WALL_WIDE = 0.28f
+/** The wall's height in the hero: it ends where the page's glyph does, over a one-line title, its line and the buttons. */
+internal fun wall(g: HeroGeo): Float = g.height - HeroGeo.BUTTONS - 74f
 internal const val TILE = 0.296f // of the width: four columns, the outer two half off the sides
 private const val TILE_WIDE = 0.2f // of the height
 private const val STAGGER = 0.2 // rows, each way

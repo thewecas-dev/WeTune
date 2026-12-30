@@ -89,7 +89,7 @@ fun ScreenCornerPicker(onClose: () -> Unit) {
             Spacer(Modifier.height(Space2.s))
             BasicText(
                 "Slide until the line follows the curve of your screen's corners.",
-                style = Type2.secondary.copy(color = c.text2, textAlign = androidx.compose.ui.text.style.TextAlign.Center),
+                style = Type2.secondary.copy(color = subInk(), textAlign = androidx.compose.ui.text.style.TextAlign.Center),
             )
             Spacer(Modifier.height(Space2.l))
             BasicText("${v.roundToInt()} dp", style = Type2.largeTitle.copy(color = c.text, fontFeatureSettings = "tnum"))

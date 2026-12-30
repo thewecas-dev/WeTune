@@ -32,6 +32,7 @@ import coil3.size.Scale
 import coil3.toBitmap
 import com.wetune.ui.CoverTone
 import com.wetune.youtube.ArtFallback
+import com.wetune.youtube.isVideoArt
 import com.wetune.youtube.tinyArt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -46,12 +47,17 @@ import kotlin.math.roundToInt
 /**
  * All Now Playing shows of one song behind its controls, as one thing (2026-12-17, the user: a cover stood over the last one's surface for a
  * moment): its [picture], the surface made from that very picture ([foot]; none outside Full width) and the background's colours ([haze]).
- * Without a picture it's [tint] alone, over the whole screen. [whole]: at full size, else the small copy.
+ * Without a picture it's [tint] alone, over the whole screen. [whole]: at full size, else the small copy. [tall]: how Full width's resting
+ * cover draws it, everything else shows the plain [picture], at rest with its [mid] in the middle (Edge to edge, and sideways: [drawPlain]).
  */
-class CoverPage(val picture: ImageBitmap?, val foot: FootArt?, val haze: Haze?, val tint: Color = Color.Black, val whole: Boolean = false, val region: Boolean = false, val note: Boolean = false) {
+class CoverPage(val picture: ImageBitmap?, val foot: FootArt?, val haze: Haze?, val tint: Color = Color.Black, val whole: Boolean = false, val region: Boolean = false, val note: Boolean = false, val tall: TallCover? = null, val mid: Float = tall?.mid ?: TallCover.MID) {
     val soft: Boolean get() = picture == null
-    fun with(foot: FootArt) = CoverPage(picture, foot, haze, tint, whole, region, note)
-    internal fun same(o: CoverPage) = picture === o.picture && foot === o.foot && soft == o.soft && note == o.note
+    fun with(foot: FootArt, tall: TallCover?) = CoverPage(picture, foot, haze, tint, whole, region, note, tall, mid)
+    /** The surface under it: its tall frame's ([rest], where it has one) or the plain cover's. */
+    fun foot(rest: Boolean): FootArt? = if (rest) tall?.foot ?: foot else foot
+    /** Drawn the same, but for the surface. */
+    internal fun looks(o: CoverPage) = picture === o.picture && (tall == null && o.tall == null && mid == o.mid || tall?.looks(o.tall) == true)
+    internal fun same(o: CoverPage) = looks(o) && foot === o.foot && tall?.foot === o.tall?.foot && soft == o.soft && note == o.note
 }
 
 /** One song's place in the [CoverStack]: it comes in by [p], over the one before it, from [dir]'s side (0: where it stands). */
@@ -72,10 +78,10 @@ class CoverLayer(val id: String, page: CoverPage, val dir: Int = 0, p: Float = 1
     fun freeze(now: CoverPage) { was = null; q = 1f; page = now }
 
     suspend fun come() { if (p < 1f) animate(p, 1f, animationSpec = tween(COME_MS, easing = FastOutSlowInEasing)) { v, _ -> p = v.coerceIn(0f, 1f) } }
-    suspend fun fade() { if (q < 1f) { animate(q, 1f, animationSpec = tween(COVER_FADE_MS, easing = LinearEasing)) { v, _ -> q = v.coerceIn(0f, 1f) }; was = null } }
+    suspend fun fade() { if (q < 1f) { animate(q, 1f, animationSpec = tween(if (was?.let { it.tall?.mid ?: it.mid } == (page.tall?.mid ?: page.mid)) COVER_FADE_MS else COME_MS, easing = LinearEasing)) { v, _ -> q = v.coerceIn(0f, 1f) }; was = null } }
 
-    /** Its surfaces and how strongly each shows; they add up to one. */
-    fun feet(): List<Pair<FootArt, Float>> = listOf(was?.foot to 1f - q, page.foot to if (was?.foot == null) 1f else q).mapNotNull { (f, a) -> f?.let { it to a } }.filter { it.second > 0f }
+    /** Its surfaces and how strongly each shows; they add up to one. [rest]: the resting cover's ([CoverPage.foot]). */
+    fun feet(rest: Boolean = false): List<Pair<FootArt, Float>> = listOf(was?.foot(rest) to 1f - q, page.foot(rest) to if (was?.foot(rest) == null) 1f else q).mapNotNull { (f, a) -> f?.let { it to a } }.filter { it.second > 0f }
 }
 
 /**
@@ -146,51 +152,83 @@ internal object CoverPages {
     private val whole = LruCache<String, CoverPage>(3) // this song's and the two beside it: their pictures are the image loader's own copies
     private val small = LruCache<String, CoverPage>(8) // ~150 KB each
 
-    private fun key(art: String, spec: RoomFoot?) = "$art|${spec?.rows}|${spec?.len}"
+    private fun key(art: String, spec: RoomFoot?, look: TallLook) = "$art|${spec?.id}|${look.url.orEmpty()}|${look.mid}"
 
-    /** [art]'s page if it can be shown right now. */
-    fun ready(ctx: Context, art: String?, spec: RoomFoot?, px: Int): CoverPage? {
-        val k = key(art ?: return null, spec)
-        return whole["$k|$px"] ?: made(ctx, art, spec) ?: small[k]
+    /** [art]'s page if it can be shown right now. [look]: how it rests ([TallArt.look]). */
+    fun ready(ctx: Context, art: String?, spec: RoomFoot?, px: Int, look: TallLook): CoverPage? {
+        val k = key(art ?: return null, spec, look)
+        return whole["$k|$px"] ?: made(ctx, art, spec, look) ?: small[k]
     }
     /** From what's in memory: prepared while the room was closed. */
-    private fun made(ctx: Context, art: String, spec: RoomFoot?): CoverPage? {
+    private fun made(ctx: Context, art: String, spec: RoomFoot?, look: TallLook): CoverPage? {
         val haze = knownHaze(art) ?: return null
-        val foot = if (spec == null) null else spec.ready(art) ?: return null
+        val foot = if (spec == null) null else spec.open.ready(art) ?: return null
         val b = inMemory(ctx, art) ?: return null
-        return CoverPage(b.asImageBitmap(), foot, haze)
+        val tall = if (spec == null || spec.tall == 0f) null else {
+            val url = look.url?.takeIf { TallArt.fills(spec.tall) }; val at = if (url != null) look else TallLook(mid = look.mid)
+            val p = if (url == null) b else inMemory(ctx, TallArt.big(ctx, url, spec.tall)) ?: return null
+            val rows = if (url != null || isVideoArt(art)) null else TallArt.knownRows(art, spec.tall, at.mid) ?: return null
+            TallCover(p.asImageBitmap(), rows, spec.readyTall(art, at) ?: return null, url, at.mid)
+        }
+        return CoverPage(b.asImageBitmap(), foot, haze, tall = tall, mid = bare(art, spec, tall, look))
     }
+    /** Into memory, all that [made] needs of the tall frame. */
+    suspend fun prepareTall(ctx: Context, art: String, spec: RoomFoot, look: TallLook) {
+        val url = look.url?.takeIf { TallArt.fills(spec.tall) && TallArt.picture(ctx, it, spec.tall, whole = true) != null }
+        if (url != null) { spec.loadTall(ctx, art, look, null); return }
+        val mid = plain(art, spec, look)
+        spec.loadTall(ctx, art, TallLook(mid = mid), TallArt.rows(ctx, art, spec.tall, mid))
+    }
+    /** Where the cover itself has its middle, if Apple's picture, whose place [look] has, didn't come. */
+    private fun plain(art: String, spec: RoomFoot, look: TallLook) = if (look.url == null) look.mid else TallArt.middle(art, spec.tall)
+    /** The cover's own middle, for where the page draws the cover and not Apple's picture: just after the phone is turned or the cover style changed. */
+    private fun bare(art: String, spec: RoomFoot?, tall: TallCover?, look: TallLook) = if (spec != null && tall?.url != null) TallArt.middle(art, spec.tall) else tall?.mid ?: look.mid
     private fun inMemory(ctx: Context, art: String): Bitmap? = (SingletonImageLoader.get(ctx).memoryCache?.get(MemoryCache.Key(art))?.image as? coil3.BitmapImage)?.bitmap
 
     /** The cover as it's drawn, [px] across; waits out a failure. */
-    suspend fun full(ctx: Context, art: String, spec: RoomFoot?, px: Int): CoverPage? {
-        val k = "${key(art, spec)}|$px"
+    suspend fun full(ctx: Context, art: String, spec: RoomFoot?, px: Int, look: TallLook): CoverPage? {
+        val k = "${key(art, spec, look)}|$px"
         whole[k]?.let { return it }
         val io = CoverTone.work(Dispatchers.IO)
         val r = SingletonImageLoader.get(ctx).execute(ImageRequest.Builder(ctx).data(art).decoderCoroutineContext(io).size(px).scale(Scale.FILL).precision(Precision.INEXACT).build())
-        return page(art, (r as? SuccessResult)?.image, spec, true)?.also { whole.put(k, it) }
+        return page(ctx, art, (r as? SuccessResult)?.image, spec, true, CoverTone.foot(ctx, art), look)?.also { if (look != TallLook()) whole.remove("${key(art, spec, TallLook())}|$px"); whole.put(k, it) }
     }
     /** [page] with its surface at full sharpness, once that's made. */
-    suspend fun sharp(ctx: Context, art: String, spec: RoomFoot, px: Int, page: CoverPage): CoverPage? =
-        spec.load(ctx, art)?.let { if (it === page.foot) page else page.with(it) }?.also { whole.put("${key(art, spec)}|$px", it) }
+    suspend fun sharp(ctx: Context, art: String, spec: RoomFoot, px: Int, page: CoverPage, look: TallLook): CoverPage? {
+        val foot = spec.open.load(ctx, art) ?: return null
+        val tall = page.tall?.let { t -> t.with(spec.loadTall(ctx, art, t.look, t.rows) ?: t.foot) }
+        return (if (foot === page.foot && tall === page.tall) page else page.with(foot, tall)).also { whole.put("${key(art, spec, look)}|$px", it) }
+    }
 
     /** The small copy: whatever size is in memory, else a few KB ([tinyArt]); null for a picture that comes in one size only. */
-    suspend fun small(ctx: Context, art: String, spec: RoomFoot?): CoverPage? {
-        small[key(art, spec)]?.let { return it }
+    suspend fun small(ctx: Context, art: String, spec: RoomFoot?, look: TallLook): CoverPage? {
+        small[key(art, spec, look)]?.let { return it }
         val image = SingletonImageLoader.get(ctx).memoryCache?.get(MemoryCache.Key(art))?.image ?: tinyArt(art)?.let { url ->
             val io = CoverTone.work(Dispatchers.IO)
             (SingletonImageLoader.get(ctx).execute(ImageRequest.Builder(ctx).data(url).decoderCoroutineContext(io).size(TINY).apply { extras[ArtFallback.Once] = true }.build()) as? SuccessResult)?.image
         }
-        return page(art, image, spec, false)?.also { small.put(key(art, spec), it) }
+        return page(ctx, art, image, spec, false, CoverTone.cachedFoot(art), look)?.also { small.put(key(art, spec, look), it) }
     }
 
-    private suspend fun page(art: String, image: coil3.Image?, spec: RoomFoot?, whole: Boolean): CoverPage? = if (image == null) null else withContext(CoverTone.work(Dispatchers.Default)) {
+    /** [tone]: the cover's [CoverTone.foot]; null: not known yet, so its colour here is only near and isn't kept. */
+    private suspend fun page(ctx: Context, art: String, image: coil3.Image?, spec: RoomFoot?, whole: Boolean, tone: Int?, look: TallLook): CoverPage? = if (image == null) null else withContext(CoverTone.work(Dispatchers.Default)) {
         try {
             val b = (image as? coil3.BitmapImage)?.bitmap ?: image.toBitmap()
-            val foot = spec?.ready(art)
-            val haze = knownHaze(art)
-            val soft = if ((foot != null || spec == null) && haze != null) b else if (b.config == Bitmap.Config.HARDWARE) b.copy(Bitmap.Config.ARGB_8888, false) else b // readable
-            CoverPage(b.asImageBitmap(), foot ?: spec?.quick(art, soft), haze ?: hazeOf(soft).also { keepHaze(art, it) }, whole = whole)
+            val foot = spec?.open?.ready(art)
+            val known = knownHaze(art)
+            val melts = Melts.on && (known == null || Melts.ready(known) == null)
+            val soft = if ((foot != null || spec == null) && known != null && !melts) b else if (b.config == Bitmap.Config.HARDWARE) b.copy(Bitmap.Config.ARGB_8888, false) else b // readable
+            val haze = known ?: hazeOf(soft, art, tone).also { if (tone != null) keepHaze(art, it) }
+            if (melts) Melts.make(haze, soft)
+            val tall = if (spec == null || spec.tall == 0f) null else {
+                val url = look.url?.takeIf { TallArt.fills(spec.tall) }
+                val own = url?.let { TallArt.picture(ctx, it, spec.tall, whole) }
+                val p = own ?: b; val at = if (own != null) look else TallLook(mid = plain(art, spec, look))
+                val rows = if (own == null) TallArt.rows(ctx, art, spec.tall, at.mid) else null
+                TallCover(p.asImageBitmap(), rows, spec.readyTall(art, at) ?: (if (p === b) soft else p).let { s -> if (s.config == Bitmap.Config.HARDWARE) s.copy(Bitmap.Config.ARGB_8888, false) else s }
+                    .let { s -> spec.quick(art, s, haze) { TallArt.framed(s, rows, it, at.mid, spec.tall) } }, at.url, at.mid)
+            }
+            CoverPage(b.asImageBitmap(), foot ?: spec?.open?.quick(art, soft, haze), haze, whole = whole, tall = tall, mid = bare(art, spec, tall, look))
         } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
     }
     private const val TINY = 180

@@ -250,7 +250,6 @@ internal fun ImportPage(r: Route2.Collection, list: LazyListState, pad: PaddingV
     val from = "Playlist" to im.name
     val mine = Playback.current?.id in ids
     val front = im.cover
-    val arts = listOf(front) + remember(songs, front) { songs.mapNotNull { it.art }.filter { it != front }.distinct().take(2) }
     val tint = rememberFootTint(front)
     val accent = rememberAccent(Playback.current?.art?.takeIf { mine } ?: front) ?: c.text
     val save = { if (im.count(Imports.St.Check) > 0) sheets?.show { SaveSheet(im) } else Imports.saveNow(id, false) }
@@ -294,19 +293,18 @@ internal fun ImportPage(r: Route2.Collection, list: LazyListState, pad: PaddingV
     LazyColumn(
         Modifier.fillMaxSize().pageTint(r.key, tint).pointerInput(Unit) {
             awaitPointerEventScope { while (true) touched = awaitPointerEvent(PointerEventPass.Initial).changes.any { it.pressed } }
-        }, list, pad,
+        }, list, PaddingValues(bottom = pad.calculateBottomPadding()),
     ) {
         item("header") {
             val (strong, rest) = ImportText.meta(im, Imports.stalled != null)
             CollectionHeader(
-                arts, im.name, strong, rest, base = tint ?: c.bg, glowAbove = pad.calculateTopPadding() + Space2.s, playing = mine && Playback.wanted,
+                front, im.name, strong, rest, base = tint ?: c.bg, playing = mine && Playback.wanted,
                 onPlay = { if (mine) Playback.toggle() else if (songs.isNotEmpty()) Playback.play(songs, 0, from) },
                 onShuffle = { if (songs.isNotEmpty()) Playback.play(songs.shuffled(), 0, from) },
                 download = { if (im.running) Spinner(c.text, Ctl.ICON, im.looked.toFloat() / im.items.size) else if (songs.isNotEmpty()) DownloadAll(songs) },
-                cover = { size, corner -> HeaderArt(front, r.card.browseId, r.origin, size, corner) },
-                modifier = Modifier.padding(top = Space2.s),
+                cover = { size, corner, foot, onShape -> HeaderArt(front, r.card.browseId, r.origin, size, corner, foot = foot, onShape = onShape) },
             )
-            Spacer(Modifier.height(Space2.m))
+            Spacer(Modifier.height(Space2.l))
         }
         item("place") {
             val name = im.saveAs ?: im.name
@@ -376,7 +374,7 @@ private fun SheetScope.ChooseSheet(id: String, i: Int, x: Imports.Item) {
 private fun OnSpotify(w: Wanted) =
     BasicText(
         "On Spotify: " + listOf(w.title, ImportText.line(w)).filter { it.isNotBlank() }.joinToString(" · "),
-        Modifier.fillMaxWidth().padding(horizontal = SheetDims.INSET + Space2.gutter), style = Type2.secondary.copy(color = T2.c.text2, textAlign = TextAlign.Center), maxLines = 3,
+        Modifier.fillMaxWidth().padding(horizontal = SheetDims.INSET + Space2.gutter), style = Type2.secondary.copy(color = subInk(), textAlign = TextAlign.Center), maxLines = 3,
     )
 
 /** The user's own search for one song: songs, then videos. */
@@ -415,10 +413,11 @@ private fun SheetScope.SearchStep(id: String, i: Int, w: Wanted) {
 @Composable
 private fun SheetScope.SaveSheet(im: Imports.Import) {
     val unsure = im.count(Imports.St.Check); val missing = im.count(Imports.St.Missing)
+    tintFrom(im.cover)
     SheetTitle("Save “${im.name}”?", Icons2.SaveToLibrary)
     BasicText(
         "${ImportText.songs(unsure)} still to check." + if (missing > 0) " ${ImportText.songs(missing)} not found, left out." else "",
-        Modifier.fillMaxWidth().padding(horizontal = SheetDims.INSET + Space2.gutter), style = Type2.secondary.copy(color = T2.c.text2, textAlign = TextAlign.Center),
+        Modifier.fillMaxWidth().padding(horizontal = SheetDims.INSET + Space2.gutter), style = Type2.secondary.copy(color = subInk(), textAlign = TextAlign.Center),
     )
     SheetGroup {
         MenuRow2(Icons2.Check, "Use the best guesses", "Some may be the wrong version") { Imports.saveNow(im.id, true); close() }
@@ -432,7 +431,7 @@ private fun SheetScope.SaveSheet(im: Imports.Import) {
 private fun SheetScope.ImportMenu(im: Imports.Import, onBack: () -> Unit) {
     tintFrom(im.cover)
     SheetHeader(im.cover, im.name, "Import from Spotify")
-    SheetGroup {
+    SheetGroup(destructive = true) {
         if (im.running && im.looked > 0) MenuRow2(Icons2.Check, "Stop and keep the first ones", "${im.looked} of ${im.items.size} looked up") { Imports.stop(im.id); close() }
         MenuRow2(Icons2.Trash, "Cancel import", destructive = true) {
             push { ConfirmSheet("Cancel this import?", "“${im.name}” isn't saved yet, so nothing of it is kept.", "Cancel import") { Imports.cancel(im.id); onBack() } }

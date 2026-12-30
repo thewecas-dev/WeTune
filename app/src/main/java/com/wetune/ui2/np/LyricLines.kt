@@ -11,6 +11,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -164,27 +165,33 @@ internal class LyricRoll(start: Int) {
 }
 
 /** What the slot shows. */
-private class SlotShow(val id: String, val finding: Boolean, val lines: List<Lyrics.Line>, val durMs: Long)
+private class SlotShow(val id: String, val show: LyricSlot.Show, val lines: List<Lyrics.Line>, val durMs: Long)
 
 /**
  * Now Playing's lyric line (np_show_line), resting and over the full-screen Canvas: the sung line in the Lyrics page's motion,
  * always one line tall (two with [Translate.inline]: [lyricRowH]) (2026-12-17, the user), so loading, a short line and a long one sit the same; a line too long for the width
  * slides along as it's sung ([LyricSlot.slide]). Give it a touch target's height and the width of the gutters too: the row is its middle. As on that page: a drag browses, a tap on a browsed line plays from it,
  * and it goes back to the sung one [LyricPick.HAND_MS] after the hand lets go ([LyricPick.browseWait]). Any other tap does nothing.
- * While only music plays: a note ([LyricPick.said]). While the lyrics are looked up: "Finding lyrics…", once that takes [LyricSlot.FINDING_MS].
+ * While only music plays: a note ([LyricPick.said]), and at rest all through a song without timed lyrics ([LyricSlot.show]). While the lyrics are looked up: "Finding lyrics…", once that takes [LyricSlot.FINDING_MS].
  * [lines]: the song's, null while they're looked up. [english]: there's room for it. [full]: over the full-screen Canvas: centred, bigger ([NpLook.fullLineSp]), the picture blurred under the words ([TextPatches]).
  */
 @Composable
 internal fun InlineLyric(t: Track, lines: List<Lyrics.Line>?, sung: List<Color>?, modifier: Modifier = Modifier, centre: Boolean = false, full: Boolean = false, english: Boolean = Translate.inline) {
     var slow by remember(t.id) { mutableStateOf(false) }
     LaunchedEffect(t.id, lines == null) { if (lines == null) { delay(LyricSlot.FINDING_MS); slow = true } }
-    val finding = lines == null && slow
-    val show = remember(t.id, finding, lines) { SlotShow(t.id, finding, lines.orEmpty().takeIf(LyricPick::synced).orEmpty(), t.durationMs) }
+    val state = LyricSlot.show(lines, slow)
+    val show = remember(t.id, state, lines) { SlotShow(t.id, state, lines.orEmpty(), t.durationMs) }
     val ink = easeInk(sung)
     Crossfade(show, modifier.fillMaxSize(), animationSpec = Motion2.fade(), label = "lyric") { s ->
-        when {
-            s.finding -> Finding(centre, full, english)
-            s.lines.isNotEmpty() -> RollingLine(s.id, s.lines, s.durMs, s.id == t.id, ink, centre, full, english)
+        when (s.show) {
+            LyricSlot.Show.Nothing -> {}
+            LyricSlot.Show.Finding -> Finding(centre, full, english)
+            LyricSlot.Show.Words -> RollingLine(s.id, s.lines, s.durMs, s.id == t.id, ink, centre, full, english)
+            // in the middle of the row, its English's part too
+            LyricSlot.Show.Note -> if (!full) Box(Modifier.fillMaxSize().padding(horizontal = Space2.gutter), contentAlignment = Alignment.Center) {
+                val plain = T2.c.text
+                BreakNote(LyricPick.Look.Now, NpLine.copy(textAlign = if (centre) TextAlign.Center else TextAlign.Start), ink?.firstOrNull() ?: plain, plain, s.id == t.id && Playback.playing, INLINE_NOTE, Modifier.fillMaxWidth())
+            }
         }
     }
 }
@@ -196,12 +203,12 @@ internal fun lyricInk(sung: List<Color>?): Color = sung?.first()?.takeIf { NpLoo
 /** The least the sung line's words still to come dim to: a colour is less light than white, so it keeps more of it. */
 internal fun leastUnsung(): Float = if (NpLook.everyLine(Settings.lyricsSung)) WAITING else 0f
 
-/** What a line's English wears (and, softer still [by] [SCRIPT], its original under the romanized line): its line's own colours, softer; they change with it ([SungText]). */
+/** What a line's English wears (and, a step softer still ([least]), its original under the romanized line): its line's own colours, softer; they change with it ([SungText]). */
 @Composable
-internal fun englishBrush(look: LyricPick.Look, sung: List<Color>?, ink: Color, by: Float = Accent2.SOFT): Brush? {
+internal fun englishBrush(look: LyricPick.Look, sung: List<Color>?, ink: Color, least: Boolean = false): Brush? {
     val line = sung ?: listOf(ink)
     val now = when (look) { LyricPick.Look.Past -> line.map { ink.copy(alpha = PAST) }; LyricPick.Look.Near -> line.map { ink.copy(alpha = NEAR) }; LyricPick.Look.Upcoming -> line.map { ink.copy(alpha = WAITING) }; LyricPick.Look.Now -> line; else -> listOf(ink) }
-    return NpLook.sungBrush(easeInk(now.map { Accent2.softer(it, by) }, LINE_MS))
+    return NpLook.sungBrush(easeInk(now.map { c -> Accent2.softer(c).let { if (least) Accent2.softer(it) else it } }, LINE_MS))
 }
 
 /** One row of the slot: the sung line, and with [Translate.inline] its English under it, there or not ([npEnglish]). */

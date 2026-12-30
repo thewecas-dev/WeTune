@@ -21,7 +21,6 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -256,7 +255,7 @@ object Gemini {
 /**
  * English under the lyrics. A song is asked for once, when its lyrics are on the screen, from the line being sung; each line shows as it comes,
  * and lines Gemini missed are asked for once more after that. The whole is kept in a file named after the lyrics
- * themselves: other lyrics for the song (another source) are another file. A passing "busy" is asked again quietly, for as long as
+ * themselves: other lyrics for the song (another source) are another file. A passing "busy", or no connection, is asked again quietly, for as long as
  * the lyrics are on the screen. One kept from an older [VERSION] of the question shows as it is and is asked again, quietly, when its
  * lyrics are on the screen. Once the playing song has gone on for a little, the next one is asked for ahead of time ([follow]). The states are touched on the main thread only.
  */
@@ -334,7 +333,14 @@ object Translate {
                 (LOOK_MS - at()).let { if (it > 0) wait(it) }
                 if (open(id)) start(lines, tapped = false)
             }
-            awaitCancellation()
+            // no connection: nothing else asks again while the same screen stays up
+            var n = 0
+            snapshotFlow { states[id] as? State.Failed }.collect { f ->
+                if (f?.why != Gemini.Problem.Offline) return@collect
+                val ms = WAITS[minOf(n++, WAITS.lastIndex)]
+                do wait(ms) while (!seen())
+                if (states[id] === f) start(lines, tapped = false)
+            }
         } finally {
             val left = (watching[id] ?: 1) - 1
             if (left > 0) watching[id] = left else watching.remove(id)
@@ -355,7 +361,7 @@ object Translate {
         try {
             if (!load(id, lines.size)) {
                 ahead?.let { if (it.id == null) it.job.cancel() else it.job.cancelAndJoin() } // this one first; what the other had is kept
-                if (id !in old) states[id] = (states[id] as? State.Done)?.live(true) ?: State.Loading
+                if (id !in old) states[id] = (states[id] as? State.Done)?.live(true) ?: states[id].takeIf { it is State.Failed && !tapped } ?: State.Loading // asked again quietly: no bars coming and going
                 var n = 0
                 while ((n == 0 && tapped || mayAsk(id)) && fetch(id, lines, tapped, n)) n++
             }

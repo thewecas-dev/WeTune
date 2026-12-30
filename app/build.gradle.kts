@@ -15,8 +15,8 @@ android {
         applicationId = "com.wetune"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "1.6.0"
+        versionCode = 17
+        versionName = "1.7.0"
     }
     // release key lives outside the project (~/.wetune); its path and password are in local.properties (not committed)
     signingConfigs {
@@ -53,7 +53,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("io.coil-kt.coil3:coil-compose:3.0.4")
     implementation("io.coil-kt.coil3:coil-network-okhttp:3.0.4")
-    implementation("dev.chrisbanes.haze:haze:1.2.2")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1") // installs Compose's baseline profiles: less jank on first runs
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
     testImplementation("junit:junit:4.13.2")

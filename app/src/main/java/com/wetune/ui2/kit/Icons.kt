@@ -69,9 +69,6 @@ object Icons2 {
     val You = Ic2(line("M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4.5 20c.6-3.6 3.7-6 7.5-6s6.9 2.4 7.5 6")) // You tab; your account; sign in
     val Back = Ic2(line("M15 5l-7 7 7 7")) // Go back one page
     val Chevron = Ic2(line("M9 5l7 7-7 7")) // Opens a page (row trailing mark)
-    val OpenUp = Ic2(line("M5 15l7-7 7 7")) // Open Now Playing
-    val Down = Ic2(line("M5 9l7 7 7-7")) // Close a page that came up from below
-    val Tools = Ic2(line("M4 7h9M17 7h3M4 17h3M11 17h9M15 5a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM9 15a2 2 0 1 1 0 4 2 2 0 0 1 0-4z")) // A page's tools
     val Close = Ic2(line("M6 6l12 12M18 6 6 18")) // Dismiss, clear a field, remove a recent search
     val More = Ic2(fill("M5 10.25a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5zM12 10.25a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5zM19 10.25a1.75 1.75 0 1 1 0 3.5 1.75 1.75 0 0 1 0-3.5z")) // More actions for this item
     val Expand = Ic2(line("M3 9V5a2 2 0 0 1 2-2h4M15 3h4a2 2 0 0 1 2 2v4M21 15v4a2 2 0 0 1-2 2h-4M9 21H5a2 2 0 0 1-2-2v-4")) // Go full screen
@@ -98,7 +95,6 @@ object Icons2 {
     val Audio = Ic2(line("M4 10v4M8 7v10M12 4v16M16 8v8M20 10.5v3")) // Audio panel: output, levels
     val Equalizer = Ic2(line("M6 4v7M6 16v4M12 4v2.5M12 11.5V20M18 4v9M18 18v2M6 11a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM12 6.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM18 13a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5z")) // Equalizer
     val Playing = Ic2(line("M6 19v-6M10 19V7M14 19v-9M18 19v-4")) // This row is playing
-    val VolLow = Ic2(line(SPEAKER)) // Volume, quiet end
     val Volume = Ic2(line(SPEAKER + "M15.5 9a4.2 4.2 0 0 1 0 6M18.3 6.5a8 8 0 0 1 0 11")) // Volume, loud end; even out loudness
     val SoundOff = Ic2(line(SPEAKER + "M15.5 9.5l5 5M20.5 9.5l-5 5")) // Sound off: the speaker with a cross (a moment muted)
     val Phone = Ic2(line(PHONE_FRAME + "M11 18h2")) // This phone: speaker output
@@ -172,16 +168,11 @@ object Icons2 {
     val SyncNow = Ic2(line("M20 12a8 8 0 0 1-13.7 5.6M4 12a8 8 0 0 1 13.7-5.6M17.7 3v3.6h-3.6M6.3 21v-3.6h3.6")) // Sync now; check for updates
     val Synced = Ic2(line(CLOUD + "M9.5 13.5l2 2 3.5-4")) // In sync with YouTube Music
     val SyncPending = Ic2(line(CLOUD + "M12 16.5v-5M9.8 13.7 12 11.5l2.2 2.2")) // Changes waiting to sync
-    val Offline = Ic2(line("M7 18.5h10a4.5 4.5 0 0 0 1.9-.42M20.9 14.6a4.5 4.5 0 0 0-3.3-5.06A6 6 0 0 0 9.4 5.2M6.6 8.2a6 6 0 0 0-.5 1.4A4.5 4.5 0 0 0 7 18.5M3 3l18 18")) // No connection: only that
     val Alert = Ic2(line("M10.3 4.6 2.9 17.5A2 2 0 0 0 4.6 20.5h14.8a2 2 0 0 0 1.7-3L13.7 4.6a2 2 0 0 0-3.4 0zM12 9.5v4.5"), fill("M12 15.8a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4z")) // Couldn't load; sign-in expired
     val SignOut = Ic2(line("M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16.5 14.5 12 10 7.5M14.5 12H4")) // Sign out
-    val Gauge = Ic2(line("M5.64 18.36A9 9 0 1 1 18.36 18.36M12 12l3.5-4.5"), fill(circle(12f, 12f, 1.5f))) // Frame times (dev)
 
     // settings
-    val Settings = Ic2(line("M10.13 5.46L10.59 3.11L13.41 3.11L13.87 5.46A6.8 6.8 0 0 1 15.30 6.05L17.29 4.72L19.28 6.71L17.95 8.70A6.8 6.8 0 0 1 18.54 10.13L20.89 10.59L20.89 13.41L18.54 13.87A6.8 6.8 0 0 1 17.95 15.30L19.28 17.29L17.29 19.28L15.30 17.95A6.8 6.8 0 0 1 13.87 18.54L13.41 20.89L10.59 20.89L10.13 18.54A6.8 6.8 0 0 1 8.70 17.95L6.71 19.28L4.72 17.29L6.05 15.30A6.8 6.8 0 0 1 5.46 13.87L3.11 13.41L3.11 10.59L5.46 10.13A6.8 6.8 0 0 1 6.05 8.70L4.72 6.71L6.71 4.72L8.70 6.05A6.8 6.8 0 0 1 10.13 5.46zM12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6z")) // Settings for this surface
     val Appearance = Ic2(line(RING), fill("M12 3a9 9 0 0 1 0 18z")) // Appearance page
-    val Customize = Ic2(line("M4 7h8M16 7h4M4 17h4M12 17h8M14 5a2 2 0 1 1 0 4 2 2 0 0 1 0-4zM10 15a2 2 0 1 1 0 4 2 2 0 0 1 0-4z")) // Customize page
-    val SongMenu = Ic2(line("M6 4h12a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z"), fill("M8 10.8a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4zM12 10.8a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4zM16 10.8a1.2 1.2 0 1 1 0 2.4 1.2 1.2 0 0 1 0-2.4z")) // Song menu page
     val Playback = Ic2(line(RING), solid("M10.5 9.2v5.6l4.3-2.8z")) // Playback page
     val Sources = Ic2(line("M9 3v4M15 3v4M6.5 7h11v3.5a5.5 5.5 0 0 1-11 0zM12 16v5")) // Sources and add-ons
     val Storage = Ic2(line("M12 3c4.4 0 8 1.3 8 3s-3.6 3-8 3-8-1.3-8-3 3.6-3 8-3zM4 6v12c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3")) // Storage & backup page
@@ -199,11 +190,6 @@ object Icons2 {
     val Timing = Ic2(line("M12 6.5a7 7 0 1 1 0 14 7 7 0 0 1 0-14zM12 13.5V10M10 3h4M18 6.5l1.3-1.3")) // Lyrics timing offset
     val Romanize = Ic2(line("M3.5 18 7.5 7l4 11M5 14.5h5M14 12.5h6.5M18 10l2.5 2.5-2.5 2.5")) // Show lyrics in Latin letters
     val Translate = Ic2(line("M12 4a8 8 0 1 1 0 16 8 8 0 0 1 0-16zM4 12h16M12 4c2.5 2.3 3.6 5 3.6 8s-1.1 5.7-3.6 8c-2.5-2.3-3.6-5-3.6-8s1.1-5.7 3.6-8z")) // Lyrics in English: a globe
-    val CanvasApple = Ic2(
-        line(CANVAS_FRAME),
-        fill("M12 11.24c.42-.35.91-.49 1.33-.42.7.07 1.26.56 1.33 1.4.07.91-.28 1.89-.84 2.52-.35.35-.7.42-1.05.28-.49-.21-1.05-.21-1.54 0-.35.14-.7.07-1.05-.28-.56-.63-.91-1.61-.84-2.52.07-.84.63-1.33 1.33-1.4.42-.07.91.07 1.33.42z"),
-        fill("M12.14 10.61c-.07-.7.42-1.33 1.12-1.4.07.7-.42 1.33-1.12 1.4z"),
-    ) // Apple Music's Canvas
     val CanvasSpotify = Ic2(line(CANVAS_FRAME), Glyph("M9.2 10.3c1.9-.7 3.8-.6 5.6.3M9.6 12.3c1.6-.5 3.2-.4 4.7.3M10 14.3c1.3-.4 2.6-.3 3.8.3", width = 1.4f)) // Spotify's Canvas (the mark kept as drawn)
 }
 

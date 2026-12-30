@@ -81,7 +81,7 @@ private fun sceneCorner(): Dp = Shape2.card(LocalScreenCorner.current)
 @Composable
 internal fun Say(title: String, line: String, modifier: Modifier = Modifier) = Column(modifier.semantics(mergeDescendants = true) { heading() }) {
     BasicText(title, style = Type2.hero.copy(color = Dark2.text), maxLines = 2, overflow = TextOverflow.Ellipsis)
-    BasicText(line, Modifier.padding(top = Space2.xs), style = Type2.row.copy(color = Dark2.text), maxLines = 2, overflow = TextOverflow.Ellipsis)
+    BasicText(line, Modifier.padding(top = Space2.xs), style = Type2.row.copy(color = Accent2.softer(Dark2.text)), maxLines = 2, overflow = TextOverflow.Ellipsis)
 }
 
 /** The cover as big as the room allows; a video's picture whole, 16:9. */
@@ -220,7 +220,7 @@ internal fun RecapCard(ready: Ready, shape: androidx.compose.ui.graphics.Shape, 
         Row(Modifier.align(Alignment.BottomCenter).padding(pad).fillMaxWidth().height(MomentsGeo.ROW.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f).padding(end = MomentsGeo.GAP.dp).clearAndSetSemantics {}) { // the card says it
                 BasicText(title, style = MiniSizes.TITLE.copy(color = c.text, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                BasicText(line, style = MiniSizes.ARTIST.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                BasicText(line, style = MiniSizes.ARTIST.copy(color = subInk()), maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
             val playing = playingTen(end.from) && Playback.wanted
             Box(Modifier.size(Space2.touch), contentAlignment = Alignment.Center) {

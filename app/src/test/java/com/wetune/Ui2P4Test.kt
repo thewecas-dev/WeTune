@@ -2,36 +2,20 @@ package com.wetune
 
 import androidx.compose.ui.unit.dp
 import com.wetune.ui2.ArtistInfoDims
-import com.wetune.ui2.kit.Fan
-import com.wetune.ui2.kit.HeaderDims
 import com.wetune.ui2.kit.SheetDims
 import com.wetune.ui2.np.PillGap
-import com.wetune.ui2.BarGeometry
 import com.wetune.ui2.np.BEST_THICK
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** 2026-12-11 feedback: concentric sheets, the fanned covers, the Playing-from gap, the artist info sheet. */
+/** 2026-12-11 feedback: concentric sheets, the Playing-from gap, the artist info sheet. */
 class Ui2P4Test {
     @Test fun sheetInsideIsConcentric() {
         val screen = 46.dp
         assertEquals(38f, SheetDims.corner(screen).value) // floats 8 in
         assertEquals(22f, SheetDims.inner(screen).value) // cover and cards: the sheet's corner minus the 16 inset
         assertEquals(SheetDims.corner(screen) - SheetDims.INSET, SheetDims.inner(screen))
-    }
-
-
-    @Test fun fanStartsTuckedAndEndsFanned() {
-        val start = Fan.pose(0f, 1f)
-        assertEquals(0f, start.shift); assertEquals(0f, start.alpha); assertEquals(HeaderDims.FAN_FROM, start.scale)
-        val left = Fan.pose(1f, -1f)
-        assertEquals(-HeaderDims.FAN_SHIFT, left.shift); assertEquals(HeaderDims.FAN_TILT, left.tilt); assertEquals(1f, left.scale); assertEquals(1f, left.alpha)
-        assertEquals(1f, Fan.pose(0.5f, 1f).alpha) // seen before it lands, so it reads as coming out from behind
-        assertFalse(Fan.ready(landing = true, loaded = true))
-        assertFalse(Fan.ready(landing = false, loaded = false))
-        assertTrue(Fan.ready(landing = false, loaded = true))
     }
 
     @Test fun bestPartIsOnlySlightlyThicker() {

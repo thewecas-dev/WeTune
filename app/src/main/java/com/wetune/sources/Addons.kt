@@ -77,10 +77,8 @@ object Addons {
         return a
     }
 
-    fun reorder(ids: List<String>) = save(ids.mapNotNull { id -> list.firstOrNull { it.id == id } } + list.filter { it.id !in ids })
     fun remove(a: Addon) = save(list.filter { it.base != a.base })
     fun setEnabled(a: Addon, on: Boolean) = save(list.map { if (it.base == a.base) it.copy(enabled = on) else it })
-    fun setQuality(a: Addon, value: String) = save(list.map { if (it.base == a.base) it.copy(quality = value) else it })
 
     private fun params(a: Addon) = if (a.qualityKey != null && a.quality != null) "${a.qualityKey}=${a.quality.urlEncode()}" else ""
 

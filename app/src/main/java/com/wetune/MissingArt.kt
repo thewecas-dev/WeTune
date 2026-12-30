@@ -2,6 +2,7 @@ package com.wetune
 
 import com.wetune.sources.Track
 import com.wetune.youtube.YouTube
+import com.wetune.youtube.isVideoArt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -42,3 +43,18 @@ internal fun bareRefs(songs: List<Track>): List<String> = songs.filter { it.sour
 
 /** [t] with its cover from [arts] (YouTube id to link), if it has none. */
 internal fun withArt(t: Track, arts: Map<String, String>): Track = if (t.art != null || t.source != "yt") t else arts[t.ref]?.let { t.copy(art = it) } ?: t
+
+/**
+ * A video's song as Now Playing's Full width shows it: with its album's square cover where one of the [known] songs has it, that is one of the same album, or
+ * the same title, by one of its artists; else as it is.
+ */
+internal fun withAlbumArt(t: Track, known: Sequence<Track>): Track {
+    if (!isVideoArt(t.art)) return t
+    val title = SourceMatch.clean(t.title); val start = title.substringBefore(' '); val album = t.album.substringBefore(' ')
+    val same = known.firstOrNull { k ->
+        k.art?.startsWith("http") == true && !isVideoArt(k.art) && k.album.isNotBlank() &&
+            ((album.isNotEmpty() && k.album.startsWith(album, true) && Motion.sameAlbum(k.album, t.album)) || (title.isNotEmpty() && k.title.contains(start, true) && SourceMatch.clean(k.title) == title)) &&
+            Motion.sharesArtist(k.artist, t.artist)
+    } ?: return t
+    return t.copy(art = same.art, album = same.album)
+}

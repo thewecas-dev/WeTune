@@ -40,9 +40,9 @@ object Settings {
     var canvasSource by Str("canvas_source", "spotify") // spotify | apple: whose Canvas plays when a song has both
     var npImmersiveAuto by Bool("np2_immersive_auto", false) // ...going in by itself when a song has a Canvas
     var npImmersiveStyle by Str("np2_immersive_style", "corner") // unused by the new UI since 2026-12-11 (its full-screen Canvas always shows the mini player); kept so old prefs load
-    // Customize's Look (see LOOKS): picking one sets the keys below it; the fine-tunes change them one by one afterwards
+    // the old Customize's Look (see lookMigration), kept with the keys below it so saved choices still load
     var npLook by Str("np2_look", "poster")
-    var npBackground by Str("np2_background", "blur") // flow | gradient | blur | black (Midnight) (older choices map to the nearest; see backgroundMigration)
+    var npBackground by Str("np2_background", "melt") // colour (Cover colour) | shade (Gradient) | melt | flow | black (Midnight) (older choices map to the nearest; see backgroundMigration)
     var recordVariant by Str("np2_record_variant", "centre") // the Record cover: centre (disc) | sleeve
     var coverAspect by Str("np2_cover_aspect", "9:16") // 1:1 | 3:4 | 9:16 | fill (down to the controls) (see aspectMigration)
     var npCover by Str("np3_cover", "full") // the new Now Playing's cover: full (Full width, melting into the colour below) | square (framed, inset 24) | edge (Edge to edge: top and sides, filling down to the controls)
@@ -89,7 +89,7 @@ object Settings {
     var aodLandscape by Bool("aod_landscape", false) // standby always opens sideways
     var autoDownloadLiked by Bool("auto_download_liked", false) // liked songs download by themselves on Wi-Fi
     var bestPartMarker by Bool("best_part_marker", true) // the most replayed stretch drawn brighter on the seek bar
-    var frostSheets by Bool("frost_sheets", false) // Look › Bottom sheet background: Frosted (glass over the page), off: Gradient (the cover's colours)
+    var frostSheets by Bool("frost_sheets", false) // Look › Bottom sheet background: Frosted (glass over the page), off: the colour of the cover it's about
     var startAtBestPart by Bool("start_at_best_part", false) // every song (with one) starts at its best part
     var crossfade by Str("crossfade", "6") // seconds the end of a song overlaps the next one: 0 (off) | 3 | 6 | 9 | 12
     var autoplay by Bool("autoplay", true)
@@ -105,6 +105,7 @@ object Settings {
     var searchPicks by Str("search_picks", "") // the same, but only what was played or opened from Search's results (videos too)
     // the UI rebuild (ui2)
     var screenCorner by IntPref("screen_corner", 0) // the screen's corner radius: 0 = the device's value, else dp (picked by eye)
+    var playCounts by Bool("play_counts", false) // search results, albums, artists, playlists and the song menu show songs' public YouTube play counts (see playCount, showsPlays)
     var compactNavbar by Bool("compact_navbar", false) // the tabs capsule shows icons only, no labels
     var npShowLine by Bool("np_show_line", false) // resting Now Playing shows the line being sung
     var npShowNext by Bool("np_show_next", false) // resting Now Playing shows the next song
@@ -141,17 +142,6 @@ object Settings {
 
     /** [card] was opened by a link that carried no cover; now it has one. */
     fun fillArt(card: Card) { recentItems = recents().joinToString("\n") { recentJson(if (it is Card && it.browseId == card.browseId && it.art == null) card else it) } }
-
-    /** The value [key] has when the user never changed it (null for an unknown key). */
-    fun defaultOf(key: String): Any? = all[key]?.default
-
-    /** Puts [keys] back to their defaults, written rather than removed: migrate() reads some keys' absence as an older install. */
-    fun reset(keys: Collection<String>) {
-        val e = prefs.edit()
-        keys.forEach { k -> when (val d = all[k]?.default) { is String -> e.putString(k, d); is Boolean -> e.putBoolean(k, d); is Int -> e.putInt(k, d) } }
-        e.apply()
-        keys.forEach { all[it]?.reload() }
-    }
 
     // never written to a settings file: sign-in secrets and what's playing / was searched
     private val PRIVATE = setOf("seen_version", "update_checked_day", "cookie", "subsonic_pass", "spotify_dc", "radio_seed", "last_from", "recent_searches", "recent_items", "search_picks", "cache_v2", "standby_hint_seen", "new_ui")
@@ -236,19 +226,12 @@ object Settings {
         if (gone.isNotEmpty()) p.edit().apply { gone.forEach(::remove) }.apply()
     }
 
-    /** Customize's Look [l]: its cover, background, card, controls, seek bar and lyric alignment (the fine-tunes start from these). */
-    fun applyLook(l: Look) {
-        npLook = l.key; coverStyle = l.cover; coverAspect = l.aspect; recordVariant = "centre"; npBackground = l.background
-        npCardOn = l.card; npControls = l.controls; seekStyle = l.seek; lyricsAlign = l.align
-    }
-
     private abstract class Pref(val key: String, val kind: Char) {
         init { all[key] = this }
         abstract fun reload()
-        abstract val default: Any
     }
 
-    private class Str(key: String, override val default: String) : Pref(key, 's'), ReadWriteProperty<Any?, String> {
+    private class Str(key: String, private val default: String) : Pref(key, 's'), ReadWriteProperty<Any?, String> {
         private val state by lazy { mutableStateOf(prefs.getString(key, default) ?: default) }
         override fun reload() { state.value = prefs.getString(key, default) ?: default }
         override fun getValue(thisRef: Any?, property: KProperty<*>) = state.value
@@ -258,7 +241,7 @@ object Settings {
         }
     }
 
-    private class IntPref(key: String, override val default: Int) : Pref(key, 'i'), ReadWriteProperty<Any?, Int> {
+    private class IntPref(key: String, private val default: Int) : Pref(key, 'i'), ReadWriteProperty<Any?, Int> {
         private val state by lazy { mutableStateOf(prefs.getInt(key, default)) }
         override fun reload() { state.value = prefs.getInt(key, default) }
         override fun getValue(thisRef: Any?, property: KProperty<*>) = state.value
@@ -268,7 +251,7 @@ object Settings {
         }
     }
 
-    private class Bool(key: String, override val default: Boolean) : Pref(key, 'b'), ReadWriteProperty<Any?, Boolean> {
+    private class Bool(key: String, private val default: Boolean) : Pref(key, 'b'), ReadWriteProperty<Any?, Boolean> {
         private val state by lazy { mutableStateOf(prefs.getBoolean(key, default)) }
         override fun reload() { state.value = prefs.getBoolean(key, default) }
         override fun getValue(thisRef: Any?, property: KProperty<*>) = state.value
@@ -316,18 +299,7 @@ fun standbyStyleMigration(style: String): String = cutTo(
     "record",
 )
 
-/** Customize's Looks, each a tested set the fine-tunes start from (see [Settings.applyLook]). Poster is today's default. */
-data class Look(val key: String, val label: String, val cover: String, val aspect: String, val background: String, val card: Boolean, val controls: String, val seek: String, val align: String)
-
-val LOOKS = listOf(
-    Look("poster", "Poster", "edge", "9:16", "gradient", true, "default", "thick", "start"),
-    Look("studio", "Studio", "plain", "1:1", "gradient", true, "default", "thick", "start"),
-    Look("vinyl", "Vinyl", "record", "1:1", "blur", true, "default", "wave", "center"),
-    Look("ambient", "Ambient", "plain", "1:1", "flow", false, "pale", "wave", "start"),
-    Look("minimal", "Minimal", "plain", "1:1", "gradient", false, "capsule", "thin", "start"),
-)
-
-/** The Look an update starts on, from the (already cut) cover style: Record → Vinyl, Full width → Poster, anything else → Studio. */
+/** The old Customize's Look an update starts on, from the (already cut) cover style: Record → Vinyl, Full width → Poster, anything else → Studio. */
 fun lookMigration(coverStyle: String): String = when (coverStyle) { "record" -> "vinyl"; "edge" -> "poster"; else -> "studio" }
 
 /** Cover styles: Plain, Record and Full width stay; the WeTune mark (round) → Record; Glow, Tilt, Polaroid, Stack, Reflection → Plain. */
@@ -339,11 +311,14 @@ fun recordVariantMigration(v: String): String = cutTo(v, setOf("centre", "sleeve
 /** Cover shapes: Square, 3:4, Tall 9:16 and Fill the space stay; Phone → 9:16; 4:5, Wide 16:9 and Uncropped → Square. */
 fun aspectMigration(a: String): String = cutTo(a, setOf("1:1", "3:4", "9:16", "fill"), mapOf("device" to "9:16"), "1:1")
 
-/** Backgrounds: Colour flow, Gradient, Blurred art and Midnight (black) stay; the moving washes → Colour flow, Film → Blurred art, the rest → Gradient. */
+/**
+ * Backgrounds: Cover colour, Gradient (saved as "shade"), Melt, Colour flow and Midnight (black) stay; the moving washes → Colour flow, Blurred art (2026-12-30, the user: remove it) and what it had taken in, Film and others → Melt,
+ * the rest → Cover colour. So does "gradient": till 2026-12-30 that was the one colour's key, and no version may save it again, so an old choice (from a backup too) always becomes Cover colour and today's Gradient never does.
+ */
 fun backgroundMigration(b: String): String = cutTo(
-    b, setOf("flow", "gradient", "blur", "black"),
-    mapOf("aurora" to "flow", "sweep" to "flow", "ember" to "flow", "glow" to "flow", "mesh" to "flow", "film" to "blur", "frost" to "blur", "blurdark" to "blur", "stripes" to "blur", "video" to "blur"),
-    "gradient",
+    b, setOf("colour", "shade", "melt", "flow", "black"),
+    mapOf("aurora" to "flow", "sweep" to "flow", "ember" to "flow", "glow" to "flow", "mesh" to "flow", "blur" to "melt", "film" to "melt", "frost" to "melt", "blurdark" to "melt", "stripes" to "melt", "video" to "melt"),
+    "colour",
 )
 
 /** Control layouts: Classic, Tiles, Capsule, Pale stay; Black card → Classic. */

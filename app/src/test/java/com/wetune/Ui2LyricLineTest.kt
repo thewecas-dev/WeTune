@@ -22,17 +22,26 @@ class Ui2LyricLineTest {
     private val timed = listOf(Lyrics.Line(0, ""), Lyrics.Line(20_000, "words")) // a long intro first
     private val plain = listOf(Lyrics.Line(-1, "words"))
 
-    /** The row is there from a song's first frame; only a song known to have no timed lyrics lets it go (2026-12-17, the user). */
-    @Test fun theRowIsKeptUntilItsKnownToBeEmpty() {
+    /** The resting row is there for every song, so the cover never moves (2026-12-30, the user): whatever the lookup brings, once it's over the row holds something. */
+    @Test fun theRowIsNeverLeftEmpty() {
+        assertEquals(LyricSlot.Show.Nothing, LyricSlot.show(null, false)); assertEquals(LyricSlot.Show.Finding, LyricSlot.show(null, true))
+        val music = listOf(Lyrics.Line(0, LyricPick.NOTE), Lyrics.Line(9_000, "")) // an instrumental
+        for (slow in listOf(false, true)) { // a quick answer or a late one
+            assertEquals(LyricSlot.Show.Words, LyricSlot.show(timed, slow)); assertTrue(LyricPick.said(timed).isNotEmpty())
+            for (l in listOf(emptyList(), plain, music)) assertEquals(LyricSlot.Show.Note, LyricSlot.show(l, slow))
+        }
+    }
+
+    /** Full screen: only a song known to have no timed lyrics lets it go. */
+    @Test fun fullScreenKeepsTheRowUntilItsKnownToBeEmpty() {
         assertTrue(LyricSlot.want(true, null))
         assertTrue(LyricSlot.want(true, timed)) // a gap or an intro is still lyrics
         assertFalse(LyricSlot.want(true, emptyList())) // none, or a failed lookup
-        assertFalse(LyricSlot.want(true, plain))
+        assertFalse(LyricSlot.want(true, plain)); assertFalse(LyricSlot.want(true, listOf(Lyrics.Line(0, LyricPick.NOTE)))) // nor an instrumental: an empty row took touches there
         for (l in listOf(null, timed)) assertFalse(LyricSlot.want(false, l)) // the setting off
-        assertTrue(LyricSlot.SETTLE_MS in 100..300) // a known one without lyrics, skipped past sooner, never moves it
     }
 
-    @Test fun findingWaitsForASlowLookup() = assertTrue(LyricSlot.FINDING_MS > LyricSlot.SETTLE_MS && LyricSlot.FINDING_MS <= 300)
+    @Test fun findingWaitsForASlowLookup() = assertTrue(LyricSlot.FINDING_MS in 201..300)
 
     @Test fun aLongLineSlidesAlongAsItsSung() {
         fun at(t: Long, reduced: Boolean = false) = LyricSlot.slide(t, 1_000, 5_000, reduced)

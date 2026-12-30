@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo.svg" width="120" alt="WeTune logo"></p>
+<p align="center"><img src="docs/cover@2x.png" width="900" alt="WeTune, a music player for Android with two-way YouTube Music sync. Three phone screens: a month of listening as a calendar of covers, Now Playing with a tall album picture, and an album page in its cover's colour."></p>
 
 # WeTune
 
@@ -8,6 +8,60 @@ Built from scratch: WeTune isn't a fork or reskin of another player. Every scree
 
 <p align="center"><a href="https://github.com/thewecas-dev/WeTune/releases/latest">Download</a> · <a href="https://github.com/thewecas-dev/WeTune">Star on GitHub</a> · <a href="https://www.instagram.com/thewecas/">Instagram @thewecas</a></p>
 
+## Screenshots
+
+### Lyrics and Now Playing
+
+<table align="center">
+  <tr>
+    <td align="center" valign="top" width="33%"><img src="docs/screenshots/lyrics.webp" width="240" alt="Full-screen lyrics of Amazing Grace, the words lighting up as they are sung"><br><sub>Lyrics, word by word</sub></td>
+    <td align="center" valign="top" width="33%"><img src="docs/screenshots/romanized.webp" width="240" alt="Hindi lyrics written in Latin letters, the original small under each line"><br><sub>Lyrics in Latin letters</sub></td>
+    <td align="center" valign="top" width="33%"><img src="docs/screenshots/queue.webp" width="240" alt="The queue in the colours of the playing cover, with Shuffle, Repeat and Automix above it"><br><sub>Queue with Automix</sub></td>
+  </tr>
+</table>
+
+### Your music, day by day
+
+<table align="center">
+  <tr>
+    <td align="center" valign="top" width="33%"><img src="docs/screenshots/month.webp" width="240" alt="A calendar of November with the cover of each day's most played song"><br><sub>Your month in covers</sub></td>
+    <td align="center" valign="top" width="33%"><img src="docs/screenshots/year.webp" width="240" alt="The year 2026 as twelve small calendars of covers, with the 10 most played songs and Moments below"><br><sub>Your whole year</sub></td>
+    <td align="center" valign="top" width="33%"><img src="docs/screenshots/share.webp" width="240" alt="The year as a picture, ready to share or save"><br><sub>A picture to share</sub></td>
+  </tr>
+</table>
+
+### Moments
+
+<table align="center">
+  <tr>
+    <td align="center" valign="top" width="33%"><img src="docs/screenshots/moment-song.webp" width="240" alt="A moment about the most played song of the month: its cover, 70 plays and a bar for every day"><br><sub>The song you played most</sub></td>
+    <td align="center" valign="top" width="33%"><img src="docs/screenshots/moment-day.webp" width="240" alt="A moment about the longest day of listening, one cover for each of its 41 plays"><br><sub>Your longest day</sub></td>
+    <td align="center" valign="top" width="33%"><img src="docs/screenshots/moment-months.webp" width="240" alt="A moment with twelve covers, one song from every month of the year"><br><sub>One song from every month</sub></td>
+  </tr>
+</table>
+
+### Find your music
+
+<table align="center">
+  <tr>
+    <td align="center" valign="top" width="33%"><img src="docs/screenshots/home.webp" width="240" alt="Home with cards for your December and your 2026 so far, and songs to continue with"><br><sub>Home with your recaps</sub></td>
+    <td align="center" valign="top" width="33%"><img src="docs/screenshots/search.webp" width="240" alt="Search results for Coldplay: the artist on top, then songs with their play counts, then albums"><br><sub>Search with play counts</sub></td>
+    <td align="center" valign="top" width="33%"><img src="docs/screenshots/artist.webp" width="240" alt="The page of Dua Lipa in the colour of her picture, with her latest release and top songs"><br><sub>Pages in the artist's colour</sub></td>
+  </tr>
+</table>
+
+### Make it yours
+
+<table align="center">
+  <tr>
+    <td align="center" valign="top" width="33%"><img src="docs/screenshots/standby.webp" width="240" alt="Standby mode: the time, the cover as a record with the song's progress around it, on black"><br><sub>Standby mode</sub></td>
+    <td align="center" valign="top" width="33%"><img src="docs/screenshots/equalizer.webp" width="240" alt="The equalizer: a ten-band curve with presets below it"><br><sub>Equalizer you can draw</sub></td>
+    <td align="center" valign="top" width="33%"><img src="docs/screenshots/look.webp" width="240" alt="Look settings: cover styles, backgrounds and control styles for Now Playing"><br><sub>Your own Now Playing</sub></td>
+  </tr>
+</table>
+
+<p align="center"><sub>Screens drawn by the app's own code on a computer. The listening numbers are sample data. Canvas, music videos and the home screen widget are not pictured.</sub></p>
+
 ## Features
 
 ### Listening and sync
@@ -15,6 +69,8 @@ Built from scratch: WeTune isn't a fork or reskin of another player. Every scree
 - Home feed, Search and Library (list or grid)
 - Moods and genres: the ones you played lately on Home, and matching ones in Search
 - Your days, month and year: a calendar of what you listened to and your most played songs and artists, kept on your phone, to share as a picture
+- Moments: full-screen cards on Home that play the best part of a song, and your month and year told the same way: the song you played most, the artist you came back to, your longest day, one song from every month
+- Public play counts beside songs, if you turn them on
 - Import Spotify playlists by link (the first 100 songs) or from an exported file
 - Equalizer with a curve you can draw and presets you can save
 - Home screen widget
@@ -26,13 +82,14 @@ Built from scratch: WeTune isn't a fork or reskin of another player. Every scree
 ### Now Playing
 - One player that changes shape: the mini player, Now Playing and the immersive bar are a single surface, with a drag that follows your finger
 - Immersive Canvas: the song's Canvas full screen, as a floating bar or with the title over it, with optional lyrics; it can turn on by itself for songs that have one
+- Tall album pictures from Apple Music in the Full width cover style, for albums that have one
 - Animated covers from Spotify Canvas (sign in to Spotify) and Apple Music motion artwork, with a compact Cover / Canvas switch
 - Inline lyrics above the seek bar and full-screen lyrics, with word-by-word highlighting, romanization and, with your own Google Gemini key, English under every line
 - Lyrics from BetterLyrics, LRCLIB, lrc.red, KuGou, NetEase, YouTube Music, JioSaavn and Spotify (sign in to Spotify), matched automatically or in your own order
 - Audio panel with output switching
 
 ### Queue and song menu
-- Swipe a song right to add it to the queue, left to play it next
+- Swipe a song right to play it next, left to like it
 - In the queue: swipe to play next or remove, drag to reorder, long-press for the song menu
 - Song menu: Like beside the song, four quick tiles (pick them in Settings), Download, Share, Go to artist and album, Song info
 
@@ -47,7 +104,7 @@ Built from scratch: WeTune isn't a fork or reskin of another player. Every scree
 ### Look and feel
 - Frosted glass surfaces, the Geist font and hand-drawn icons
 - Three cover styles: Full width, Square and Edge to edge
-- Backgrounds: Gradient, Blurred art, Colour flow and Midnight
+- Backgrounds: Cover colour, Gradient, Melt, Colour flow and Midnight
 - Control styles: Centred, Capsule, Split and Wide, with Line, Thick, Wave and Layered waves seek bars
 - Standby mode: a calm, bright screen for when the phone is resting, in portrait or landscape
 - Light, dark or system theme
@@ -85,12 +142,12 @@ The key alias is `wetune`. Then run `./gradlew assembleRelease`.
 
 - No analytics, crash reporting or tracking SDKs.
 - Your Google sign-in cookie, Spotify sign-in cookie and Subsonic password stay on the device, in the app's private storage, and are each only sent to their own service. They are left out of settings backups.
-- WeTune talks directly to the services you use: YouTube Music, JioSaavn, your Subsonic server or add-ons, the lyrics providers listed above, Google Gemini if you turn on Translate (only the lyrics and your key are sent), Spotify and Apple Music for animated covers. For Spotify's Canvas and lyrics it also reads a public GitHub gist that holds Spotify's current time-code secret.
+- WeTune talks directly to the services you use: YouTube Music, JioSaavn, your Subsonic server or add-ons, the lyrics providers listed above, Google Gemini if you turn on Translate (only the lyrics and your key are sent), Spotify for animated covers, and Apple Music for animated covers and tall album pictures. For Spotify's Canvas and lyrics it also reads a public GitHub gist that holds Spotify's current time-code secret.
 - Reporting plays to YouTube Music history can be turned off in Settings.
 
 ## Tech stack
 
-Kotlin, Jetpack Compose, Media3 (ExoPlayer and MediaSession), OkHttp, Coil 3, Haze, NewPipe Extractor.
+Kotlin, Jetpack Compose, Media3 (ExoPlayer and MediaSession), OkHttp, Coil 3, NewPipe Extractor.
 
 ## Credits
 
@@ -99,7 +156,7 @@ Kotlin, Jetpack Compose, Media3 (ExoPlayer and MediaSession), OkHttp, Coil 3, Ha
 - [NewPipe Extractor](https://github.com/TeamNewPipe/NewPipeExtractor)
 - [OkHttp](https://github.com/square/okhttp)
 - [Coil](https://github.com/coil-kt/coil)
-- [Haze](https://github.com/chrisbanes/haze)
+- Face detection on covers: [YuNet](https://github.com/opencv/opencv_zoo/tree/main/models/face_detection_yunet), MIT License ([copy](app/src/main/assets/faces-LICENSE.txt))
 - Lyrics: [BetterLyrics](https://lyrics-api.boidu.dev), [LRCLIB](https://lrclib.net), [lrc.red](https://lrc.red), KuGou, NetEase Cloud Music, YouTube Music
 
 ## Disclaimer

@@ -1,6 +1,5 @@
 package com.wetune
 
-import androidx.compose.ui.graphics.Color
 import com.wetune.ui2.Nav2
 import com.wetune.ui2.standby.Standby2
 import com.wetune.ui2.standby.StandbyGestures

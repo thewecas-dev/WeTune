@@ -301,7 +301,7 @@ private fun MomentsEmpty(onFind: () -> Unit) = Column(Modifier.padding(top = Spa
             }
         }
         BasicText("Moments start as you listen", Modifier.padding(top = Space2.gutter), style = Type2.title.copy(color = c.text))
-        BasicText("Replay a favourite, like a song or follow an artist. Their best parts show up here.", Modifier.padding(top = Space2.xs), style = Type2.secondary.copy(color = c.text2))
+        BasicText("Replay a favourite, like a song or follow an artist. Their best parts show up here.", Modifier.padding(top = Space2.xs), style = Type2.secondary.copy(color = subInk()))
         PillButton(Icons2.Artist, "Find artists to follow", Modifier.padding(top = Space2.gutter), onClick = onFind)
     }
 }

@@ -1,9 +1,7 @@
 package com.wetune
 
 import com.wetune.ui2.MoodGlyph
-import com.wetune.ui2.kit.HazeMath
 import com.wetune.ui2.kit.Icons2
-import com.wetune.ui2.kit.NpBackdropStyle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -12,14 +10,6 @@ import org.junit.Test
 
 /** 2026-12-12: one backdrop style for resting Now Playing, its rooms and the sheets; Search's mood tile glyphs. */
 class Ui2BackdropSearchTest {
-    @Test fun veilIsTheRestingOneTopToFoot() {
-        val s = NpBackdropStyle.veilStops(0.7f)
-        assertEquals(0f to HazeMath.VEIL_TOP, s.first())
-        assertEquals(1f to 0.7f, s.last())
-        assertTrue(s.zipWithNext().all { (a, b) -> a.first <= b.first && a.second <= b.second }) // never lighter toward the controls
-        assertTrue(NpBackdropStyle.SATURATION in 1.2f..1.3f)
-    }
-
     @Test fun fullScreenRevealRuleIsShared() {
         assertFalse(com.wetune.ui2.np.Room2.revealOnly(fullScreen = false, onMini = false)) // resting: an art tap toggles too
         assertTrue(com.wetune.ui2.np.Room2.revealOnly(fullScreen = true, onMini = false)) // lyrics or Canvas full screen: only reveals

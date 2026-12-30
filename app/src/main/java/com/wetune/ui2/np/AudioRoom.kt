@@ -138,7 +138,7 @@ private fun NowCard(t: Track, modifier: Modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.s)) {
             Column(Modifier.weight(1f)) {
                 BasicText(sourceName(t), style = Type2.row.copy(color = c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                BasicText(label ?: "Loading…", style = Type2.secondary.copy(color = c.text2), maxLines = if (narrowScreen()) 2 else 1, overflow = TextOverflow.Ellipsis)
+                BasicText(label ?: "Loading…", style = Type2.secondary.copy(color = subInk()), maxLines = if (narrowScreen()) 2 else 1, overflow = TextOverflow.Ellipsis)
             }
             if (label != null) QualityPill(NpBits.qualityBadge(label))
         }
@@ -237,7 +237,7 @@ private fun Pipeline(t: Track, ctx: Context, modifier: Modifier) {
                 Column(Modifier.weight(1f)) {
                     BasicText(name.uppercase(), style = Type2.caption.copy(color = c.text3), maxLines = 1)
                     BasicText(value, style = Type2.row.copy(color = c.text), maxLines = 2)
-                    detail?.let { BasicText(it, style = Type2.secondary.copy(color = c.text2), maxLines = 3) }
+                    detail?.let { BasicText(it, style = Type2.secondary.copy(color = subInk()), maxLines = 3) }
                 }
             }
         }

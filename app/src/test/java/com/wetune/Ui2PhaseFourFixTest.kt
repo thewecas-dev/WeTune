@@ -6,6 +6,7 @@ import com.wetune.ui2.BarGeometry
 import com.wetune.ui2.Route2
 import com.wetune.ui2.Shape2
 import com.wetune.ui2.Tab2
+import com.wetune.ui2.barTitle
 import com.wetune.ui2.plain
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -72,5 +73,12 @@ class Ui2PhaseFourFixTest {
         assertFalse(Route2.Group("history", "History").plain) // song rows with covers
         assertFalse(Route2.Group("liked", "Liked songs").plain)
         assertFalse(Route2.Root(Tab2.Home).plain)
+    }
+
+    /** Every pushed page has its title once: in the title bar's row, or on its picture. */
+    @Test fun pagesWithoutAPictureHaveTheirTitleInTheBar() {
+        for (r in listOf("look", "playback", "account", "storage", "about").map { Route2.Group(it, it) } +
+            listOf(Route2.Month(java.time.YearMonth.of(2026, 12)), Route2.Year(java.time.Year.of(2026)), Route2.Login, Route2.SpotifyLogin)) assertTrue("$r", r.barTitle)
+        for (r in Tab2.entries.map { Route2.Root(it) } + listOf(Route2.Group("history", "History"), Route2.Group("liked", "Liked songs"), Route2.Moods, Route2.Ten(java.time.Year.of(2026)))) assertFalse("$r", r.barTitle)
     }
 }

@@ -22,9 +22,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import com.wetune.Playback
 
-/** The logo's sky blues: the aura's colours when nothing is playing. */
-private val BrandA = Color(0xFF74C0FF)
-private val BrandB = Color(0xFF3B86F5)
+/** The logo's sky blue: the aura's hue when nothing is playing. */
+private val Brand = Color(0xFF74C0FF)
 
 /**
  * A fine grain tile (96 px, tiled): scattered light and dark specks at very low alpha. Laid over the aura it turns
@@ -44,22 +43,16 @@ internal val grain by lazy {
 object AuraArt { var art by androidx.compose.runtime.mutableStateOf<String?>(null) }
 
 /**
- * The app's backdrop: a very light, blurred colour wash across the top of every page, with grain, fading to the page
- * background by the middle of the screen. Its colours come from the playing song's cover (brand blue otherwise) and
- * cross-fade when the song changes. Still: drawn once per colour change, no animation running.
+ * The launch screen's backdrop: a faint, blurred wash across the top, with grain, fading to the page background by the
+ * middle of the screen. Its colour is the pages' own ([com.wetune.ui2.washAt]) in the playing song's hue (brand blue
+ * otherwise) and cross-fades when the song changes. Still: drawn once per colour change, no animation running.
  */
 @Composable
-fun Aura(modifier: Modifier = Modifier, art: String? = AuraArt.art ?: Playback.current?.art, strength: Float = if (WT.c.dark) 0.30f else 0.20f, brand: Boolean = true) {
+fun Aura(modifier: Modifier = Modifier, art: String? = AuraArt.art ?: Playback.current?.art) {
     val c = WT.c
-    val colors = com.wetune.ui.player.coverColors(art)
-    // [brand] false (a page's own colour field): nothing until the art's colours are known, then they fade in
-    val idleA = if (brand) BrandA else Color.Transparent
-    val idleB = if (brand) BrandB else Color.Transparent
-    // Settings › Appearance › Colour wash: on (the original) or off
-    val wash = if (com.wetune.Settings.bgWash) strength else 0f
-    val a by animateColorAsState((colors?.get(0) ?: idleA).copy(alpha = wash.coerceAtMost(1f)), tween(Motion.GLOW * 2), label = "auraA")
-    val b by animateColorAsState((colors?.get(3) ?: idleB).copy(alpha = wash.coerceAtMost(1f)), tween(Motion.GLOW * 2), label = "auraB")
-    val m by animateColorAsState((colors?.get(1) ?: idleA).copy(alpha = (wash * 0.7f).coerceAtMost(1f)), tween(Motion.GLOW * 2), label = "auraM")
+    val field = com.wetune.ui2.rememberFootTint(art).takeIf { art != null } // the cover's one colour, as the pages
+    // Settings › Appearance › Colour wash: on or off
+    val a by animateColorAsState(com.wetune.ui2.washAt(field ?: Brand, c.bg).copy(alpha = if (com.wetune.Settings.bgWash) 1f else 0f), tween(Motion.GLOW * 2), label = "aura")
     // the original grain and spread
     val grainK = 1f
     val spread = 1f
@@ -69,8 +62,8 @@ fun Aura(modifier: Modifier = Modifier, art: String? = AuraArt.art ?: Playback.c
             .drawWithCache {
                 val w = size.width; val h = size.height
                 val blobA = Brush.radialGradient(listOf(a, a.copy(alpha = 0f)), center = Offset(w * 0.12f, h * 0.02f), radius = w * 0.85f * spread)
-                val blobB = Brush.radialGradient(listOf(b, b.copy(alpha = 0f)), center = Offset(w * 0.92f, h * 0.12f), radius = w * 0.75f * spread)
-                val blobM = Brush.radialGradient(listOf(m, m.copy(alpha = 0f)), center = Offset(w * 0.5f, h * 0.38f), radius = w * 0.6f * spread)
+                val blobB = Brush.radialGradient(listOf(a, a.copy(alpha = 0f)), center = Offset(w * 0.92f, h * 0.12f), radius = w * 0.75f * spread)
+                val blobM = Brush.radialGradient(listOf(a.copy(alpha = a.alpha * 0.7f), a.copy(alpha = 0f)), center = Offset(w * 0.5f, h * 0.38f), radius = w * 0.6f * spread)
                 val noise = ShaderBrush(ImageShader(grain, TileMode.Repeated, TileMode.Repeated))
                 val fade = Brush.verticalGradient(0f to Color.Black, 0.55f to Color.Black.copy(alpha = 0.6f), 1f to Color.Transparent)
                 onDrawBehind {

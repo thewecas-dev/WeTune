@@ -57,7 +57,6 @@ object AudioInfo {
 
     /** Quality upgrade per song: "searching" while looking for a 320 kbps copy, then "upgraded" or "none". */
     private val upgrades = mutableStateMapOf<String, String>()
-    val upgrade: String? get() = Playback.current?.id?.let { upgrades[it] }
     fun upgrading(id: String, state: String) = main.post { upgrades[id] = state
         // never show "Finding 320 kbps…" forever: give up on the label after 15 s
         if (state == "searching") main.postDelayed({ if (upgrades[id] == "searching") upgrades[id] = "none" }, 15_000)
@@ -102,16 +101,6 @@ object AudioInfo {
             }
         }
 
-    /** AAC flavour from the codec string (mp4a.40.2 → AAC-LC, .5 → HE-AAC, .29 → HE-AAC v2). */
-    val profile: String?
-        get() = when (codecs?.lowercase()) {
-            "mp4a.40.2" -> "AAC-LC"
-            "mp4a.40.5" -> "HE-AAC"
-            "mp4a.40.29" -> "HE-AAC v2"
-            "opus" -> "Opus"
-            else -> codecs
-        }
-
     /** Size of the current song's file in bytes, once the cache knows it (or the downloaded file). */
     fun contentBytes(): Long {
         val t = Playback.current ?: return 0
@@ -143,9 +132,8 @@ object AudioInfo {
 
     fun formatKhz(hz: Int) = if (hz % 1000 == 0) "${hz / 1000}" else "%.1f".format(hz / 1000f)
 
-    /** YouTube audio formats by itag: approximate average bitrate in kbps, and what they are. */
+    /** YouTube audio formats by itag: approximate average bitrate in kbps. */
     val ItagKbps = mapOf(249 to 50, 250 to 70, 251 to 160, 139 to 48, 140 to 128, 141 to 256, 171 to 128, 172 to 192, 774 to 256)
-    val ItagFormat = mapOf(249 to "Opus in WebM", 250 to "Opus in WebM", 251 to "Opus in WebM", 139 to "AAC in MP4", 140 to "AAC in MP4", 141 to "AAC in MP4", 171 to "Vorbis in WebM", 172 to "Vorbis in WebM", 774 to "Opus in WebM")
 }
 
 /**

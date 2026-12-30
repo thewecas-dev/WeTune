@@ -21,7 +21,6 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -91,7 +90,7 @@ private fun Tile(size: Dp, title: String, line: String?, action: String, onClick
     ) {
         Box(Modifier.size(size), content = content)
         BasicText(title, Modifier.padding(top = Space2.s).clearAndSetSemantics {}, style = Type2.row.copy(color = c.text, fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
-        BasicText(line.orEmpty(), Modifier.clearAndSetSemantics {}, style = Type2.secondary.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        BasicText(line.orEmpty(), Modifier.clearAndSetSemantics {}, style = Type2.secondary.copy(color = subInk()), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -105,19 +104,27 @@ internal fun TenPage(r: Route2.Ten, list: LazyListState, pad: PaddingValues, onP
     DaysChrome(r.key, sum?.face?.track?.art, if (sum != null) ({ onPush(Route2.Share(r.of)) }) else null)
     if (sum == null) return
     val songs = sum.top10.map { it.track }
-    LazyColumn(Modifier.fillMaxSize(), list, pad) {
+    val ink = heroInk(rememberFootTint(sum.face.track.art) ?: c.bg)
+    LazyColumn(Modifier.fillMaxSize(), list, PaddingValues(bottom = pad.calculateBottomPadding())) {
         item("head") {
-            Column(Modifier.fillMaxWidth().padding(horizontal = Space2.gutter), horizontalAlignment = Alignment.CenterHorizontally) {
-                val size = minOf(SLEEVE, LocalConfiguration.current.screenWidthDp.dp - Space2.gutter * 2)
-                SleeveArt(remember(sum) { sum.top10.map { it.track.art } }, size, Shape2.cover(size))
-                BasicText(RecapPick.name(r.of), Modifier.padding(top = Space2.gutter).titleWatch().semantics { heading() }, style = Type2.hero.copy(color = c.text, textAlign = TextAlign.Center), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val what = "${songs.size} most played" + if (RecapPick.running(r.of, days.today)) " so far" else ""
-                BasicText(listOfNotNull(what, sum.tenTime()).joinToString(" · "), style = Type2.secondary.copy(color = c.text2))
-                Row(Modifier.fillMaxWidth().padding(vertical = Space2.gutter), horizontalArrangement = Arrangement.spacedBy(Space2.m)) {
+            Hero(
+                back = { g ->
+                    val top = pad.calculateTopPadding()
+                    val size = minOf(SLEEVE, (g.w - 32f).dp, maxOf((g.height - HeroGeo.BUTTONS - 58f).dp - Space2.gutter - top, (g.side / 2).dp)) // the room between the title bar and the title
+                    SleeveArt(remember(sum) { sum.top10.map { it.track.art } }, size, Shape2.cover(size), Modifier.align(Alignment.TopCenter).padding(top = top))
+                },
+                text = {
+                    HeroTitle(RecapPick.name(r.of), Type2.hero, Modifier.padding(horizontal = Space2.gutter).semantics { heading() }, ink)
+                    val what = "${songs.size} most played" + if (RecapPick.running(r.of, days.today)) " so far" else ""
+                    BasicText(listOfNotNull(what, sum.tenTime()).joinToString(" · "), Modifier.padding(horizontal = Space2.gutter), style = Type2.secondary.copy(color = subInk(ink)), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                },
+            ) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = Space2.gutter), horizontalArrangement = Arrangement.spacedBy(Space2.m)) {
                     PlayButton(playingTen(r.of, sum) && Playback.wanted, Modifier.weight(1f)) { playTen(r.of, sum) }
                     PillButton(Icons2.Shuffle, "Shuffle", Modifier.weight(1f)) { Playback.play(songs.shuffled(), 0, ten(r.of, sum)) }
                 }
             }
+            Spacer(Modifier.height(Space2.l))
         }
         itemsIndexed(sum.top10, key = { _, p -> p.track.id }) { i, p ->
             PlayedRow(p.track, DayText.plays(p.plays), { more(p.track) }, rank = i + 1) { Playback.play(songs, i, ten(r.of, sum)) }

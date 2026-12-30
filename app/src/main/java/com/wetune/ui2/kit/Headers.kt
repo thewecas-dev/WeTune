@@ -4,14 +4,24 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -19,55 +29,35 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.graphicsLayer
 import com.wetune.ui2.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.border
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.ui.draw.clip
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInWindow
 
 /** Header sizes the Collections board fixes (Round 3, 2026-12-11: refs 21, 23, 25, 28). */
 object HeaderDims {
-    val PHOTO = 440.dp // artist photo, edge to edge (old layout; kept for the Kit)
     val EDIT_STACK = 136.dp // the compact stacked cover in edit mode
-    const val WASH_TOP = 0.5f // the cover-colour wash: 50% at the top, 23% halfway, then the background
-    const val WASH_MID = 0.23f
     const val PHOTO_SCRIM = 0.18f // ref 21: only a breath of dark under the status bar; the floating buttons are frosted
-    const val COVER_W = 0.6f // ref 28: the playlist's centred cover, 60% of the width
-    val COVER_MAX = 300.dp
-    const val FAN_SCALE = 0.86f // ref 28: the fanned covers a step smaller than the front one, so they read as behind…
-    const val FAN_SHIFT = 0.38f // …pushed out to each side (of the front cover's width), a clear third of each showing…
-    const val FAN_TILT = 38f // …turned away in perspective (degrees)…
-    const val FAN_DIM = 0.3f // …slightly dimmed, not see-through…
-    const val FAN_SHADE = 0.6f // …and darker still where they pass under the front cover (its shadow edge), easing out
-    const val FAN_FROM = 0.82f // fanning out: they start this big, tucked behind the front cover, unturned, unseen
-    const val FAN_STAGGER_MS = 70L // the second cover follows the first
-    val ARTIST_PHOTO = 190.dp // ref 25: the artist's round photo (2026-12-11, the user: bigger, about 40% of the width)
     val PHOTO_RING = 3.dp // ref 25: the light ring round it
     const val GLOW_ALPHA = 0.75f // the blurred art behind a header (refs 21, 25, 28)
     val GLOW_BLUR = 40.dp // 2026-12-11, the user: a third lighter (was 64)
-    val ARTIST_GLOW = 630.dp // the artist header glow's height on the phone (header ~330 + status and title bars ~100 + GLOW_BELOW): the sheets draw their picture this tall, so it's zoomed the same
-    const val ARTIST_VEIL = 0.08f // the field over the artist glow at its top
-    val GLOW_BELOW = 200.dp // the glow runs this far past the header's foot, so it melts into the page, no seam (2026-12-11)
-    const val GLOW_EASE_FROM = 0.25f // where the glow starts easing into the page colour (of its whole height)
-    const val GLOW_FALLBACK_VEIL = 0.7f // ≤ API 30: the sharp picture under this much of the field
-    val TITLE = 24.sp // ref 28: the playlist title under its cover
+    const val ARTIST_VEIL = 0.08f // how much of the artist glow is gone at its top already
+    const val GLOW_EASE_FROM = 0.25f // where the glow starts melting into the page (of its height)
+    const val GLOW_FALLBACK_VEIL = 0.7f // ≤ API 30: the sharp picture fades this much from its top
+    val TITLE = 24.sp // ref 28: the playlist title
     val NAME = 30.sp // refs 21, 25: the album title over its photo, the artist's name
     val FOLLOW_W = 160.dp // ref 25: the one Follow capsule
 }
@@ -75,6 +65,123 @@ object HeaderDims {
 /** Ref 28's title, refs 21 and 25's names: Hero's weight at the references' sizes. */
 private val TitleStyle = Type2.hero.copy(fontSize = HeaderDims.TITLE, lineHeight = 30.sp, letterSpacing = Type2.title.letterSpacing)
 private val NameStyle = Type2.hero.copy(fontSize = HeaderDims.NAME, lineHeight = 36.sp)
+
+/**
+ * The one hero (2026-12-29, the user: "ensure the space taken by the album, playlist, artist and downloads hero sections takes the same vertical
+ * space", and no cover cut on any side): every collection page's top is [height] tall on a screen [w] × [h] dp, from the screen's top to the end of
+ * its button row. Pure, so it's tested.
+ */
+class HeroGeo(val w: Float, h: Float) {
+    /** A square cover: the full width, less where the screen is short or wide, so its buttons stay above the bottom row. */
+    val side = minOf(w, h * SHARE, maxOf(h - DOCK - BELOW, LEAST))
+    val height = side + BELOW
+
+    /** A picture of [aspect] (width ÷ height): all of it, as big as the room for a square one allows. */
+    fun picture(aspect: Float): Pair<Float, Float> = minOf(w, side * aspect).let { it to it / aspect }
+
+    /** How far the foot of a picture [pw] × [ph] runs on under it, in its widths: gone by the hero's end. */
+    fun runOn(pw: Float, ph: Float): Float = ((height - ph) / pw).coerceAtMost(CoverTail.EXT)
+
+    companion object {
+        const val BELOW = 136f // under a square cover: a title and its line, and the buttons
+        const val BUTTONS = 80f // of it: 16, then the 64 every page's buttons are centred in
+        const val CLEAR = 0.35f // of the cover: big type may climb over the rest; past it the hero grows, so no text is cut
+        private const val SHARE = 0.6f // of the height, on tablets
+        private const val DOCK = BarGeometry.HEIGHT + 16f
+        private const val LEAST = 120f
+    }
+}
+
+/** [back]: the page's art, from the screen's top; then [text] and [buttons], held to the hero's foot, at the same height on every page. */
+@Composable
+fun Hero(modifier: Modifier = Modifier, back: @Composable BoxScope.(HeroGeo) -> Unit, text: @Composable ColumnScope.() -> Unit, buttons: @Composable BoxScope.() -> Unit) {
+    val h = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp.toFloat()
+    BoxWithConstraints(modifier.fillMaxWidth()) {
+        val g = remember(maxWidth, h) { HeroGeo(maxWidth.value, h) }
+        Box(Modifier.fillMaxWidth().heightIn(min = g.height.dp)) {
+            back(g)
+            Column(Modifier.align(Alignment.BottomCenter).overCopy().fillMaxWidth().padding(top = (g.side * HeroGeo.CLEAR).dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                text()
+                Box(Modifier.padding(top = (HeroGeo.BUTTONS.dp - Ctl.PLAY_CIRCLE)).height(Ctl.PLAY_CIRCLE), contentAlignment = Alignment.Center, content = buttons)
+            }
+        }
+    }
+}
+
+/** A hero's title: two lines, more only at the biggest font sizes. */
+@Composable
+private fun heroLines(): Int = if (androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f) 4 else 2
+
+/** A hero title's colour on its page's [field] ([Accent2.title]), coming in with it. */
+@Composable
+internal fun heroInk(field: Color): Color {
+    val c = T2.c
+    return androidx.compose.animation.animateColorAsState(remember(field, c) { Accent2.title(field, c) }, Motion2.fade(), label = "heroInk").value
+}
+
+@Composable
+internal fun HeroTitle(title: String, style: TextStyle, modifier: Modifier = Modifier, ink: Color = T2.c.text) = BasicText(
+    title, modifier.titleWatch(), style = style.copy(color = ink, textAlign = TextAlign.Center),
+    maxLines = heroLines(), overflow = TextOverflow.Ellipsis,
+)
+
+/** Draws a header's cover at its size and corner, with what lies on it and runs on under it ([HeaderArt]'s foot, at a strength), and tells its shape once it's in. */
+typealias HeroCover = @Composable (size: DpSize, corner: Dp, foot: (DrawScope.(Float) -> Unit)?, onShape: (Float) -> Unit) -> Unit
+
+/** The whole of [art] at the screen's top, its foot melting into [base]; where it's narrower than the screen, its sides too. */
+@Composable
+private fun BoxScope.HeroPicture(art: String?, base: Color, g: HeroGeo, cover: HeroCover?) {
+    var shape by rememberSaveable(art) { mutableFloatStateOf(1f) }
+    val (w, h) = g.picture(shape)
+    // read as it draws: the flying cover keeps the first [draw] it was given
+    val foot by rememberUpdatedState(rememberHeroFoot(art, base, g))
+    val ground by rememberUpdatedState(base)
+    val made by androidx.compose.animation.core.animateFloatAsState(if (foot != null) 1f else 0f, Motion2.fade(), label = "foot")
+    val draw: DrawScope.(Float) -> Unit = { a ->
+        drawRect(Brush.verticalGradient(0f to Color.Black.copy(alpha = HeaderDims.PHOTO_SCRIM), 1f to Color.Transparent, endY = size.height * 0.16f), alpha = a)
+        if (made < 1f) drawRect(footVeil(ground, size.height), alpha = a * (1f - made))
+        foot?.let { drawFoot(it, a * made, 0f, size.width, size.height) }
+        g.picture(shape).let { (pw, ph) -> if (pw < g.w) drawRect(sideVeil(ground, size.width), size = Size(size.width, size.height * g.height / ph), alpha = a) }
+    }
+    Box(Modifier.align(Alignment.TopCenter)) {
+        if (cover != null) cover(DpSize(w.dp, h.dp), 0.dp, draw) { shape = it } else HeaderArt(art, "", null, DpSize(w.dp, h.dp), 0.dp, foot = draw) { shape = it }
+    }
+}
+
+/** The light theme's melt ([CoverTail]'s surface goes dark, for white text), and the dark one's till its own is made: its ramp, in the page's colour, there by the edge. */
+private fun footVeil(base: Color, h: Float): Brush {
+    val top = 1f - CoverTail.FROM
+    return Brush.verticalGradient(*Array(9) { i -> i / 8f to base.copy(alpha = CoverTail.ramp(top * (i / 8f - 1f), top, 0f)) }, startY = h * CoverTail.FROM, endY = h)
+}
+
+/** The same ramp at a narrow picture's two sides. */
+private fun sideVeil(base: Color, w: Float): Brush {
+    val stops = (0..8).map { i -> SIDE * i / 8f to base.copy(alpha = CoverTail.ramp(-SIDE * i / 8f, SIDE, 0f)) }
+    return Brush.horizontalGradient(*(stops + stops.reversed().map { (t, c) -> 1f - t to c }).toTypedArray(), endX = w)
+}
+private const val SIDE = 0.16f
+
+/** [CoverTail]'s surface for the whole of [art], whatever its shape, into the page's [base], gone by the hero's end; null in the light theme and till it's made. */
+@Composable
+private fun rememberHeroFoot(art: String?, base: Color, g: HeroGeo): FootArt? {
+    if (art == null || !T2.c.dark) return null
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val key = "$art|${g.w}|${g.height}|${base.value}"
+    val made by androidx.compose.runtime.produceState(heroFeet[key], key) {
+        value = heroFeet[key] ?: withContext(com.wetune.ui.CoverTone.work(Dispatchers.Default)) {
+            smallArt(ctx, art, CoverTail.PX)?.let { b ->
+                val w = CoverTail.PX; val h = (w * b.height / b.width).coerceAtLeast(CoverTail.SMALL / 4)
+                val px = IntArray(w * h).also { android.graphics.Bitmap.createScaledBitmap(b, w, h, true).getPixels(it, 0, w, 0, 0, w, h) }
+                val (pw, ph) = g.picture(b.width / b.height.toFloat())
+                val f = CoverTail.room(px, w, h, g.runOn(pw, ph), field = base)
+                fun rows(from: Int, n: Int) = android.graphics.Bitmap.createBitmap(f.px, from * w, w, w, n, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
+                FootArt(rows(0, f.over), rows(f.over, f.rows - f.over), Color.Unspecified, art)
+            }
+        }?.also { heroFeet.put(key, it) }
+    }
+    return heroFeet[key] ?: made?.takeIf { it.of == art } // never another picture's
+}
+private val heroFeet = android.util.LruCache<String, FootArt>(8)
 
 /**
  * Section header (redesign, refs 21 and 25): "Title ›", the chevron joined to the title and the whole title the tap
@@ -112,296 +219,176 @@ fun SettingsGroupLabel(text: String, modifier: Modifier = Modifier) =
     }
 
 /**
- * Round 3 (refs 21, 25, 28): the header's art itself, blurred big behind the header and reaching [above] it (up under
- * the status bar), fading into [base] (the page's field) at the header's foot: the page's colour comes out of the
- * picture, as in the references. One static RenderEffect blur. Below API 31 (no blur there) the picture itself,
- * darkened and tinted well into the field. [veil]: the field over the glow at its top (less = more picture). Use
- * inside a Box, behind the header's content; it never adds height.
+ * The round artist photo's ground: the photo itself from a small decode, cropped to fill, blurred [HeaderDims.GLOW_BLUR] at [HeaderDims.GLOW_ALPHA],
+ * in [base]'s hue (before Android 10, which can't blend that: [base] alone), never brighter than a page may be ([glowPaints]: a photo on white lit up
+ * the whole top). It fades out to nothing at its own foot, over the page's own
+ * colour, so no edge shows even while that colour is still coming in. Below API 31 (no blur) the picture is sharp, so it's fainter.
  */
 @Composable
-fun BoxScope.ArtGlow(art: String?, base: Color, above: Dp = 0.dp, veil: Float = 0.2f) {
+private fun ArtGlow(art: String?, base: Color, modifier: Modifier) {
     if (art == null) return
-    Box(
-        Modifier.matchParentSize().layout { m, cs ->
-            val extra = above.roundToPx()
-            val tall = cs.maxHeight + extra + HeaderDims.GLOW_BELOW.roundToPx() // overflows the header: drawn, not measured
-            val p = m.measure(cs.copy(minHeight = tall, maxHeight = tall))
-            layout(cs.maxWidth, cs.maxHeight) { p.place(0, -extra) }
-        },
-    ) {
-        GlowPicture(art, Modifier.matchParentSize())
-        Box(Modifier.matchParentSize().background(glowVeil(base, veil)))
-    }
-}
-
-/** The header glow's picture: a small decode, blurred [HeaderDims.GLOW_BLUR] at [HeaderDims.GLOW_ALPHA], cropped to fill. Shared with the sheets' backdrop. */
-@Composable
-internal fun GlowPicture(art: String, modifier: Modifier) {
     val blurs = android.os.Build.VERSION.SDK_INT >= 31
     val ctx = coil3.compose.LocalPlatformContext.current
     val model = remember(art, blurs) { coil3.request.ImageRequest.Builder(ctx).data(art).size(if (blurs) 96 else 540).build() } // blurred anyway: a small decode
+    val melt = remember(blurs) { easedVeil(Color.Black, if (blurs) HeaderDims.ARTIST_VEIL else HeaderDims.GLOW_FALLBACK_VEIL) }
     coil3.compose.AsyncImage(
-        model, null, modifier.then(if (blurs) Modifier.lowBlur(HeaderDims.GLOW_BLUR) else Modifier).graphicsLayer { alpha = HeaderDims.GLOW_ALPHA }, // a 96 px decode: 1/8 size loses nothing
+        model, null,
+        modifier.graphicsLayer { alpha = HeaderDims.GLOW_ALPHA; compositingStrategy = CompositingStrategy.Offscreen }
+            .drawWithContent { drawContent(); glowPaints(base).forEach { (c, how) -> drawRect(c, blendMode = how) }; drawRect(melt, blendMode = BlendMode.DstOut) }
+            .then(if (blurs) Modifier.lowBlur(HeaderDims.GLOW_BLUR) else Modifier), // a 96 px decode: 1/8 size loses nothing
         contentScale = ContentScale.Crop,
     )
 }
 
-/** The field over the glow: [veil] at its top, eased to solid [base]; below API 31 (no blur, the picture sharp) a heavier veil. */
-@Composable
-internal fun glowVeil(base: Color, veil: Float): Brush {
-    val v = if (android.os.Build.VERSION.SDK_INT >= 31) veil else HeaderDims.GLOW_FALLBACK_VEIL
-    return remember(base, v) { easedVeil(base, v) }
-}
+/** What is drawn over the artist's blurred photo, in order: the page [base]'s hue, then the page's limit on brightness. Pure, so it's tested. */
+internal fun glowPaints(base: Color): List<Pair<Color, BlendMode>> = listOf(base to BlendMode.Color, Accent2.brightest(base) to BlendMode.Darken)
 
-/** [base] from [v] at the top to solid at the foot, eased (smoothstep) so no band shows where it lands. */
-private fun easedVeil(base: Color, v: Float): Brush {
-    val from = HeaderDims.GLOW_EASE_FROM
+/** [base] from [v] at the top (till [from]) to [most] at [to], eased (smoothstep) so no band shows where it lands. */
+internal fun easedVeil(base: Color, v: Float, from: Float = HeaderDims.GLOW_EASE_FROM, to: Float = 1f, most: Float = 1f): Brush {
     val stops = (0..10).map { i ->
-        val t = i / 10f
-        val x = ((t - from) / (1f - from)).coerceIn(0f, 1f)
-        t to base.copy(alpha = v + (1f - v) * x * x * (3f - 2f * x))
+        val x = i / 10f
+        from + (to - from) * x to base.copy(alpha = v + (most - v) * x * x * (3f - 2f * x))
     }
     return Brush.verticalGradient(*stops.toTypedArray())
 }
 
-/** Fades this (a photo) out over its lower part, so the blurred glow behind it shows through (ref 21's melt). */
-private val FootFade = footFade(1f)
-
-/** The melt's mask at strength [s] (0 none … 1 the header's own): the cover thread's copy grows into it as it lands. */
-internal fun footFade(s: Float): Brush = Brush.verticalGradient(*(0..8).map { i -> val t = 0.45f + 0.55f * i / 8f; val x = i / 8f; t to Color.Black.copy(alpha = 1f - s * x * x * (3f - 2f * x)) }.toTypedArray())
-
-private fun Modifier.fadeFoot(): Modifier = graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }.drawWithContent {
-    drawContent()
-    drawRect(FootFade, blendMode = BlendMode.DstIn)
-}
-
 /**
- * Playlist pages (and a shelf's "See all"; Round 3, ref 28): the blurred cover glowing behind (from the screen top),
- * the framed cover centred at 60% of the width (the cover thread lands there), two of its songs' covers nearly as big
- * behind it, turned away in perspective and darkened, peeking out at the sides; then one row: [extra] (the heart, a
- * plain icon, else an empty slot) · the centred title over its meta line ([owner] in primary) · [download] (plain);
- * then two equal pills: the white Play and the translucent Shuffle. [glowAbove]: how far above the header the glow reaches.
+ * Playlist pages, a shelf's "See all" and an import: the whole cover from the screen's top (the cover thread lands there), melting at its foot
+ * into [base] (the page's field); then one row: [extra] (the heart, a plain icon, else an empty slot) · the centred title over its meta line
+ * ([owner] a little heavier) · [download] (plain); then two equal pills: the solid Play and the translucent Shuffle.
  */
 @Composable
 fun CollectionHeader(
-    arts: List<String?>, title: String, owner: String, rest: String, modifier: Modifier = Modifier, base: Color = T2.c.bg, glowAbove: Dp = 0.dp,
+    art: String?, title: String, owner: String, rest: String, modifier: Modifier = Modifier, base: Color = T2.c.bg,
     playing: Boolean = false, onPlay: () -> Unit, onShuffle: () -> Unit, shuffleOn: Boolean = false,
     download: @Composable () -> Unit = {}, extra: @Composable () -> Unit = {},
-    cover: (@Composable (size: Dp, corner: Dp) -> Unit)? = null,
-    landing: Boolean = LocalCoverThread.current?.opening != null, // a tile's cover still flying in: the fan waits for it
-) {
-    val c = T2.c
-    val framed = Shape2.concentric(LocalScreenCorner.current, Space2.l)
-    Box(modifier.fillMaxWidth()) {
-        ArtGlow(arts.firstOrNull(), base, glowAbove, veil = 0.1f) // ref 28: a strong glow of the cover behind it
-        Column(Modifier.fillMaxWidth().padding(horizontal = Space2.gutter), horizontalAlignment = Alignment.CenterHorizontally) {
-            BoxWithConstraints(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-                val w = minOf(maxWidth * HeaderDims.COVER_W, HeaderDims.COVER_MAX)
-                // the fan: the songs' covers behind, fanning out once the thread lands and each picture is in
-                arts.drop(1).take(2).forEachIndexed { i, a ->
-                    val r = Shape2.concentric(framed, w * (1f - HeaderDims.FAN_SCALE) / 2)
-                    key(a) { FanCover(a, w, if (i == 0) -1f else 1f, landing, i * HeaderDims.FAN_STAGGER_MS, r) }
-                }
-                if (cover != null) cover(w, framed) else ArtImage(arts.firstOrNull(), Modifier.size(w), framed, solid = true)
+    cover: HeroCover? = null,
+) = Hero(
+    modifier, back = { HeroPicture(art, base, it, cover) },
+    text = {
+        Row(Modifier.fillMaxWidth().padding(horizontal = Space2.gutter), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(Space2.touch), contentAlignment = Alignment.Center) { extra() }
+            Column(Modifier.weight(1f).padding(horizontal = Space2.s), horizontalAlignment = Alignment.CenterHorizontally) {
+                val ink = heroInk(base)
+                HeroTitle(title, TitleStyle, ink = ink)
+                Spacer(Modifier.height(Space2.xs))
+                MetaLine(owner, rest, subInk(ink))
             }
-            Spacer(Modifier.height(Space2.l))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(Space2.touch), contentAlignment = Alignment.Center) { extra() }
-                Column(Modifier.weight(1f).padding(horizontal = Space2.s), horizontalAlignment = Alignment.CenterHorizontally) {
-                    BasicText(title, Modifier.titleWatch(), style = TitleStyle.copy(color = c.text, textAlign = TextAlign.Center), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    Spacer(Modifier.height(Space2.xs))
-                    MetaLine(owner, rest)
-                }
-                Box(Modifier.size(Space2.touch), contentAlignment = Alignment.Center) { download() }
-            }
-            Spacer(Modifier.height(Space2.gutter))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space2.m)) {
-                PlayButton(playing, Modifier.weight(1f), onClick = onPlay)
-                PillButton(Icons2.Shuffle, "Shuffle", Modifier.weight(1f), on = shuffleOn, onClick = onShuffle)
-            }
+            Box(Modifier.size(Space2.touch), contentAlignment = Alignment.Center) { download() }
         }
+    },
+) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = Space2.gutter), horizontalArrangement = Arrangement.spacedBy(Space2.m)) {
+        PlayButton(playing, Modifier.weight(1f), onClick = onPlay)
+        PillButton(Icons2.Shuffle, "Shuffle", Modifier.weight(1f), on = shuffleOn, onClick = onShuffle)
     }
 }
 
-/** A fanned cover's pose at fan-out progress [p] (0 tucked behind the front cover, 1 fanned) on [side] (-1 left, 1 right). Pure, so it's tested. */
-object Fan {
-    class Pose(val shift: Float, val tilt: Float, val scale: Float, val alpha: Float)
-    fun pose(p: Float, side: Float): Pose {
-        val t = p.coerceIn(0f, 1f)
-        return Pose(HeaderDims.FAN_SHIFT * side * t, -HeaderDims.FAN_TILT * side * t, HeaderDims.FAN_FROM + (1f - HeaderDims.FAN_FROM) * t, (t * 2f).coerceAtMost(1f))
-    }
-
-    /** Fans out only once the cover thread has landed on the header and that cover's picture is in. */
-    fun ready(landing: Boolean, loaded: Boolean) = !landing && loaded
-
-    /** The shadow edge: darkest at the side under the front cover ([side] the cover's side), easing out to none at the outer edge. */
-    fun shade(side: Float): Brush {
-        val dark = Color.Black.copy(alpha = HeaderDims.FAN_SHADE)
-        val stops = arrayOf(0f to dark, 0.62f to dark, 1f to Color.Transparent) // the first 62% hides under the front cover anyway
-        return if (side > 0f) Brush.horizontalGradient(*stops) else Brush.horizontalGradient(*stops.map { (f, c) -> (1f - f) to c }.reversed().toTypedArray())
-    }
-}
-
-/**
- * One fanned cover: waits for its picture and for [landing] to end, then fans out from behind the front cover (scale,
- * turn, shift and fade together, [delayMs] after the other). Dimmed, with the front cover's shadow edge on it.
- */
+/** "[owner] · [rest]", centred: the owner a little heavier. */
 @Composable
-private fun FanCover(art: String?, w: Dp, side: Float, landing: Boolean, delayMs: Long, corner: Dp) {
-    val s = w * HeaderDims.FAN_SCALE
-    var loaded by remember(art) { mutableStateOf(art == null) }
-    var done by rememberSaveable(art) { mutableStateOf(false) } // fanned once: scrolling back up doesn't replay it
-    val p = remember(art) { androidx.compose.animation.core.Animatable(if (done) 1f else 0f) }
-    val still = com.wetune.ui2.reducedMotion()
-    androidx.compose.runtime.LaunchedEffect(art, Fan.ready(landing, loaded)) {
-        if (Fan.ready(landing, loaded) && p.targetValue < 1f) { kotlinx.coroutines.delay(delayMs); p.animateTo(1f, if (still) Motion2.fade() else Motion2.glide()); done = true }
-    }
-    val ctx = coil3.compose.LocalPlatformContext.current
-    val px = with(androidx.compose.ui.platform.LocalDensity.current) { s.roundToPx() }
-    val model = remember(art, px) { coil3.request.ImageRequest.Builder(ctx).data(art).size(px).build() }
-    val shade = remember(side) { Fan.shade(side) }
-    Box(
-        Modifier.size(s).graphicsLayer {
-            val pose = Fan.pose(if (still) 1f else p.value, side)
-            translationX = w.toPx() * pose.shift
-            rotationY = pose.tilt
-            scaleX = pose.scale; scaleY = pose.scale
-            alpha = if (still) p.value else pose.alpha
-            cameraDistance = 12f * density
-        }.drawWithContent {
-            drawContent()
-            val r = CornerRadius(corner.toPx())
-            drawRoundRect(Color.Black.copy(alpha = HeaderDims.FAN_DIM), cornerRadius = r)
-            drawRoundRect(shade, cornerRadius = r)
-        },
-    ) {
-        coil3.compose.AsyncImage(
-            model, null, Modifier.matchParentSize().clip(Shape2.rounded(corner)).skeletonFill(Shape2.rounded(corner), solid = true),
-            contentScale = ContentScale.Crop, onSuccess = { loaded = true }, onError = { loaded = true },
-        )
-    }
-}
-
-/** "[owner] · [rest]", centred: the owner in primary. */
-@Composable
-private fun MetaLine(owner: String, rest: String) = BasicText(
+private fun MetaLine(owner: String, rest: String, ink: Color) = BasicText(
     buildAnnotatedString {
-        withStyle(SpanStyle(color = T2.c.text, fontWeight = FontWeight.Medium)) { append(owner) }
+        withStyle(SpanStyle(fontWeight = FontWeight.Medium)) { append(owner) }
         if (rest.isNotBlank()) append(if (owner.isBlank()) rest else " · $rest")
     },
-    style = Type2.secondary.copy(color = T2.c.text2, textAlign = TextAlign.Center), maxLines = 1, overflow = TextOverflow.Ellipsis,
+    style = Type2.secondary.copy(color = ink, textAlign = TextAlign.Center), maxLines = 1, overflow = TextOverflow.Ellipsis,
 )
 
 /**
- * Album pages (Round 3, refs 21 and 23): the cover edge to edge and square, up under the status bar (the cover thread
- * lands on it), melting at its foot into its own blur, which fades into [base] (the page's field); over the melt a [tag]
- * pill and the title centred; then three circles: Shuffle · the white Play (bigger) · [side] (the heart, or Add to
- * queue); then [card] (the album's artist, its length and Download, in a frosted card, as ref 21's release card).
+ * Album pages (Round 3, refs 21 and 23): the whole cover edge to edge from the screen's top (the cover thread lands on it), melting at its
+ * foot into [base] (the page's field); a [tag] pill and the title centred over the melt; then three circles: Shuffle · the solid Play
+ * (bigger) · [side] (the heart, or Add to queue); then, under the hero, [card] (the album's artist, its length and Download).
  */
 @Composable
 fun AlbumHeader(
     art: String?, title: String, tag: String, modifier: Modifier = Modifier, base: Color = T2.c.bg,
     playing: Boolean = false, onPlay: () -> Unit, onShuffle: () -> Unit,
     side: @Composable () -> Unit = {}, card: @Composable () -> Unit = {},
-    cover: (@Composable (size: Dp, corner: Dp) -> Unit)? = null,
-) {
-    val c = T2.c
-    Box(modifier.fillMaxWidth()) {
-        ArtGlow(art, base)
-        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-            BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val w = maxWidth
-                Box(Modifier.size(w)) {
-                    Box(Modifier.matchParentSize().fadeFoot()) { if (cover != null) cover(w, 0.dp) else ArtImage(art, Modifier.size(w), 0.dp, size = w) }
-                    Box(Modifier.matchParentSize().background(Brush.verticalGradient(0f to Color.Black.copy(alpha = HeaderDims.PHOTO_SCRIM), 0.16f to Color.Transparent, 0.6f to Color.Transparent, 0.85f to base.copy(alpha = 0.3f), 1f to Color.Transparent)))
-                    Column(Modifier.align(Alignment.BottomCenter).padding(horizontal = Space2.l), horizontalAlignment = Alignment.CenterHorizontally) {
-                        if (tag.isNotBlank()) PillTag(tag, ink = c.text, ic = Icons2.Album)
-                        Spacer(Modifier.height(Space2.s))
-                        BasicText(title, Modifier.titleWatch(), style = NameStyle.copy(color = c.text, textAlign = TextAlign.Center), maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-            Row(Modifier.padding(top = Space2.gutter), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.l)) {
-                CircleButton(Icons2.Shuffle, "Shuffle", size = Space2.touch, onClick = onShuffle)
-                PlayCircle(playing, onClick = onPlay)
-                Box(Modifier.size(Space2.touch), contentAlignment = Alignment.Center) { side() }
-            }
-            Box(Modifier.padding(top = Space2.l)) { card() } // edge to edge: the card(s) keep their own inset ([FeatureRow])
+    cover: HeroCover? = null,
+) = Column(modifier) {
+    Hero(
+        back = { HeroPicture(art, base, it, cover) },
+        text = {
+            if (tag.isNotBlank()) PillTag(tag, ink = T2.c.text, ic = Icons2.Album)
+            Spacer(Modifier.height(Space2.s))
+            HeroTitle(title, NameStyle, Modifier.padding(horizontal = Space2.l), heroInk(base))
+        },
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.l)) {
+            CircleButton(Icons2.Shuffle, "Shuffle", size = Space2.touch, onClick = onShuffle)
+            PlayCircle(playing, onClick = onPlay)
+            Box(Modifier.size(Space2.touch), contentAlignment = Alignment.Center) { side() }
         }
     }
+    Box(Modifier.padding(top = Space2.l)) { card() } // edge to edge: the card(s) keep their own inset ([FeatureRow])
 }
 
 /**
- * The artist page (Round 3, ref 25): a profile, centred, on the photo's blurred glow (from the screen top, [glowAbove]):
- * the photo as a circle in a light ring (the cover thread lands there), the name, [sub] as a quiet line, then ONE solid
- * Follow capsule (+ Follow / ✓ Following). Play and Shuffle sit on the "Top songs" header.
+ * The artist page (Round 3, ref 25; 2026-12-29, the user: the round photo, in the same hero as an album): a circle in a light ring on its own
+ * blurred glow, under the title bar ([top]), the name, [sub] as a quiet line, then ONE solid Follow capsule (+ Follow / ✓ Following).
+ * Play and Shuffle sit on the "Top songs" header.
  */
 @Composable
 fun ArtistHeader(
-    photo: String?, name: String, sub: String, modifier: Modifier = Modifier, following: Boolean = false, base: Color = T2.c.bg, glowAbove: Dp = 0.dp,
+    photo: String?, name: String, sub: String, modifier: Modifier = Modifier, following: Boolean = false, base: Color = T2.c.bg, top: Dp = 0.dp,
     onFollow: () -> Unit,
-    cover: (@Composable (size: Dp, corner: Dp) -> Unit)? = null,
+    cover: HeroCover? = null,
 ) {
     val c = T2.c
-    val s = HeaderDims.ARTIST_PHOTO
-    Box(modifier.fillMaxWidth()) {
-        ArtGlow(photo, base, glowAbove, veil = HeaderDims.ARTIST_VEIL) // ref 21's placement: the photo full bleed behind the profile, blurred
-        Column(Modifier.fillMaxWidth().padding(horizontal = Space2.l), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.border(HeaderDims.PHOTO_RING, c.text.copy(alpha = 0.3f), CircleShape).padding(HeaderDims.PHOTO_RING)) {
-                if (cover != null) cover(s, s / 2) else ArtImage(photo, Modifier.size(s), s / 2, size = s)
+    Hero(
+        modifier,
+        back = { g ->
+            val names = androidx.compose.ui.text.rememberTextMeasurer(1)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val d = androidx.compose.ui.platform.LocalDensity.current
+                val wide = with(d) { (maxWidth - Space2.l * 2).roundToPx() }
+                val lines = heroLines()
+                val nameH = remember(name, wide, d, lines) { names.measure(name, NameStyle, maxLines = lines, constraints = androidx.compose.ui.unit.Constraints(maxWidth = wide)).size.height }
+                // where the name starts: the glow is gone by there, and the photo takes the room over it, less over a two-line name
+                val free = g.height.dp - HeroGeo.BUTTONS.dp - with(d) { nameH.toDp() + Type2.secondary.lineHeight.toDp() } - Space2.xs
+                val s = maxOf(free - Space2.gutter - top - HeaderDims.PHOTO_RING * 2, (g.side / 2).dp)
+                ArtGlow(photo, base, Modifier.fillMaxWidth().height(maxOf(free, (g.side / 2).dp)))
+                Box(Modifier.align(Alignment.TopCenter).padding(top = top).border(HeaderDims.PHOTO_RING, c.text.copy(alpha = 0.3f), CircleShape).padding(HeaderDims.PHOTO_RING)) {
+                    if (cover != null) cover(DpSize(s, s), s / 2, null) {} else ArtImage(photo, Modifier.size(s), s / 2, size = s)
+                }
             }
-            Spacer(Modifier.height(Space2.gutter))
-            BasicText(name, Modifier.titleWatch(), style = NameStyle.copy(color = c.text, textAlign = TextAlign.Center), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (sub.isNotBlank()) BasicText(sub, Modifier.padding(top = Space2.xs), style = Type2.secondary.copy(color = c.text2, textAlign = TextAlign.Center), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val source = remember { MutableInteractionSource() }
-            val k = pressScale(pressedOf(source, null))
-            Row(
-                Modifier.padding(top = Space2.gutter).widthIn(min = HeaderDims.FOLLOW_W).height(Space2.touch).graphicsLayer { scaleX = k; scaleY = k }
-                    .then(if (following) Modifier.frostButton(Shape2.capsule) else Modifier.background(primaryFill(), Shape2.capsule))
-                    .tap(source, if (following) "Following" else "Follow", true, onClick = onFollow).padding(horizontal = Space2.l),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.s, Alignment.CenterHorizontally),
-            ) {
-                val ink = if (following) c.text else c.bg
-                Icon2(if (following) Icons2.Check else Icons2.Plus, ink, Ctl.SMALL)
-                BasicText(if (following) "Following" else "Follow", style = PlayLabel.copy(color = ink))
-            }
+        },
+        text = {
+            val ink = heroInk(base)
+            HeroTitle(name, NameStyle, Modifier.padding(horizontal = Space2.l), ink)
+            BasicText(sub, Modifier.padding(top = Space2.xs, start = Space2.l, end = Space2.l), style = Type2.secondary.copy(color = subInk(ink), textAlign = TextAlign.Center), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        },
+    ) {
+        val source = remember { MutableInteractionSource() }
+        val k = pressScale(pressedOf(source, null))
+        Row(
+            Modifier.widthIn(min = HeaderDims.FOLLOW_W).height(Space2.touch).graphicsLayer { scaleX = k; scaleY = k }
+                .then(if (following) Modifier.frostButton(Shape2.capsule) else Modifier.background(primaryFill(), Shape2.capsule))
+                .tap(source, if (following) "Following" else "Follow", true, onClick = onFollow).padding(horizontal = Space2.l),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.s, Alignment.CenterHorizontally),
+        ) {
+            val ink = if (following) c.text else c.bg
+            Icon2(if (following) Icons2.Check else Icons2.Plus, ink, Ctl.SMALL)
+            BasicText(if (following) "Following" else "Follow", style = PlayLabel.copy(color = ink))
         }
-    }
-}
-
-/**
- * The artist's bio (ported from 1.4.0's Bio): three lines, More / Less when it runs longer, and its source ("From
- * Wikipedia") as a caption.
- */
-@Composable
-fun ArtistBio(bio: String, source: String, modifier: Modifier = Modifier) {
-    if (bio.isBlank()) return
-    val c = T2.c
-    var open by rememberSaveable { mutableStateOf(false) }
-    var long by remember { mutableStateOf(false) }
-    Column(modifier.fillMaxWidth().padding(horizontal = Space2.gutter).animateContentSize(Motion2.glide())) {
-        BasicText(
-            bio, style = Type2.secondary.copy(color = c.text2), maxLines = if (open) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis,
-            onTextLayout = { if (!open) long = it.hasVisualOverflow },
-        )
-        if (long || open) TextButton2(if (open) "Less" else "More", Modifier.offset(x = -Space2.s)) { open = !open }
-        if (source.isNotBlank()) BasicText(source, style = Type2.caption.copy(color = c.text3))
     }
 }
 
 /**
  * Redesign (refs 21 and 25): a frosted card at the gutter: a cover ([artSize]), a caption [eyebrow], the title and
- * [sub], and a [trailing] control (a circle button). The artist's latest release, the album's artist.
+ * [sub], and a [trailing] control (a circle button, a step lighter than the card). The artist's latest release, the album's artist.
  */
 @Composable
 fun FeatureCard(art: String?, eyebrow: String, title: String, sub: String, modifier: Modifier = Modifier, round: Boolean = false, artSize: Dp, onClick: (() -> Unit)? = null, trailing: @Composable () -> Unit = {}) {
-    val c = T2.c
+    val page = LocalPageField.current
+    val c = T2.c.onCard(page)
+    val card = page?.let { lighter(c, it).compositeOver(it) } // as drawn
     val r = Shape2.card(LocalScreenCorner.current, artSize + Space2.gutter * 2)
     val source = remember { MutableInteractionSource() }
     val down = pressedOf(source, null) && onClick != null
     val k = pressScale(down)
     Row(
-        // frosted in the cover tint; pressed = the frost a step lighter in that tint (never a neutral dark)
+        // the page seen through a light layer; pressed = lighter still (never a neutral dark)
         modifier.fillMaxWidth().graphicsLayer { scaleX = k; scaleY = k }.frostButton(Shape2.rounded(r), down)
             .then(if (onClick != null) Modifier.tap(source, title, true, onClick = onClick) else Modifier).padding(Space2.m),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.m),
@@ -410,7 +397,7 @@ fun FeatureCard(art: String?, eyebrow: String, title: String, sub: String, modif
         Column(Modifier.weight(1f)) {
             BasicText(eyebrow.uppercase(), style = Type2.caption.copy(color = c.text3), maxLines = 1)
             BasicText(title, style = Type2.row.copy(color = c.text, fontWeight = FontWeight.SemiBold), maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (sub.isNotBlank()) BasicText(sub, style = Type2.secondary.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (sub.isNotBlank()) BasicText(sub, style = Type2.secondary.copy(color = Accent2.softer(c.text, card)), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         trailing()
     }
@@ -473,11 +460,11 @@ fun PlaylistEditHeader(arts: List<String?>, name: String, onName: (String) -> Un
             Column {
                 BasicText("Cover", style = Type2.caption.copy(color = c.text3))
                 TextButton2("Change cover", Modifier.offset(x = -Space2.s), onClick = onChangeCover)
-                BasicText("From a song in the playlist or your photos", style = Type2.secondary.copy(color = c.text2))
+                BasicText("From a song in the playlist or your photos", style = Type2.secondary.copy(color = subInk()))
             }
         }
         Spacer(Modifier.height(Space2.l))
-        Field2(name, onName, "Playlist name", Modifier.padding(horizontal = Space2.gutter), label = "Name")
+        CompositionLocalProvider(LocalColors2 provides c.onCard(LocalPageField.current)) { Field2(name, onName, "Playlist name", Modifier.padding(horizontal = Space2.gutter), label = "Name", background = Modifier.frostButton(Shape2.capsule)) }
     }
 }
 

@@ -30,8 +30,6 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.em
-import androidx.compose.ui.unit.sp
 import com.wetune.Playback
 import com.wetune.Video
 import com.wetune.sources.Card
@@ -156,7 +154,7 @@ internal fun titleOf(x: Any): String = when (x) { is Track -> x.title; is Card -
 
 /** The line under a title: who it's by, else what it is; never empty (Continue showed no artist, 2026-12-24). Pure, so it's tested. */
 internal fun lineOf(x: Any): String = when (x) {
-    is Track -> x.artistLine.ifBlank { x.album }.ifBlank { x.views }.ifBlank { "Song" }
+    is Track -> x.artistLine.ifBlank { x.album }.ifBlank { x.views.takeIf { it.endsWith(" views") }.orEmpty() }.ifBlank { "Song" }
     is Card -> Kinds.line(x.subtitle).ifBlank { when { Kinds.artist(x) -> "Artist"; Kinds.album(x) -> "Album"; Kinds.mix(x) -> "Mix"; else -> "Playlist" } }
     is Video -> lineOf(x.track)
     else -> ""
@@ -215,7 +213,7 @@ internal fun Note(title: String, body: String, modifier: Modifier = Modifier, ac
     val c = T2.c
     Column(modifier.fillMaxWidth().padding(horizontal = Space2.gutter, vertical = Space2.l), verticalArrangement = Arrangement.spacedBy(Space2.xs)) {
         BasicText(title, style = Type2.title.copy(color = c.text))
-        BasicText(body, style = Type2.secondary.copy(color = c.text2))
+        BasicText(body, style = Type2.secondary.copy(color = subInk()))
         if (action != null) TextButton2(action, Modifier.offset(x = -Space2.s), onClick = onAction)
     }
 }
@@ -302,14 +300,10 @@ internal fun HomeGreeting(modifier: Modifier = Modifier) {
         val small = narrowScreen() && GREETING * LocalDensity.current.fontScale > room
         if (name == null) BasicText(hello, style = (if (small) Type2.row else Type2.title).copy(color = c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
         else {
-            BasicText(hello, style = Type2.secondary.copy(color = c.text2), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            BasicText(hello, style = Type2.secondary.copy(color = subInk()), maxLines = 1, overflow = TextOverflow.Ellipsis)
             BasicText(name, style = Type2.title.copy(color = c.text), maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 private const val GREETING = 157f // "Good afternoon" in Title at font scale 1
-
-/** The app's name as a wordmark (Home's top left): Geist bold, tight; the app has no separate logo artwork. */
-@Composable
-internal fun Wordmark() = BasicText("WeTune", style = Type2.title.copy(color = T2.c.text, fontSize = 24.sp, lineHeight = 28.sp, letterSpacing = (-0.03f).em))

@@ -59,10 +59,6 @@ fun thumbnail(node: Any?): String? {
     return if (big.startsWith("//")) "https:$big" else big
 }
 
-/** A page header's totals made short: "14 songs • 56 minutes" → "14 songs · 56 min", "1 hour, 22 minutes" → "1 h 22 min". */
-fun shortTotals(s: String): String =
-    s.split(" • ").joinToString(" · ").replace(Regex(" hours?,?"), " h").replace(Regex(" minutes?"), " min")
-
 fun parseDuration(s: String): Long = s.split(':').fold(0L) { acc, p -> acc * 60 + (p.toLongOrNull() ?: 0) } * 1000
 
 private fun pageType(run: JSONObject) = run.obj(
@@ -73,6 +69,13 @@ private fun segments(runs: List<JSONObject>) =
     runs.joinToString("") { it.optString("text") }.split(" • ").map { it.trim() }.filter { it.isNotEmpty() }
 
 private val STAT = Regex(".*\\b(plays|views|subscribers|monthly audience|songs)$", RegexOption.IGNORE_CASE)
+
+private val COUNT = Regex("\\d[\\d.,]*[KMB]? (plays?|views?)", RegexOption.IGNORE_CASE)
+
+/** [s] when it is a play or view count ("1.2B plays", "145M views"), else "": "0 plays" is none. */
+fun countOf(s: String): String = s.takeIf { COUNT.matches(it) && it.substringBefore(' ').any { c -> c in '1'..'9' } }.orEmpty()
+
+private fun countIn(segs: List<String>) = segs.firstNotNullOfOrNull { countOf(it).nonEmpty() }.orEmpty()
 
 fun subtitleArtist(subtitle: String): String = subtitle.split(" • ").map { it.trim() }.firstOrNull {
     it.isNotEmpty() && it !in LABELS && !YEAR.matches(it) && !DURATION.matches(it) && !STAT.matches(it)
@@ -134,7 +137,7 @@ fun parseRow(r: JSONObject): Any? {
         "yt", videoId, title, by.names(), albumOf(rest), art,
         duration?.let(::parseDuration) ?: 0,
         r.obj("playlistItemData")?.optString("playlistSetVideoId").nonEmpty(),
-        segs.firstOrNull { it.endsWith(" views", ignoreCase = true) }.orEmpty(),
+        countIn(segs),
         by,
         r.optJSONObject("index").text().trim().toIntOrNull() ?: 0,
     )
@@ -150,7 +153,7 @@ fun topResult(root: Any?): Any? {
     title.obj("navigationEndpoint", "watchEndpoint")?.optString("videoId").nonEmpty()?.let {
         val duration = segs.firstOrNull { s -> DURATION.matches(s) }?.let(::parseDuration) ?: 0
         val by = artistsOf(sub, segs)
-        return Track("yt", it, title.optString("text"), by.names(), albumOf(sub), art, duration, views = segs.firstOrNull { s -> s.endsWith(" views") }.orEmpty(), artists = by)
+        return Track("yt", it, title.optString("text"), by.names(), albumOf(sub), art, duration, views = countIn(segs), artists = by)
     }
     return title.obj("navigationEndpoint", "browseEndpoint")?.optString("browseId").nonEmpty()?.let { Card(it, title.optString("text"), segs.joinToString(" • "), art) }
 }
@@ -183,7 +186,7 @@ fun parseCard(c: JSONObject): Any? {
             // a length only when the subtitle carries one (Speed dial's tiles mostly don't)
             val len = segs.firstOrNull { s -> DURATION.matches(s) }?.let(::parseDuration) ?: 0
             val by = artistsOf(sub)
-            return Track("yt", it, title, by.names(), "", art, len, artists = by)
+            return Track("yt", it, title, by.names(), "", art, len, views = countIn(segs), artists = by)
         }
     }
     // a mix or playlist tile that plays straight away: a playlist card; radio ids (RDAMVM…, RDEM…) have no page, so
@@ -224,7 +227,7 @@ fun parsePanel(p: JSONObject): Track? {
     return Track(
         "yt", id, p.optJSONObject("title").text(), by.names(), albumOf(byline),
         thumbnail(p.optJSONObject("thumbnail")), if (DURATION.matches(len)) parseDuration(len) else 0,
-        artists = by,
+        views = countIn(segments(byline)), artists = by,
     )
 }
 

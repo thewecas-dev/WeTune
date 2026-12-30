@@ -72,11 +72,13 @@ class Ui2LookTest {
     }
 
     @Test fun backgroundsDiffer() {
-        assertEquals(NpLook.Background.Blur, NpLook.background("blur")); assertTrue(NpLook.Background.Blur.haze)
-        assertEquals(NpLook.Background.Gradient, NpLook.background("gradient")); assertFalse(NpLook.Background.Gradient.haze)
-        assertEquals(NpLook.Background.Flow, NpLook.background("flow")); assertFalse(NpLook.Background.Flow.haze)
+        assertEquals(NpLook.Background.Melt, NpLook.background("blur")) // Blurred art, once
+        assertEquals(NpLook.Background.Colour, NpLook.background("gradient")) // its key once
+        assertEquals(NpLook.Background.Gradient, NpLook.background("shade"))
+        assertEquals(NpLook.Background.Melt, NpLook.background("melt"))
+        assertEquals(NpLook.Background.Flow, NpLook.background("flow"))
         assertEquals(NpLook.Background.Flow, NpLook.background("aurora")) // an old one
-        assertEquals(NpLook.Background.Black, NpLook.background("black")); assertFalse(NpLook.Background.Black.haze) // Midnight
+        assertEquals(NpLook.Background.Black, NpLook.background("black")) // Midnight
     }
 
     @Test fun seekColourAndAlignment() {

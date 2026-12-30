@@ -14,37 +14,53 @@ import java.util.concurrent.ConcurrentHashMap
  * Apple has no public API for these. Like other players do (Vivi Music, Cider), this uses the catalog API behind
  * music.apple.com with the web player's own access key, read from the site's code: unofficial, so Apple can change or
  * block it at any time, in which case the moving cover simply doesn't show. The key is kept until it expires (months),
- * since finding it means downloading the site's page and code (~6 MB).
+ * since finding it means downloading the site's page and code (~6 MB). The same answer holds the album's own tall (3:4) still, which Now
+ * Playing's Full width shows ([com.wetune.ui2.kit.TallArt]).
  */
 object Motion {
     private val prefs by lazy { App.ctx.getSharedPreferences("motion", Context.MODE_PRIVATE) }
     private const val SITE = "https://music.apple.com"
     private const val API = "https://amp-api.music.apple.com/v1/catalog/us"
 
-    /** Per song: the cover's video address, or "" when Apple has none for it. */
-    private val found = ConcurrentHashMap<String, String>()
+    /**
+     * What Apple has for a song: its album's moving cover, and the album's tall still and square cover, as addresses with {w} and {h}. Those two only
+     * where artist and album agree strictly: a wrong still cover is worse than none.
+     */
+    internal class Found(val video: String?, val tall: String?, val square: String?)
+
+    private val found = ConcurrentHashMap<String, Found>() // per song
 
     /** Both moving covers for [t]: (its Spotify Canvas when signed in to Spotify, Apple Music's animated album cover), either null. Blocking. */
     fun coversFor(t: Track): Pair<String?, String?> = SpotifyCanvas.canvasFor(t) to appleFor(t)
 
     /** Apple Music's animated album cover for [t] (an HLS stream address), or null when Apple has none or can't be reached. */
-    private fun appleFor(t: Track): String? {
-        found[t.id]?.let { return it.ifEmpty { null } }
-        val url = runCatching { search(t) }.getOrNull()
-        if (url != null || !trouble) found[t.id] = url.orEmpty()
+    private fun appleFor(t: Track): String? = album(t)?.video
+
+    /** What Apple has for [t]; null when it can't be reached. One lookup a song, whoever asks first. Blocking. */
+    @Synchronized
+    internal fun album(t: Track): Found? {
+        found[t.id]?.let { return it }
         trouble = false
-        return url
+        val f = runCatching { search(t) }.getOrElse { trouble = true; null }
+        if (f != null && (f.video != null || !trouble)) found[t.id] = f
+        return f?.takeIf { it.video != null || !trouble }
     }
 
-    @Volatile private var trouble = false // the last lookup failed for network / key reasons: don't remember "none"
+    private var trouble = false // the lookup failed for network / key reasons: don't remember "none"
 
-    /** Albums matching the song (by album and artist, then by title and artist); the first that matches and moves. */
-    private fun search(t: Track): String? {
+    /** Albums matching the song (by album and artist, then by title and artist), till one that moves. */
+    private fun search(t: Track): Found {
+        var tall: String? = null; var square: String? = null
         val artist = SourceMatch.firstArtist(t.artist)
         val terms = listOfNotNull(t.album.takeIf { it.isNotBlank() }?.let { "$it $artist" }, "${SourceMatch.clean(t.title)} $artist").distinct()
         for (term in terms) {
-            val res = get("$API/search?types=albums&limit=6&extend=editorialVideo&term=" + URLEncoder.encode(term, "UTF-8")) ?: return null
+            val res = get("$API/search?types=albums&limit=6&extend=editorialVideo,editorialArtwork&term=" + URLEncoder.encode(term, "UTF-8")) ?: break
             val albums = res.optJSONObject("results")?.optJSONObject("albums")?.optJSONArray("data") ?: continue
+            for (i in 0 until albums.length()) {
+                if (tall != null) break
+                val a = albums.optJSONObject(i)?.optJSONObject("attributes") ?: continue
+                if (strict(t, a.optString("name"), a.optString("artistName"))) still(a)?.let { tall = it; square = a.optJSONObject("artwork")?.optString("url") }
+            }
             for (i in 0 until albums.length()) {
                 val a = albums.optJSONObject(i)?.optJSONObject("attributes") ?: continue
                 if (!sameArtist(t.artist, a.optString("artistName"))) continue
@@ -54,10 +70,27 @@ object Motion {
                 // square suits the cover's frame best; tall only when there's no square one
                 listOf("motionDetailSquare", "motionSquareVideo1x1", "motionDetailTall", "motionTallVideo3x4").firstNotNullOfOrNull { k ->
                     video.optJSONObject(k)?.optString("video")?.takeIf { it.startsWith("https://") }
-                }?.let { return it }
+                }?.let { return Found(it, tall, square) }
             }
         }
-        return null
+        return Found(null, tall, square)
+    }
+
+    /** An album's own tall (3:4) picture: its still, or its moving cover's first frame. */
+    internal fun still(album: JSONObject): String? {
+        val art = album.optJSONObject("editorialArtwork"); val video = album.optJSONObject("editorialVideo")
+        return listOf(art?.optJSONObject("staticDetailTall"), video?.optJSONObject("motionDetailTall")?.optJSONObject("previewFrame"), video?.optJSONObject("motionTallVideo3x4")?.optJSONObject("previewFrame"))
+            .firstOrNull { it != null && it.optInt("height") > 0 && it.optInt("width") / it.optInt("height").toFloat() in 0.74f..0.76f }?.optString("url")?.takeIf { it.startsWith("https://") && "{w}" in it }
+    }
+
+    /** The song's very album, by one of its artists: the whole name (but for "soundtrack", "EP" and the like) and one artist's whole name are the same. */
+    internal fun strict(t: Track, album: String, artist: String): Boolean = sameAlbum(t.album, album) && sharesArtist(t.artist, artist)
+
+    private val KIND = Regex("""[(\[]\s*(?:the\s+)?(?:original\s+)?(?:motion\s+picture\s+)?soundtrack\s*[)\]]|\s-\s(?:ep|single)\s*$""", RegexOption.IGNORE_CASE)
+    internal fun sameAlbum(a: String, b: String): Boolean = SourceMatch.clean(a.replace(KIND, " ")).let { it.isNotEmpty() && it == SourceMatch.clean(b.replace(KIND, " ")) }
+    internal fun sharesArtist(a: String, b: String): Boolean {
+        fun names(s: String) = s.split(',', '&', '|').map { SourceMatch.clean(it) }.filter { it.isNotEmpty() }.toSet()
+        return (names(a) intersect names(b)).isNotEmpty()
     }
 
     private fun words(s: String) = SourceMatch.clean(s).split(' ').filter { it.length > 1 }.toSet()

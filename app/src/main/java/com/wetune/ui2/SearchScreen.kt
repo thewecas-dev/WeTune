@@ -379,6 +379,7 @@ fun MoodsPage(list: LazyListState, pad: PaddingValues, onPush: (Route2) -> Unit)
     LazyColumn(Modifier.fillMaxSize(), list, pad) {
         item(BROWSE_HEAD) {
             BrowseHero(list, pad.calculateTopPadding(), "Moods and genres", linkIcon("FEmusic_moods_and_genres"), null, wall.size) { i, size -> MoodWallTile(i?.let(wall::getOrNull), size) }
+            Spacer(Modifier.height(Space2.l))
         }
         when {
             groups.isEmpty() && error != null -> item("err") { Note("Couldn't load moods & genres", error.orEmpty(), action = "Try again") { attempt++ } }
@@ -450,7 +451,6 @@ private fun Suggestions(q: String, list: LazyListState, pad: PaddingValues, onFi
 /** Submitted: the top result, then each kind in its own shape; the filter row narrows to one kind. */
 @Composable
 private fun SearchResults(q: String, list: LazyListState, pad: PaddingValues, shell: ShellState, onOpen: (Card, Origin?) -> Unit, onPush: (Route2) -> Unit, onSearch: (String) -> Unit) {
-    val c = T2.c
     val open = opener(onOpen)
     val hero = ArtDims.hero
     val filter = shell.filter.takeIf { it.first == q }?.second ?: 0
@@ -493,8 +493,7 @@ private fun SearchResults(q: String, list: LazyListState, pad: PaddingValues, sh
                         item("skh") { SkeletonHeader(skeletonOut().padding(top = Space2.l)) }
                         items(4, key = { "sk$it" }) { SkeletonRow(skeletonOut()) }
                     }
-                    "videos" -> items(3, key = { "sk$it" }) { SkeletonVideo(skeletonOut().padding(horizontal = Space2.gutter, vertical = Space2.s)) }
-                    else -> items(8, key = { "sk$it" }) { SkeletonRow(skeletonOut(), round = SearchSections.kindOf(filter) == "artists") }
+                    else -> items(8, key = { "sk$it" }) { SkeletonRow(skeletonOut(), round = SearchSections.kindOf(filter) == "artists", video = SearchSections.kindOf(filter) == "videos") }
                 }
                 return@LazyColumn
             }
@@ -507,9 +506,7 @@ private fun SearchResults(q: String, list: LazyListState, pad: PaddingValues, sh
         if (kind != null) {
             val only = byKind[kind].orEmpty()
             if (only.isEmpty()) item("none") { Note("No ${SearchSections.FILTERS[filter].lowercase()} for “$q”", "Try another spelling, or All.") }
-            if (kind == "videos") items(only.filterIsInstance<Track>(), key = { "v:${it.id}" }) { v ->
-                VideoTile(v.art, v.title, v.artist, skeletonIn().padding(horizontal = Space2.gutter, vertical = Space2.s)) { pick(v) }
-            } else itemsIndexed(only, key = { i, x -> "k:$i:${com.wetune.recentKey(x)}" }, contentType = { _, _ -> "result" }) { i, x -> Box(skeletonIn()) { ResultRow(x, ::pick) } }
+            itemsIndexed(only, key = { i, x -> "k:$i:${com.wetune.recentKey(x)}" }, contentType = { _, _ -> "result" }) { i, x -> Box(skeletonIn()) { ResultRow(x, video = kind == "videos", ::pick) } }
             return@LazyColumn
         }
         // the moods and genres the search names, under the songs, one or many (2026-12-28, the user)
@@ -535,10 +532,10 @@ private fun SearchResults(q: String, list: LazyListState, pad: PaddingValues, sh
             val all = { setFilter(SearchSections.FILTERS.indexOf(title)) }
             item("h:$k") { SectionHeader(title, skeletonIn().padding(top = Space2.l), onAction = all) }
             when (k) {
-                "songs" -> itemsIndexed(xs.take(4), key = { i, x -> "s:$i:${com.wetune.recentKey(x)}" }) { i, x -> Box(skeletonIn()) { ResultRow(x, ::pick) } }
+                "songs" -> itemsIndexed(xs.take(4), key = { i, x -> "s:$i:${com.wetune.recentKey(x)}" }) { i, x -> Box(skeletonIn()) { ResultRow(x, pick = ::pick) } }
                 "videos" -> item("r:$k") {
                     LazyRow(contentPadding = PaddingValues(horizontal = Space2.gutter), horizontalArrangement = Arrangement.spacedBy(Space2.m)) {
-                        items(xs.filterIsInstance<Track>(), key = { it.id }) { v -> VideoTile(v.art, v.title, v.artist) { pick(v) } }
+                        items(xs.filterIsInstance<Track>(), key = { it.id }) { v -> VideoTile(v.art, v.title, videoLine(v)) { pick(v) } }
                     }
                 }
                 else -> item("r:$k") { CardShelf(xs.filterIsInstance<Card>(), { card, size, corner -> Settings.addPick(card); open(card, size, corner) }) }
@@ -548,11 +545,15 @@ private fun SearchResults(q: String, list: LazyListState, pad: PaddingValues, sh
     }
 }
 
+/** A video result's line: its artist · views. */
+@Composable
+private fun videoLine(v: Track): String = listOf(v.artist, com.wetune.playCount(v)).filter { it.isNotBlank() }.joinToString(" · ")
+
 /** A result as a row: songs play on their own ([Playback.playSong]), the rest open. */
 @Composable
-private fun ResultRow(x: Any, pick: (Any) -> Unit) {
+private fun ResultRow(x: Any, video: Boolean = false, pick: (Any) -> Unit) {
     when (x) {
-        is Track -> SongRow(x, playing = Playback.current?.id == x.id) {
+        is Track -> SongRow(x, playing = Playback.current?.id == x.id, plays = true, video = video) {
             Settings.addPick(x)
             Playback.playSong(x)
         }

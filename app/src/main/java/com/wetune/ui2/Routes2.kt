@@ -34,7 +34,7 @@ internal fun ShellPage(r: Route2, x: PageCtx) {
             Tab2.Search -> SearchPage(list, x.pagePad, x.shell, onOpen = x.open, onPush = x.nav::push)
         }
         is Route2.Group ->
-            if (r.id in SETTINGS) SettingsGroupPage(r.id, r.title, list, x.groupPad, x.onCorner, onSignIn = { x.nav.push(Route2.Login) }, onSpotify = { x.nav.push(Route2.SpotifyLogin) })
+            if (r.id in SETTINGS) SettingsGroupPage(r.id, list, x.groupPad, x.onCorner, onSignIn = { x.nav.push(Route2.Login) }, onSpotify = { x.nav.push(Route2.SpotifyLogin) })
             else GroupPage(r, list, x.groupPad, onOpen = x.open)
         is Route2.Collection -> CollectionPage(r, list, x.groupPad, x.open, x.nav::push, onBack = { x.nav.back() })
         is Route2.Shelf -> ShelfPage(r, list, x.groupPad, x.open)

@@ -10,15 +10,24 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
 import com.wetune.ui2.Accent2
+import com.wetune.ui2.kit.HazeMath
+import com.wetune.ui2.kit.Mesh
+import com.wetune.ui2.kit.Sleeve
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
- * A cover's dominant colour, the way a person would name it: the whole artwork at 24 × 24, its pixels grouped into 24
- * hue buckets, each pixel counting by how colourful and how bright it is (greys, black and white barely count), and
- * the colour of the heaviest bucket. Colourless covers give their average grey. Cached per artwork.
+ * What a cover's picture says, from one small copy ([SIZE]): its backdrop's colour ([foot]), which every page, card and sheet of it wears
+ * (2026-12-29, the user: "i want the background to match with the cover, not just take some color and use it"), and its [Hues], the
+ * main one the same (picked in the same way everywhere). Cached per artwork.
  */
 object CoverTone {
     /** One thread at background priority, for pictures of songs that aren't playing yet: never in the audio's way. */
@@ -30,67 +39,140 @@ object CoverTone {
     suspend fun work(usual: kotlinx.coroutines.CoroutineDispatcher): kotlinx.coroutines.CoroutineDispatcher =
         if (kotlinx.coroutines.currentCoroutineContext()[kotlin.coroutines.ContinuationInterceptor] === quiet) quiet else usual
 
-    private val cache = ConcurrentHashMap<String, Int>()
+    private class Cover(val foot: Int, val hues: Hues)
 
-    fun cached(art: String?): Int? = art?.let { cache[it] }
+    private val covers = ConcurrentHashMap<String, Cover>() // by the picture at any size, so a thumbnail and a big cover never give two colours
 
-    suspend fun of(ctx: Context, art: String?): Int? {
+    private fun known(art: String?): Cover? = art?.let { covers[Sleeve.key(it)] }
+
+    private suspend fun load(ctx: Context, art: String?): Cover? {
         if (art == null) return null
-        cache[art]?.let { return it }
+        known(art)?.let { return it }
         val on = work(Dispatchers.IO)
         return withContext(on) {
             runCatching {
-                val r = SingletonImageLoader.get(ctx).execute(ImageRequest.Builder(ctx).data(art).decoderCoroutineContext(on).size(24).allowHardware(false).build())
+                val r = SingletonImageLoader.get(ctx).execute(ImageRequest.Builder(ctx).data(art).decoderCoroutineContext(on).size(SIZE).allowHardware(false).build())
                 val bmp = (r as? SuccessResult)?.image?.toBitmap() ?: return@runCatching null
                 val px = IntArray(bmp.width * bmp.height).also { bmp.getPixels(it, 0, bmp.width, 0, 0, bmp.width, bmp.height) }
-                hues[art] = hues(px)
-                dominant(px)
+                val foot = foot(px, bmp.width, bmp.height)
+                Cover(foot, hues(px, foot))
             }.getOrNull()
-        }?.also { cache[art] = it }
+        }?.let { covers.putIfAbsent(Sleeve.key(art), it) ?: it }
     }
 
-    private val hues = ConcurrentHashMap<String, Hues>()
+    /** [art]'s colours, its main one first; known once [foot] is. */
+    fun cachedHues(art: String?): Hues? = known(art)?.hues
 
-    /** [art]'s [hues], known once [of] is. */
-    fun cachedHues(art: String?): Hues? = art?.let { hues[it] }
+    fun cachedFoot(art: String?): Int? = known(art)?.foot
 
-    private val footCache = ConcurrentHashMap<String, Int>()
+    /** The colour of the cover's backdrop, which its foot runs on into. */
+    suspend fun foot(ctx: Context, art: String?): Int? = load(ctx, art)?.foot
 
-    fun cachedFoot(art: String?): Int? = art?.let { footCache[it] }
-
-    /** The average colour of the cover's bottom rows (24 × 24): what its blurred glow shows where it meets the page. */
-    suspend fun foot(ctx: Context, art: String?): Int? {
-        if (art == null) return null
-        footCache[art]?.let { return it }
-        return withContext(Dispatchers.IO) {
-            runCatching {
-                val r = SingletonImageLoader.get(ctx).execute(ImageRequest.Builder(ctx).data(art).size(24).allowHardware(false).build())
-                val bmp = (r as? SuccessResult)?.image?.toBitmap() ?: return@runCatching null
-                val rows = maxOf(1, bmp.height / 6)
-                val px = IntArray(bmp.width * rows).also { bmp.getPixels(it, 0, bmp.width, 0, bmp.height - rows, bmp.width, rows) }
-                average(px)
-            }.getOrNull()
-        }?.also { footCache[art] = it }
+    /**
+     * [foot] of a [w] × [h] picture (ARGB): the colour a person would name for its background. Its pixels are gathered into groups of one
+     * colour (OKLab, light and shade counting half), and the group that is most the backdrop wins: how much of the picture and above all
+     * of its borders it holds (the sides, lower down more, and the foot), how even and in one piece it is, how strong its colour is;
+     * skin, near black and near white count less. It gives that group's own colour, never a mix of two.
+     */
+    fun foot(px: IntArray, w: Int, h: Int): Int {
+        if (maxOf(w, h) > SIZE) return (SIZE / maxOf(w, h).toFloat()).let { k -> (w * k).roundToInt().coerceAtLeast(1) to (h * k).roundToInt().coerceAtLeast(1) }.let { (a, b) -> foot(shrink(px, w, h, a, b), a, b) }
+        val n = px.size
+        val lab = Array(n) { Mesh.lab(px[it]) }
+        val edge = FloatArray(n) { i ->
+            val x = (i % w + 0.5f) / w; val y = (i / w + 0.5f) / h
+            maxOf((1f - step(minOf(x, 1f - x), 0.04f, 0.16f)) * (0.4f + 0.6f * y), (1f - step(1f - y, 0.04f, 0.16f)) * 0.9f, (1f - step(y, 0.03f, 0.12f)) * 0.25f)
+        }
+        val edges = edge.sum()
+        val group = IntArray(n) { -1 }
+        var best = 0; var most = -1f; var left = n
+        for (g in 0 until GROUPS) {
+            if (left < n * 0.02f) break
+            val at = heart(lab, edge, group)
+            var size = 0; var border = 0f; var near = 0
+            for (i in 0 until n) if (group[i] < 0) far(lab[i], at).let { d -> if (d < REACH) { group[i] = g; size++; border += edge[i]; if (d < REACH / 2) near++ } }
+            if (size == 0) break
+            left -= size
+            var same = 0; var sides = 0
+            for (i in 0 until n) if (group[i] == g) {
+                if (i % w > 0) { sides++; if (group[i - 1] == g) same++ }
+                if (i % w < w - 1) { sides++; if (group[i + 1] == g) same++ }
+                if (i >= w) { sides++; if (group[i - w] == g) same++ }
+                if (i < n - w) { sides++; if (group[i + w] == g) same++ }
+            }
+            val even = 0.5f * near / size + 0.5f * same / maxOf(1, sides)
+            val score = (0.4f * size / n + 0.6f * border / edges) * (0.4f + 0.6f * even) * looks(at)
+            if (score > most) { most = score; best = g }
+        }
+        return typical(lab.filterIndexed { i, _ -> group[i] == best })
     }
 
-    /** The plain average of [pixels] (ARGB, opaque). */
-    fun average(pixels: IntArray): Int {
-        var r = 0L; var g = 0L; var b = 0L
-        for (p in pixels) { r += (p shr 16) and 0xFF; g += (p shr 8) and 0xFF; b += p and 0xFF }
-        val n = pixels.size.coerceAtLeast(1)
-        return (0xFF shl 24) or ((r / n).toInt() shl 16) or ((g / n).toInt() shl 8) or (b / n).toInt()
+    /** How far two OKLab colours lie apart, light and shade counting less: a lit wall is one colour. */
+    private fun far(p: FloatArray, q: FloatArray): Float { val l = (p[0] - q[0]) * 0.5f; val a = (p[1] - q[1]) * HUES; val b = (p[2] - q[2]) * HUES; return sqrt(l * l + a * a + b * b) }
+
+    /** The middle of the densest colour among the pixels in no [group] yet, the borders' counting more. */
+    private fun heart(lab: Array<FloatArray>, edge: FloatArray, group: IntArray): FloatArray {
+        fun cell(p: FloatArray) = ((p[0] / 0.09f).toInt() + 1) * 256 + (floor(p[1] / 0.045f).toInt() + 8) * 16 + floor(p[2] / 0.045f).toInt() + 8 // sRGB stays off the outer cells
+        val cells = FloatArray(14 * 256)
+        for (i in lab.indices) if (group[i] < 0) cells[cell(lab[i])] += 1f + 2f * edge[i]
+        var top = 0; var most = -1f
+        for (c in cells.indices) if (cells[c] > 0f) {
+            var s = 0f
+            for (l in -1..1) for (a in -1..1) for (b in -1..1) s += cells[c + l * 256 + a * 16 + b] / (1 shl abs(l) + abs(a) + abs(b))
+            if (s > most) { most = s; top = c }
+        }
+        fun mean(of: (Int) -> Boolean): FloatArray? {
+            val m = FloatArray(3); var sum = 0f
+            for (i in lab.indices) if (group[i] < 0 && of(i)) { val k = 1f + 2f * edge[i]; sum += k; for (c in 0..2) m[c] += lab[i][c] * k }
+            return m.takeIf { sum > 0f }?.also { for (c in 0..2) m[c] /= sum }
+        }
+        var at = mean { cell(lab[it]) == top }!!
+        repeat(4) { at = mean { i -> far(lab[i], at) < REACH * 0.7f } ?: at }
+        return at
     }
 
-    /** The dominant colour of [pixels] (ARGB); barely any colour: their average grey. */
-    fun dominant(pixels: IntArray): Int = hues(pixels).own.firstOrNull()?.toArgb() ?: average(pixels)
+    /** How much a colour is a backdrop's: strong ones more, skin, near black and near white less (alone on a cover they still win). */
+    private fun looks(p: FloatArray): Float {
+        val c = hypot(p[1], p[2]); val hue = atan2(p[2], p[1]) * 57.29578f
+        val skin = if (p[0] > 0.4f) step(minOf(hue - 25f, 80f - hue), 0f, 8f) * step(minOf(c - 0.03f, 0.135f - c), 0f, 0.02f) else 0f
+        return (0.45f + 0.75f * step(c, 0.02f, 0.14f)) * (1f - 0.6f * skin) * (0.35f + 0.65f * step(p[0], 0.12f, 0.30f)) * (1f - 0.5f * step(p[0], 0.86f, 0.95f) * (1f - step(c, 0.03f, 0.1f)))
+    }
 
-    /** [own]: the cover's colours, the heaviest first ([dominant]), then up to two more clearly different hues that take a fair part of it; empty: it has none. [accent]: its liveliest colour well away from the first, however small (a yellow title, a red scarf); null: one hue is all there is. */
+    /** The colour the group [of] is known by: past its mean toward its most colourful part, for clouds, glare and shade wash a wall out; an even one is just that colour, a next to grey one its mean. */
+    private fun typical(of: List<FloatArray>): Int {
+        fun chroma(p: FloatArray) = sqrt(p[1] * p[1] + p[2] * p[2])
+        fun mean(l: List<FloatArray>) = FloatArray(3).also { m -> for (p in l) for (c in 0..2) m[c] += p[c] / l.size }
+        val by = FloatArray(of.size) { chroma(of[it]) }.also { it.sort() }
+        val rich = by[(by.size * 0.8f).toInt()]..by[(by.size * 0.97f).toInt()]
+        val a = mean(of); val b = mean(of.filter { chroma(it) in rich })
+        val c = hypot(b[1], b[2]); val more = (c - hypot(a[1], a[2])).coerceIn(0f, 0.03f) // what glare and shade take from it
+        val k = step(c / b[0].coerceAtLeast(0.01f), 0.035f, 0.06f); val s = 1f + 0.5f * more / c.coerceAtLeast(0.01f)
+        return Mesh.rgb(a[0] + (maxOf(b[0] - a[0], 0f) + more) * k, a[1] + (b[1] * s - a[1]) * k, a[2] + (b[2] * s - a[2]) * k)
+    }
+
+    /** [px] ([w] × [h]) as [a] × [b], each pixel the average of those it covers. */
+    private fun shrink(px: IntArray, w: Int, h: Int, a: Int, b: Int) = IntArray(a * b) { i ->
+        val x = i % a; val y = i / a
+        val x0 = x * w / a; val x1 = maxOf(x0 + 1, (x + 1) * w / a); val y0 = y * h / b; val y1 = maxOf(y0 + 1, (y + 1) * h / b)
+        HazeMath.average(IntArray((x1 - x0) * (y1 - y0)) { px[(y0 + it / (x1 - x0)) * w + x0 + it % (x1 - x0)] })
+    }
+
+    internal fun step(x: Float, from: Float, to: Float): Float = ((x - from) / (to - from)).coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+
+    private const val SIZE = 48 // the copy everything is picked from
+    private const val GROUPS = 7
+    private const val REACH = 0.11f // OKLab: within it, one colour
+    private const val HUES = 1.2f
+
+    /** A cover's main colour: the hue its album page wears (its [foot]'s, as [Accent2.field]); null: that page is grey. */
+    private fun main(foot: Int): Int? = Accent2.field(foot, dark = true).toArgb().takeIf { Accent2.ofTint(it, dark = true) != null }?.let { Color.hsl(Accent2.hue(it), 0.6f, 0.7f).toArgb() }
+
+    /** [own]: the cover's colours, its main one first (its album page's; a grey page: the heaviest), then up to two more clearly different hues that take a fair part of it; empty: it has none. [accent]: its liveliest colour well away from the first, however small (a yellow title, a red scarf); null: one hue is all there is. */
     data class Hues(val own: List<Color>, val accent: Color? = null)
 
-    /** The [Hues] of [pixels]. Plain maths, so it's tested. */
-    fun hues(pixels: IntArray): Hues {
+    /** The [Hues] of [pixels], whose backdrop is [foot]. Plain maths, so it's tested. */
+    fun hues(pixels: IntArray, foot: Int): Hues {
         val fair = groups(pixels) { s, v -> (s * s * v).takeIf { it >= 0.02 } ?: 0.0 } // colourful and bright counts; greys and darks hardly
-        val out = mutableListOf<Int>()
+        val out = listOfNotNull(main(foot)).toMutableList()
         for (g in fair) {
             if (g.weight < pixels.size * 0.01 || (out.isNotEmpty() && g.weight < fair[0].weight * HUE_SHARE)) break
             if (out.none { Accent2.apart(it, g.argb) < HUE_APART }) out += g.argb

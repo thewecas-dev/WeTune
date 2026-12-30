@@ -149,8 +149,9 @@ internal fun QueueRoom(accent: Color, openPage: (com.wetune.sources.Card) -> Uni
                         onClick = { Playback.skipTo(idx) },
                     ) {
                         ArtImage(t.art, Modifier.size(RowDims.ART), RowDims.ART_CORNER, size = RowDims.ART)
-                        RowText(t.title, t.artist, if (playing) accent else c.text)
-                        if (playing && Playback.playing) EqBars.Bars(accent) // paused: the colour only
+                        val ink = if (playing) easeInk(listOf(accent))!!.single() else c.text
+                        RowText(t.title, t.artist, ink)
+                        if (playing && Playback.playing) EqBars.Bars(ink) // paused: the colour only
                         // shortcut: no dragging in shuffle order (a list move doesn't move a song in the shuffle); add it with a shuffle-order command if wanted
                         Box( // its room stays either way: the rows never change width
                             Modifier.size(Space2.touch).then(if (plays != null) Modifier else Modifier.semantics { contentDescription = "Drag to reorder" }.pointerInput(Unit) {

@@ -4,7 +4,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -23,7 +22,6 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -69,8 +67,8 @@ private object StillGeo {
     val MARK = 16.dp // the logo beside the name
 }
 
-/** The small lines: [Dark2]'s soft ink, stronger, as they stand on any cover's colours. */
-private val StillInk = Dark2.text.copy(alpha = 0.88f)
+/** The small lines: their title's own ink, softer. */
+private val StillInk = Accent2.softer(Dark2.text)
 
 /** [Shade], deeper: the small lines stand lower than on screen, and nobody can wait for a darker cover. */
 private val StillShade = Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.42f), 0.18f to Color.Black.copy(alpha = 0.36f), 0.42f to Color.Black.copy(alpha = 0.22f), 0.6f to Color.Black.copy(alpha = 0.22f), 1f to Color.Black.copy(alpha = 0.36f))
@@ -80,17 +78,13 @@ private val StillMask = Brush.verticalGradient(
     *(0..10).map { i -> val t = i / 10f; t to Color.Black.copy(alpha = t * t * (3 - 2 * t)) }.let { e -> e.map { (t, c) -> t * 0.2f to c } + e.reversed().map { (t, c) -> 1f - t * 0.3f to c } }.toTypedArray(),
 )
 
-/** [m]'s picture. [blur]: this phone can blur ([Glass2.FROST]); else the cover blurred once, small. */
+/** [m]'s picture. */
 @Composable
-internal fun MomentStill(m: Moment, s: Scene, of: TemporalAccessor, running: Boolean, blur: Boolean = Glass2.FROST) = CompositionLocalProvider(LocalDensity provides Density(StillGeo.SCALE, 1f), LocalScreenCorner provides ScreenCorner.FALLBACK.dp) {
+internal fun MomentStill(m: Moment, s: Scene, of: TemporalAccessor, running: Boolean) = CompositionLocalProvider(LocalDensity provides Density(StillGeo.SCALE, 1f), LocalScreenCorner provides ScreenCorner.FALLBACK.dp) {
     Theme2(dark = true) {
         val tone = rememberMomentTone(m.track.art)
         Box(Modifier.fillMaxSize().clipToBounds().background(tone.field)) {
-            if (blur) BlurField(m.track.art, tone.field)
-            else {
-                rememberHaze(m.track.art)?.let { Image(it.image, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop) }
-                Box(Modifier.matchParentSize().background(Brush.verticalGradient(listOf(tone.field.copy(alpha = 0.45f), Dark2.bg.copy(alpha = 0.8f)))))
-            }
+            BlurField(m.track.art, tone.field)
             Box(Modifier.matchParentSize().background(StillShade))
             Column(Modifier.fillMaxSize().padding(top = (StillGeo.TOP / StillGeo.SCALE).dp, bottom = (StillGeo.FOOT / StillGeo.SCALE).dp)) {
                 StillHead(RecapPick.still(s, of, running))
@@ -152,8 +146,9 @@ internal fun MomentShare(m: Moment, of: TemporalAccessor, running: Boolean, top:
     CompositionLocalProvider(LocalToasts provides (toasts ?: LocalToasts.current)) {
         Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
             if (pic == null) StillMaker({ MomentStill(m, s, of, running) }, { toast("Couldn't make the picture"); onBack() }) { pic = it }
-            ShareView("Share moment", listOfNotNull(w.head, w.period).joinToString(", "), w.file, m.track.art, pic, top, onBack)
-            if (toasts != null) ToastView(toasts, Modifier.align(Alignment.BottomCenter))
+            val bd = rememberBackdrop() // what the message's frost looks through
+            Box(Modifier.fillMaxSize().backdropSource(bd)) { ShareView("Share moment", listOfNotNull(w.head, w.period).joinToString(", "), w.file, m.track.art, pic, top, onBack) }
+            if (toasts != null) ToastView(toasts, Modifier.align(Alignment.BottomCenter), bd)
         }
     }
 }

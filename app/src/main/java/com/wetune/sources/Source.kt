@@ -17,7 +17,7 @@ data class Track(
     val art: String? = null,
     val durationMs: Long = 0,
     val setVideoId: String? = null, // YouTube playlist entry id, needed to remove it from a playlist
-    val views: String = "", // "12M views", as a search result gives it (not saved)
+    val views: String = "", // "12M views" or "1.2B plays", when the page it came from says so (not saved)
     val artists: List<Artist> = emptyList(), // every artist in order, with pages (YouTube); [artist] is their names joined
     val no: Int = 0, // its number on [album] (disc x 1000 + track where discs are known); 0: not known
 ) {

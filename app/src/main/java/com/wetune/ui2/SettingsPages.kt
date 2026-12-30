@@ -20,7 +20,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -36,7 +35,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import com.wetune.Downloads
 import com.wetune.Library
 import com.wetune.Lyrics
-import com.wetune.Playback
 import com.wetune.Settings
 import com.wetune.ui2.np.NpLook
 import com.wetune.SpotifyCanvas
@@ -65,12 +63,10 @@ import kotlinx.coroutines.withContext
  * are read through the cut functions (display only): nothing here migrates or rewrites a stored value.
  */
 
-/** A settings group's page under the shell's glass title bar: the Large title, then the group. */
+/** A settings group's page; its title is the shell's title bar's ([barTitle]). */
 @Composable
-fun SettingsGroupPage(id: String, title: String, list: LazyListState, pad: PaddingValues, onCorner: () -> Unit, onSignIn: () -> Unit, onSpotify: () -> Unit) {
-    val c = T2.c
+fun SettingsGroupPage(id: String, list: LazyListState, pad: PaddingValues, onCorner: () -> Unit, onSignIn: () -> Unit, onSpotify: () -> Unit) {
     LazyColumn(Modifier.fillMaxSize(), list, pad) {
-        item("title") { BasicText(title, Modifier.padding(horizontal = Space2.gutter, vertical = Space2.s), style = Type2.largeTitle.copy(color = c.text), maxLines = 2, overflow = TextOverflow.Ellipsis) }
         when (id) {
             "look" -> lookGroup(onCorner)
             "playback" -> playbackGroup()
@@ -374,7 +370,7 @@ private fun SheetHead(title: String, body: String? = null, bottom: Dp = SheetDim
         SheetHeading(title, ic)
         if (body != null) {
             Spacer(Modifier.height(Space2.xs))
-            BasicText(body, style = Type2.secondary.copy(color = c.text2))
+            BasicText(body, style = Type2.secondary.copy(color = subInk()))
         }
     }
 }
@@ -384,7 +380,7 @@ private fun SheetHead(title: String, body: String? = null, bottom: Dp = SheetDim
 private val THEMES = listOf("dark" to "Dark", "light" to "Light", "system" to "Match phone")
 private val SIZES = listOf("24" to "Small", "30" to "Medium", "36" to "Large")
 private val OTHERS = listOf("dim" to "Dimmed", "blur" to "Blurred")
-private val SHEETS = listOf("gradient" to "Gradient", "frosted" to "Frosted")
+private val SHEETS = listOf("gradient" to "Cover colour", "frosted" to "Frosted")
 private val ALIGNS = listOf("start" to "Left", "center" to "Centre")
 private val CANVAS_SOURCES = listOf("spotify" to "Spotify", "apple" to "Apple Music")
 
@@ -395,8 +391,9 @@ private fun LazyListScope.lookGroup(onCorner: () -> Unit) {
             Segmented(THEMES.map { it.second }, THEMES.indexOfFirst { it.first == Settings.theme }.coerceAtLeast(0), Modifier.padding(horizontal = Space2.gutter, vertical = Space2.s)) { Settings.theme = THEMES[it].first }
             SettingSwitchRow(Icons2.Navbar, "Compact navbar", Settings.compactNavbar, sub = "The bottom bar shows icons without labels") { Settings.compactNavbar = it }
             SettingValueRow(Icons2.ScreenCorner, "Screen corner", "${corner.dp.toInt()} dp", onClick = onCorner)
-            SettingSwitchRow(Icons2.Colour, "Song glow on pages", Settings.bgWash, sub = "The playing song's cover glows at the top of pages") { Settings.bgWash = it }
-            if (Glass2.FROST) ChoiceRow(Icons2.Appearance, "Bottom sheet background", SHEETS, if (Settings.frostSheets) "frosted" else "gradient", note = "What fills menus and pickers: the cover's colours, or the page behind them, blurred") { Settings.frostSheets = it == "frosted" }
+            SettingSwitchRow(Icons2.Colour, "Song glow on pages", Settings.bgWash, sub = "The colour of the playing song's cover glows at the top of pages") { Settings.bgWash = it }
+            if (Glass2.FROST) ChoiceRow(Icons2.Appearance, "Bottom sheet background", SHEETS, if (Settings.frostSheets) "frosted" else "gradient", note = "What fills menus and pickers: the cover's colour, or the page behind them, blurred") { Settings.frostSheets = it == "frosted" }
+            SettingSwitchRow(Icons2.Chart, "Show play counts", Settings.playCounts, sub = "In search, albums, artists, playlists and the song menu") { Settings.playCounts = it }
             SettingSwitchRow(Icons2.Rotate, "Rotate with the phone", Settings.autoRotate, sub = "Pages turn sideways when you turn the phone") { Settings.autoRotate = it }
         }
     }
@@ -419,7 +416,7 @@ private fun LazyListScope.lookGroup(onCorner: () -> Unit) {
     item("canvas") {
         val video = Settings.npVideoCover
         Section("Animated covers", "Spotify Canvas or Apple Music's motion art plays in the cover's frame.") {
-            SettingSwitchRow(Icons2.Canvas, "Animated cover", video, sub = "A short looping video plays in place of the cover") { Settings.npVideoCover = it }
+            SettingSwitchRow(Icons2.Canvas, "Animated cover", video, sub = "A short looping video plays in place of the cover") { Settings.npVideoCover = it; if (!it) { com.wetune.ui.player.HeldVideo.release(); com.wetune.ui.player.NowPlaying.videoFor = null } }
             ChoiceRow(Icons2.Canvas, "Animated cover source", CANVAS_SOURCES, Settings.canvasSource, enabled = video, note = "Which one plays when both Spotify and Apple Music have one") { Settings.canvasSource = it }
             SettingSwitchRow(Icons2.Canvas, "Animated covers only on Wi-Fi", Settings.npVideoWifiOnly, sub = "On mobile data the still cover shows instead", enabled = video) { Settings.npVideoWifiOnly = it }
             SettingSwitchRow(Icons2.Expand, "Full screen for animated covers", Settings.npImmersiveAuto, sub = "Now Playing grows the video to full screen by itself", enabled = video) { Settings.npImmersiveAuto = it }

@@ -30,16 +30,14 @@ data class StandbyInk(val accent: Color, val title: Color) {
     val outline = accent.copy(alpha = 0.24f)
 
     /** The sung line's: the title's, softer, never as bright or as full as it (2026-12-28, the user); [hue]: Lyrics colour's own (Main colour, Accent colour), at the title's strength. */
-    fun line(hue: Float?): Color = Accent2.softer(hue?.let { Accent2.of(it, Accent2.Role.Ink) } ?: title, LINE)
+    fun line(hue: Float?): Color = Accent2.softer(hue?.let { Accent2.of(it, Accent2.Role.Ink) } ?: title)
 
     companion object {
-        private const val LINE = 0.8f
-
         /** Bright grey: a colourless cover, and Low power (the screen dims to 8%, so the greys stay light). */
         val GREY = Color.hsl(0f, 0f, 0.8f)
         val TITLE_GREY = Color.hsl(0f, 0f, 0.92f)
 
-        /** From the cover's dominant colour ([com.wetune.ui.CoverTone]); null, grey-ish or [low] → greys. */
+        /** From the colour of the cover's page ([com.wetune.ui2.rememberFootTint]); null, grey-ish or [low] → greys. */
         fun of(argb: Int?, low: Boolean): StandbyInk {
             if (argb == null || low || Accent2.greyish(argb)) return StandbyInk(GREY, TITLE_GREY)
             return Accent2.hue(argb).let { StandbyInk(Accent2.of(it, Accent2.Role.Standby), Accent2.of(it, Accent2.Role.Ink)) }

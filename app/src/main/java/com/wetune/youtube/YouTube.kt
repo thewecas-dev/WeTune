@@ -182,22 +182,6 @@ object YouTube : Source {
         )
     }
 
-    /**
-     * Blocking. An album's or playlist's size, "14 songs · 56 min", from one request: the page header's totals, else
-     * the first page of songs ("100+ songs" when more pages follow; their length only when it's the whole list).
-     */
-    fun totals(card: Card): String {
-        val root = InnerTube.post("browse", JSONObject().put("browseId", card.browseId))
-        val header = listOf("musicResponsiveHeaderRenderer", "musicDetailHeaderRenderer", "musicEditablePlaylistDetailHeaderRenderer")
-            .firstNotNullOfOrNull { findFirst(root, it) as? JSONObject }
-        header?.let { findFirst(it, "secondSubtitle") as? JSONObject }?.text()?.ifEmpty { null }?.let { return shortTotals(it) }
-        val tracks = items(root, setOf(ROW, PANEL, CAROUSEL)).tracks
-        if (tracks.isEmpty()) return ""
-        if (continuation(findFirst(root, "musicPlaylistShelfRenderer")) != null) return "${tracks.size}+ songs"
-        val m = tracks.sumOf { it.durationMs } / 60_000
-        return shortTotals("${tracks.size} song${if (tracks.size == 1) "" else "s"}" + when { m >= 60 -> " • ${m / 60} hours, ${m % 60} minutes"; m > 0 -> " • $m minutes"; else -> "" })
-    }
-
     /** A page of a radio's songs and the token for its next page (null: YouTube gave none). */
     data class Radio(val tracks: List<Track>, val next: String?)
 
@@ -222,6 +206,13 @@ object YouTube : Source {
     /** Blocking. The covers of songs [ids] (at most ~50), by id. */
     fun arts(ids: List<String>): Map<String, String> = artsOf(InnerTube.post("music/get_queue", JSONObject().put("videoIds", JSONArray(ids)), anonymous = true))
     internal fun artsOf(root: JSONObject): Map<String, String> = items(root, setOf(PANEL)).tracks.mapNotNull { t -> t.art?.let { t.ref to it } }.toMap()
+
+    /** Blocking. The public counts of [ids] (at most ~50): a video's views, "" for none, null for a song (it names its album, not its plays: [songPlays]). */
+    fun counts(ids: List<String>): Map<String, String?> = countsOf(InnerTube.post("music/get_queue", JSONObject().put("videoIds", JSONArray(ids)), anonymous = true))
+    internal fun countsOf(root: JSONObject): Map<String, String?> = items(root, setOf(PANEL)).tracks.associate { t -> t.ref to t.views.ifEmpty { if (t.album.isEmpty()) "" else null } }
+
+    /** Blocking. Song [t]'s plays, from the search result with its very id; "" when search doesn't list it. */
+    fun songPlays(t: Track): String = searchKind("${t.title} ${t.artist}", "songs", anonymous = true).tracks.firstOrNull { it.ref == t.ref }?.views.orEmpty()
 
     /** Blocking. The artist and album pages song [videoId] links to (for "Go to artist / album"). */
     fun links(videoId: String): List<Card> {

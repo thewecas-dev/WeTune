@@ -313,7 +313,7 @@ private val MoodInk = androidx.compose.ui.graphics.Color.White
 private fun MoodCard(m: YouTube.Chip, played: Boolean, modifier: Modifier, onClick: () -> Unit) {
     val n = if (androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 400) 2 else 3
     val covers = HomeFeed.moodCovers(m, n)
-    val sub = MoodInk.copy(alpha = 0.8f)
+    val sub = Accent2.softer(MoodInk)
     val fanW = MOOD_COVER + MOOD_FAN * (n - 1)
     val shape = Shape2.rounded(Shape2.card(LocalScreenCorner.current))
     Box(modifier.height(MOOD_CARD).background(moodBrush(m.title), shape).clip(shape).press2("Open ${m.title}", onClick).padding(Space2.l)) {
@@ -444,7 +444,7 @@ fun MoodPage(r: Route2.Mood, list: LazyListState, pad: PaddingValues, onOpen: (C
     val explore = linkIcon(r.chip.browseId).takeIf { it !== Icons2.Note } // New releases, Charts, Podcasts: their Search tile's glyph
     // a mood's page is its card's colour, from the first frame; the Explore cards are plain, so theirs is the feed's first cover's
     val art = if (explore == null) null else remember(feed) { feed?.firstNotNullOfOrNull { s -> s.cards.firstNotNullOfOrNull { it.art } ?: s.tracks.firstNotNullOfOrNull { it.art } } }
-    val coverTint = rememberPageTint(art)
+    val coverTint = rememberFootTint(art)
     val tint = if (explore == null) MoodPalette.page(r.chip.title, T2.c.dark) else coverTint
     val covers = remember(feed) { CoverWall.covers(feed.orEmpty()) }
     val songs = remember(feed) { feed.orEmpty().flatMap { it.tracks }.distinctBy { it.id } }
@@ -456,14 +456,13 @@ fun MoodPage(r: Route2.Mood, list: LazyListState, pad: PaddingValues, onOpen: (C
     val artists = (if (ours) HomeFeed.moodArtists(r.chip) else "").ifEmpty { songs.flatMap { it.artist.split(", ") }.filter { it.isNotBlank() }.distinct().take(3).joinToString(" · ") }
     // [tint] is the page's one colour: its field, the emblem, the buttons, the skeletons. An Explore page's are neutral till it's known, as the page is
     val frost = androidx.compose.animation.animateColorAsState(tint ?: T2.c.frost.copy(alpha = 1f), Motion2.fade(), label = "pageFrost")
-    CompositionLocalProvider(LocalFrostTint provides remember(frost) { { frost.value } }) { LazyColumn(Modifier.fillMaxSize().pageTint(r.key, tint), list, pad) {
+    CompositionLocalProvider(LocalFrostTint provides remember(frost) { { frost.value } }, LocalColors2 provides if (explore == null) T2.c else T2.c.onField(tint)) { LazyColumn(Modifier.fillMaxSize().pageTint(r.key, tint), list, pad) {
         item(BROWSE_HEAD) {
             BrowseHero(
                 list, pad.calculateTopPadding(), r.chip.title, explore ?: MoodGlyph.of(r.chip.title),
                 tint, covers.size,
-                // an Explore page with no artists has no line (Charts always has some: its line's room is held while it loads)
-                artists.ifEmpty { when { explore == null -> "Playlists for ${r.chip.title}"; feed == null && r.chip.browseId == "FEmusic_charts" -> " "; else -> null } },
-                actions = if (feed == null) error == null else songs.isNotEmpty() || first != null,
+                // an Explore page with no artists has no line
+                artists.ifEmpty { if (explore == null) "Playlists for ${r.chip.title}" else null },
                 onShuffle = if (songs.size > 1) ({ Playback.play(songs.shuffled(), 0, from) }) else null,
                 onPlay = when { songs.isNotEmpty() -> ({ Playback.play(songs, 0, from) }); first != null -> ({ playCard(first, toasts) }); else -> null },
             ) { i, size -> ArtImage(i?.let(covers::getOrNull), Modifier.matchParentSize(), Shape2.cover(size), size = size, note = false) }

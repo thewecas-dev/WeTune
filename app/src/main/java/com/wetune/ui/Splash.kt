@@ -66,7 +66,7 @@ fun Splash(onDone: () -> Unit) = WeTheme {
     // so taps don't reach the app under it while it shows
     Box(Modifier.fillMaxSize().pointerInput(Unit) {}.graphicsLayer { alpha = 1f - seg(clock.value, FADE_AT, END - FADE_AT) }.background(WT.c.bg)) {
         // the system launch screen is the plain page colour: the wash eases in rather than appearing in one frame
-        Aura(Modifier.graphicsLayer { alpha = seg(clock.value, 0f, 300f) })
+        com.wetune.ui2.Theme2 { Aura(Modifier.graphicsLayer { alpha = seg(clock.value, 0f, 300f) }) }
         Canvas(Modifier.fillMaxSize()) {
             cue(clock.value, (min(size.width, size.height) * 0.30f).coerceAtMost(144.dp.toPx()))
         }

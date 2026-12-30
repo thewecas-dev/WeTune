@@ -68,7 +68,7 @@ class Ui2SkeletonTest {
     @Test fun theTallerWallStillLoopsOffScreen() { // a picture's twin is a loop below it: never both on the wall
         for ((w, h) in listOf(480 to 1067, 411 to 891, 360 to 800, 501 to 1113)) {
             val tile = w * TILE
-            assertTrue(CoverWall.MIN_LOOP * (tile + 12f) >= h * WALL_BARE + tile)
+            assertTrue(CoverWall.MIN_LOOP * (tile + 12f) >= wall(HeroGeo(w.toFloat(), h.toFloat())) + tile)
         }
     }
 }

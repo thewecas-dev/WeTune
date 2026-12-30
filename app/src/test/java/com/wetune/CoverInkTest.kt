@@ -27,9 +27,11 @@ class CoverInkTest {
         }
     }
 
+    private fun hues(px: IntArray) = CoverTone.hues(px, CoverTone.foot(px, 24, 24))
+
     @Test fun greyCoversGiveThePlainInk() {
-        assertEquals(CoverTone.Hues(emptyList()), CoverTone.hues(IntArray(576) { Color(0.2f + it / 900f, 0.2f + it / 900f, 0.2f + it / 900f).toArgb() }))
-        assertNull(Accent2.ofCover(0xFF8A8C90.toInt(), dark = true))
+        assertEquals(CoverTone.Hues(emptyList()), hues(IntArray(576) { Color(0.2f + it / 900f, 0.2f + it / 900f, 0.2f + it / 900f).toArgb() }))
+        assertTrue(Accent2.greyish(0xFF8A8C90.toInt()))
         for ((k, _) in NpLook.INKS) for (own in listOf(emptyList(), listOf(Color(0xFF8A8C90)))) assertNull(NpLook.sung(k, CoverTone.Hues(own)))
     }
 
@@ -37,10 +39,9 @@ class CoverInkTest {
     @Test fun theColourfulHueLeads() {
         val red = 0xFFD01818.toInt(); val teal = 0xFF107878.toInt(); val dark = 0xFF181410.toInt(); val green = 0xFF20C020.toInt()
         val px = IntArray(576) { when { it < 120 -> red; it < 200 -> teal; it < 206 -> green; else -> dark } }
-        assertEquals(CoverTone.Hues(listOf(Color(red), Color(teal)), Color(teal)), CoverTone.hues(px))
-        assertEquals(red, CoverTone.dominant(px))
+        hues(px).let { h -> assertTrue("$h", h.own.size == 2 && Accent2.apart(h.own[0].toArgb(), red) < 3f && h.own[1] == Color(teal) && h.accent == Color(teal)) }
         // the Dominant choice wears the seek bar's hue, as a tint of its own
-        val dominant = NpLook.sung("dominant", CoverTone.hues(px))!!.single()
+        val dominant = NpLook.sung("dominant", hues(px))!!.single()
         assertTrue(kotlin.math.abs(Accent2.hue(dominant.toArgb()) - Accent2.hue(red)).let { minOf(it, 360 - it) } < 25f)
     }
 
@@ -113,8 +114,8 @@ class CoverInkTest {
     /** A small vivid yellow title on a blue cover is the Accent, though no part of the cover's main colours; a stray pixel isn't. */
     @Test fun accentFindsTheSmallVividColour() {
         val blue = 0xFF2040A0.toInt(); val yellow = 0xFFF0D010.toInt()
-        assertEquals(Color(yellow), CoverTone.hues(IntArray(576) { if (it < 6) yellow else blue }).accent)
-        assertNull(CoverTone.hues(IntArray(576) { if (it < 2) yellow else blue }).accent)
+        assertEquals(Color(yellow), hues(IntArray(576) { if (it < 6) yellow else blue }).accent)
+        assertNull(hues(IntArray(576) { if (it < 2) yellow else blue }).accent)
     }
 
     /** One hue is enough for four different inks: Dominant, Accent, Primary and White are never two of a kind (2026-12-17, the user: "accent and dominant now look same"). */

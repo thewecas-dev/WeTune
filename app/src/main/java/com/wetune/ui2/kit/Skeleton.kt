@@ -128,27 +128,23 @@ fun SkeletonTile(size: Dp = ArtDims.TILE, round: Boolean = false) =
 @Composable
 internal fun SkeletonMix() = Box(Modifier.size(ArtDims.MIX_W, ArtDims.MIX_H).skeleton(Shape2.rounded(Shape2.cover(ArtDims.MIX_W))))
 
-@Composable
-fun SkeletonVideo(modifier: Modifier = Modifier, width: Dp = ArtDims.VIDEO_W) = Column(modifier.width(width), verticalArrangement = Arrangement.spacedBy(Space2.s)) {
-    val h = width * 9 / 16
-    Box(Modifier.size(width, h).skeleton(Shape2.rounded(Shape2.cover(h))))
-    SkeletonText(0.7f, 0.45f)
-}
-
 /** A 64 tall card: a Speed dial cell, a mood tile. */
 @Composable
 fun SkeletonCell(modifier: Modifier = Modifier) = Box(modifier.height(Space2.row).skeleton(Shape2.rounded(Shape2.card(LocalScreenCorner.current, Space2.row))))
 
-/** A list row. [number]: an album's, with the track number in the cover's place. */
+/** A list row. [number]: an album's, with the track number in the cover's place. [video]: [SongRow]'s, with the 16:9 picture. */
 @Composable
-fun SkeletonRow(modifier: Modifier = Modifier, round: Boolean = false, number: Boolean = false) =
-    Row(modifier.fillMaxWidth().height(Space2.row).padding(start = Space2.gutter, end = Space2.xs), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.m)) {
-        Box(Modifier.size(RowDims.ART), contentAlignment = Alignment.Center) {
+fun SkeletonRow(modifier: Modifier = Modifier, round: Boolean = false, number: Boolean = false, video: Boolean = false) {
+    val w = if (video) ArtDims.videoRow else RowDims.ART
+    val h = if (video) w * 9 / 16 else RowDims.ART
+    Row(modifier.fillMaxWidth().height(maxOf(Space2.row, h + Space2.s * 2)).padding(start = Space2.gutter, end = Space2.xs), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space2.m)) {
+        Box(Modifier.size(w, h), contentAlignment = Alignment.Center) {
             if (number) Box(Modifier.size(Space2.m).skeleton(Shape2.rounded(Shape2.FLOOR)))
-            else Box(Modifier.matchParentSize().skeleton(Shape2.rounded(if (round) RowDims.ART / 2 else RowDims.ART_CORNER)))
+            else Box(Modifier.matchParentSize().skeleton(Shape2.rounded(if (round) RowDims.ART / 2 else Shape2.cover(h))))
         }
         SkeletonText(0.52f, 0.34f, Modifier.weight(1f))
     }
+}
 
 /** A [SectionHeader]'s title. */
 @Composable

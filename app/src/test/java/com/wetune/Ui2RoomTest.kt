@@ -48,6 +48,26 @@ class Ui2RoomTest {
         assertEquals(Room2.Ui(mode = Mode.Audio), Room2.full(Room2.Ui(mode = Mode.Audio)))
     }
 
+    @Test fun theCoverSaysTapForCanvasOnlyWhenATapPlaysIt() {
+        fun ready(on: Boolean = true, canvas: Boolean = false, loaded: Boolean = true, wifiOnly: Boolean = true, wifi: Boolean = true) = Room2.canvasReady(on, canvas, loaded, wifiOnly) { wifi }
+        assertTrue(ready())
+        assertFalse(ready(on = false)) // Animated cover off
+        assertFalse(ready(canvas = true)) // the Canvas is the one chosen
+        assertFalse(ready(loaded = false)) // none, not known yet, or it won't load
+        assertFalse(ready(wifi = false)) // Wi-Fi only, on mobile data
+        assertTrue(ready(wifiOnly = false, wifi = false))
+    }
+
+    @Test fun withAnimatedCoverOffTheCoverIsJustACover() {
+        assertEquals(null, Room2.tapArt(on = false, has = true)); assertEquals(null, Room2.tapArt(on = false, has = false)) // no switch, no note
+        assertEquals(true, Room2.tapArt(on = true, has = true)); assertEquals(false, Room2.tapArt(on = true, has = false))
+        val full = Room2.Ui(immersive = true)
+        assertTrue(Room2.videoGone(full, canvas = false, on = false, checked = false)) // at once: nothing is looked up any more
+        assertTrue(Room2.videoGone(full, canvas = false, on = true, checked = true))
+        assertFalse(Room2.videoGone(full, canvas = false, on = true, checked = false)) // not known yet: it stays
+        assertFalse(Room2.videoGone(full, canvas = true, on = true, checked = true)); assertFalse(Room2.videoGone(Room2.Ui(), canvas = false, on = false, checked = true))
+    }
+
     @Test fun stepperIsLyricsOnly() {
         assertTrue(Room2.stepper(Room2.Ui(mode = Mode.Lyrics)).stepper)
         assertEquals(Room2.Ui(mode = Mode.Queue), Room2.stepper(Room2.Ui(mode = Mode.Queue)))
@@ -261,7 +281,7 @@ class Ui2RoomTest {
         val off = RoomGeo(600f, 1067f, 24f, 24f, 0f, 0f, 263f, 211f, 0f)
         val restTop = 1067f - com.wetune.ui2.BarGeometry.rowBottom(24f) - 263f
         assertEquals(0f, off.art.left, 0.01f); assertEquals(0f, off.art.top, 0.01f); assertEquals(600f, off.art.width, 0.01f)
-        assertEquals(restTop - RoomGeo.GUTTER, off.art.bottom, 0.01f)
+        assertEquals(restTop - RoomGeo.FOOT_GAP, off.art.bottom, 0.01f)
         assertEquals(off.image.width, off.image.height, 0.01f)
         assertEquals(maxOf(off.art.width, off.art.height), off.image.width, 0.01f)
         assertEquals(off.art.center.x, off.image.center.x, 0.01f)
@@ -355,33 +375,6 @@ class Ui2RoomTest {
         assertEquals(13f, QueueOrder.fade(5f, 8f, 0f), 0f)
         assertEquals(RoomGeo.TOOLS_FADE, QueueOrder.fade(500f, 8f, 0f), 0f)
         assertEquals(8f, QueueOrder.fade(500f, 8f, 1f), 0f) // a row in the hand
-    }
-
-    @Test fun edgeAveragesTheFootOrTheRightSide() {
-        // 2 × 4: top rows red, bottom rows blue; left column black, right column white only in the top row
-        val red = 0xFFFF0000.toInt(); val blue = 0xFF0000FF.toInt()
-        val px = intArrayOf(red, red, red, red, blue, blue, blue, blue)
-        assertEquals(blue, com.wetune.ui2.np.Bleed.edge(px, 2, 4, right = false, band = 2))
-        val cols = intArrayOf(0xFF000000.toInt(), 0xFFFFFFFF.toInt(), 0xFF000000.toInt(), 0xFF000000.toInt())
-        assertEquals(0xFF7F7F7F.toInt(), com.wetune.ui2.np.Bleed.edge(cols, 2, 2, right = true, band = 1))
-    }
-
-    @Test fun fieldIsTheEdgeDarkenedOnlyAsFarAsWhiteNeeds() {
-        val b = com.wetune.ui2.np.Bleed
-        val f = b.field(0xFFFFE680.toInt()) // a pale yellow foot: darkened just to 4.5 : 1 for white
-        assertTrue(b.whiteContrast(f) >= 4.5f && b.whiteContrast(f) < 4.6f)
-        assertTrue(f.red > f.blue && f.green > f.blue) // still yellow
-        val deep = androidx.compose.ui.graphics.Color(0xFF1E3250.toInt()) // a dark foot white already reads on: kept as it is
-        val kept = b.field(0xFF1E3250.toInt())
-        assertEquals(deep.red, kept.red, 0.01f); assertEquals(deep.green, kept.green, 0.01f); assertEquals(deep.blue, kept.blue, 0.01f)
-        val black = b.field(0xFF000000.toInt())
-        assertEquals(b.MIN_L, black.red, 0.01f) // never pure black: the art still has somewhere to fade
-    }
-
-    @Test fun theFootComesInThreeFromTheBottomRows() {
-        // 3 × 2: the bottom row red · green · blue, the top row white (never sampled with band 1)
-        val px = intArrayOf(-1, -1, -1, 0xFFFF0000.toInt(), 0xFF00FF00.toInt(), 0xFF0000FF.toInt())
-        assertEquals(listOf(0xFFFF0000.toInt(), 0xFF00FF00.toInt(), 0xFF0000FF.toInt()), com.wetune.ui2.np.Bleed.feet(px, 3, 2, band = 1))
     }
 
     @Test fun fadeRampHasNoEdges() {
